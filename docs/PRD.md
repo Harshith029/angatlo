@@ -27,7 +27,7 @@ Statement 6.3 describes home-based food units, many of them run by women. They s
 The statement names the hard part: the rules vary by product and by scale. To sell online, a maker runs into all of this at once:
 
 1. **Her label.** FSSAI's labelling rules give 15 items to check, and which ones apply depends on the product. A spice mix needs no nutrition table, but a pickle does.
-2. **The ONDC listing.** A packaged-food item on ONDC needs fixed fields in ONDC's exact format: the maker's name and address, the common name, the net quantity, the month and year of packing, customer care, the ingredients, nutrition, additives and the FSSAI licence number. FSSAI's order on the ONDC model (18 March 2026) also asks for a clear label image.
+2. **The ONDC listing.** A packaged-food item on ONDC needs fixed fields in ONDC's exact format: the maker's name and address, the common name, the net quantity, the month and year of packing, customer care, the ingredients, nutrition, additives and the FSSAI licence number. FSSAI's order on the ONDC model (18 March 2026) also asks for a clear label image. ONDC's old validator also wants a barcode number (EAN), which home makers rarely have. But ONDC's own spec and its current Protocol Workbench accept a seller code instead ([research](research/ean-barcode-path.md)).
 3. **Where she may sell.** Selling to another state needs GST (Goods and Services Tax) registration. Below the GST threshold and without registration, she may sell online only inside her own state, after a PAN enrolment.
 4. **Shelf life left.** Each channel wants enough shelf life left on a batch. ONDC needs 30% or 45 days left, and Amazon needs 3 months. So a batch can stop being sellable on one channel before another.
 5. **Her price.** Without a cost sheet, she may sell below cost.
@@ -78,6 +78,17 @@ The team and the judges also use the `/trace/{case}` page, which shows every ste
 
 ## 5. What makes Angatlo different
 
+Other teams build with the same AI tools, so the obvious design will be common. Two fresh AI-generated designs, given only the public brief, both proposed a five-area WhatsApp coach. Neither mentioned ONDC, GST or channel freshness rules. Angatlo differs where it matters:
+
+| The obvious design | Angatlo |
+|---|---|
+| An LLM answers from FSSAI PDFs (RAG), with a YAML rulebook | Fixed, tested rules decide, and each finding cites its clause. The AI only reads. |
+| A buyer readiness page | An ONDC listing that passes ONDC's own validator |
+| No ONDC, GST or channel freshness rules | The GST sales radius with a matching ONDC delivery area, and freshness windows per channel |
+| A label PDF from ReportLab, which breaks Indic conjuncts | Labels drawn by a browser engine, with bundled Noto fonts |
+
+All seven differences:
+
 1. **An ONDC listing that passes ONDC's official validator**, run here in Docker. A rejection reason becomes the agent's next question.
 2. **Where she may legally sell**, worked out from GST rules, with the listing's delivery area set to match.
 3. **Freshness windows by channel**, from her shelf life and packing date.
@@ -106,7 +117,7 @@ The team and the judges also use the `/trace/{case}` page, which shows every ste
   - Sarvam does speech-to-text (`saaras:v4`, auto language), text-to-speech (`bulbul:v3`) and translation (`mayura:v1`).
   - Sarvam `sarvam-105b`, with a JSON schema, reads her free-form answers.
   - The label reader is Sarvam Document AI Extract or Google Gemini's free tier, chosen by a bake-off on 2 Dec.
-  - Google may use data sent to Gemini's free tier, so that tier sees only test labels. If Gemini wins, real makers' photos need a decision first ([open point 8](architecture.md#12-open-points)).
+  - Google may use data sent to Gemini's free tier, so that tier sees only test labels. If Gemini wins, real makers' photos need a decision first ([open point 8](architecture.md#13-open-points)).
 - **WhatsApp:** the prototype uses a Meta test number, so the team registers the test phones first.
 - **Machine:** it runs on Windows. Runtime data lives in `%LOCALAPPDATA%\Angatlo`, outside OneDrive.
 - **Privacy:** India's Digital Personal Data Protection Act, 2023 (DPDP). See [Privacy](architecture.md#9-privacy-dpdp).
@@ -138,7 +149,7 @@ The plan sets no target numbers. We publish what we measure.
 |---|---|---|---|
 | **Label reader's false-pass rate** | How often Angatlo calls a label item fine when the blind human grade says it is missing or unclear | The bake-off on 5 graded photos picks the reader. Then `python -m angatlo.cli.evaluate` runs the frozen prompt on the 15 held-out labels and writes `docs/eval-report.md`: the false-pass rate and per-item agreement. | 2 Dec (bake-off) and 9 Dec (accuracy run) |
 | **₹ per case** | What one maker's case costs in paid API calls | Metered from real API usage (the `usage` table) | Report on 9 Dec |
-| **ONDC validator passes** | Whether the catalogue envelope passes ONDC's official validator | The validator runs in Docker at a pinned commit. A frozen passing envelope stays in the test suite. No case reaches G3 without a pass. | From day 2 (30 Nov), then every case |
+| **ONDC validator passes** | Whether the catalogue envelope passes ONDC's official validator | The validator runs in Docker at a pinned commit. Frozen passing envelopes stay in the test suite. No case reaches G3 without a pass. | Since 29 Nov (two frozen envelopes pass), then every case |
 | **Time to a passing listing** | Time from her first message to the first envelope that passes the validator | Timestamps in the `audit` table, shown on `/trace/{case}` | First real phone run (3 Dec) and user tests (7–8 Dec) |
 
 **How we count a false pass.** Two teammates grade each label's 15 items as fine, missing or unclear, from the photos alone, before seeing any AI result. A false pass is an item Angatlo calls fine (present, or not needed) that the graders marked missing or unclear. The rate is the number of false passes divided by the number of items the graders marked missing or unclear. We also publish the raw counts.
@@ -154,7 +165,9 @@ The plan sets no target numbers. We publish what we measure.
 
 | Risk | What we do about it |
 |---|---|
-| ONDC's validator rejects our envelope | It runs on day 2 (30 Nov), and a fixture freezes the first passing envelope. |
+| ONDC's validator rejects our envelope | Done early: on 29 Nov, a sambar powder envelope and a mango pickle envelope passed with no errors, and both are frozen as fixtures. |
+| ONDC's old validator wants a barcode that home makers rarely have | Decided on 29 Nov: send her EAN when her pack has one, and otherwise a seller code ("5:"), which ONDC's spec and its current Workbench accept ([open point 9](architecture.md#13-open-points)). On 29 Nov, ONDC's hosted Workbench accepted all three test listings. |
+| The in-state listing is not proven yet | The frozen envelopes list all of India. The in-state version must pass the validator during the 7–8 Dec GST radius work ([open point 10](architecture.md#13-open-points)). |
 | The label reader is poor | The bake-off picks it, its JSON is validated, unclear items go to a helper, and the false-pass rate is reported honestly. |
 | Windows, OneDrive and the event loop | Data stays outside OneDrive, and Playwright gets its own thread and loop. |
 | Voice formats and the 30 s limit | The Sarvam audio round trip (1–3 Dec) proves them. PyAV transcodes, and long voice notes are split. |
