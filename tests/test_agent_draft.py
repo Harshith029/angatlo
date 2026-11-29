@@ -1,0 +1,70 @@
+from types import MappingProxyType
+
+from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
+from angatlo.agent.state import Case, Fact, Source
+from angatlo.models import LabelReading, Product, Status
+from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
+from angatlo.rules.label_rules import check_label
+
+PARTIAL = LabelReading(food_name_front="Sambar Podi", ingredients=("Coriander", "Red chilli", "Toor dal"),
+                       veg_mark="veg", address_prefix="Manufactured by",
+                       address_text="Sri Lakshmi Home Foods, 4-12 Temple Street, Guntur 522002",
+                       net_quantity="200 g", mrp_text="MRP Rs 90", storage="Store in a cool, dry place",
+                       languages=("Telugu",))
+
+FACTS = {
+    "category": "spice_mix", "fssai_number": "20123456789012", "consumer_care": "9876543210",
+    "batch": "SP-261201-1", "packing_date": "2026-12-01", "shelf_life_days": "120",
+}
+
+
+def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
+    return Case(case_id="c1", maker_id="m1", reading=reading,
+                facts=MappingProxyType({k: Fact(v, Source.MAKER) for k, v in facts.items()}))
+
+
+def test_her_facts_complete_the_label_so_every_rule_passes():
+    case = case_with(FACTS)
+    findings = check_label(merge(case), product_of(case))
+    assert all(f.status in (Status.PRESENT, Status.NOT_NEEDED) for f in findings)
+
+
+def test_packing_date_and_shelf_life_give_dates_in_day_month_year():
+    merged = merge(case_with(FACTS))
+    assert merged.mfg_or_pack_date == "Pkd: 01/12/2026"
+    assert merged.use_by_or_expiry == "Use by: 31/03/2027"
+
+
+def test_corrected_label_always_carries_english():
+    assert "English" in merge(case_with(FACTS)).languages
+
+
+def test_her_answer_overrides_what_the_photo_showed():
+    merged = merge(case_with({**FACTS, "net_quantity": "250 g"}))
+    assert merged.net_quantity == "250 g"
+
+
+def test_mrp_fact_is_written_with_the_tax_words():
+    assert merge(case_with({**FACTS, "mrp": "95"})).mrp_text == "MRP Rs 95 (incl. of all taxes)"
+
+
+def test_no_category_means_no_product_yet():
+    assert product_of(case_with({})) is None
+
+
+def test_product_uses_her_shelf_life():
+    assert product_of(case_with(FACTS)) == Product(name="Sambar Podi", category="spice_mix", shelf_life_days=120)
+
+
+def test_contains_line_declares_every_group_it_names():
+    for group in ALLERGEN_WORDS:
+        assert declared_groups(contains_line(frozenset({group}))) == frozenset({group})
+
+
+def test_listing_facts_use_the_ondc_category_and_month_year():
+    facts = listing_facts(case_with({**FACTS, "selling_price": "85"}))
+    assert facts["category_id"] == "Masala & Seasoning"
+    assert facts["month_year_of_packing"] == "12/2026"
+    assert facts["mrp"] == "90"
+    assert facts["price"] == "85"
+    assert facts["additives"] == "NA"

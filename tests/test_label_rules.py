@@ -1,0 +1,224 @@
+from dataclasses import replace
+
+from conftest import GOOD_LABEL, PICKLE
+
+from angatlo.models import Additive, FixKind, Product, Status
+from angatlo.rules.items import ITEM_KEYS
+from angatlo.rules.label_rules import check_label
+
+
+def finding(reading, key, product=PICKLE):
+    return next(f for f in check_label(reading, product) if f.key == key)
+
+
+def test_returns_one_finding_per_item_in_a_fixed_order():
+    findings = check_label(GOOD_LABEL, PICKLE)
+    assert tuple(f.key for f in findings) == ITEM_KEYS
+    assert len(ITEM_KEYS) == 15
+
+
+def test_a_complete_pickle_label_passes_every_item():
+    statuses = {f.key: f.status for f in check_label(GOOD_LABEL, PICKLE)}
+    assert statuses["additives"] == Status.NOT_NEEDED
+    assert statuses["allergens"] == Status.NOT_NEEDED
+    assert all(s in (Status.PRESENT, Status.NOT_NEEDED) for s in statuses.values())
+
+
+def test_every_finding_cites_its_regulation():
+    assert all(f.rule.startswith("Reg ") for f in check_label(GOOD_LABEL, PICKLE))
+
+
+def test_missing_name_on_front_is_missing():
+    assert finding(replace(GOOD_LABEL, food_name_front=""), "name_front").status == Status.MISSING
+
+
+def test_missing_batch_number_is_her_fact():
+    f = finding(replace(GOOD_LABEL, batch=""), "batch")
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.HER_FACT
+    assert f.rule == "Reg 5(9)"
+
+
+def test_fssai_number_with_ten_readable_digits_is_unclear_and_goes_to_a_helper():
+    f = finding(replace(GOOD_LABEL, fssai_number="1362301000"), "fssai")
+    assert f.status == Status.UNCLEAR
+    assert "10 of 14" in f.note
+    assert f.fix_kind == FixKind.HELPER
+
+
+def test_fssai_number_without_logo_is_missing():
+    f = finding(replace(GOOD_LABEL, fssai_logo=False), "fssai")
+    assert f.status == Status.MISSING
+    assert "logo" in f.note
+
+
+def test_no_fssai_number_at_all_is_missing():
+    assert finding(replace(GOOD_LABEL, fssai_number="", fssai_logo=False), "fssai").status == Status.MISSING
+
+
+def test_spice_powder_needs_no_nutrition_table():
+    spice = Product(name="Chilli powder", category="spice", single_ingredient=True)
+    reading = replace(GOOD_LABEL, nutrients=(), nutrition_text="")
+    assert finding(reading, "nutrition", spice).status == Status.NOT_NEEDED
+
+
+def test_chaat_masala_still_needs_a_nutrition_table():
+    masala = Product(name="Chaat masala", category="sprinkler_masala")
+    reading = replace(GOOD_LABEL, nutrients=(), nutrition_text="")
+    f = finding(reading, "nutrition", masala)
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.LAB
+
+
+def test_partial_nutrition_table_names_what_is_missing():
+    f = finding(replace(GOOD_LABEL, nutrients=("energy", "protein")), "nutrition")
+    assert f.status == Status.MISSING
+    assert "carbohydrate" in f.note and "fat" in f.note
+
+
+def test_single_ingredient_food_needs_no_ingredient_list():
+    flour = Product(name="Ragi flour", category="flour", single_ingredient=True)
+    assert finding(replace(GOOD_LABEL, ingredients=()), "ingredients", flour).status == Status.NOT_NEEDED
+
+
+def test_missing_ingredient_list_is_her_fact():
+    f = finding(replace(GOOD_LABEL, ingredients=(), ingredients_text=""), "ingredients")
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.HER_FACT
+
+
+def test_no_veg_mark_is_missing():
+    assert finding(replace(GOOD_LABEL, veg_mark=""), "veg_mark").status == Status.MISSING
+
+
+def test_additive_without_name_or_ins_number_is_missing():
+    reading = replace(GOOD_LABEL, additives=(Additive(functional_class="Preservative"),))
+    f = finding(reading, "additives")
+    assert f.status == Status.MISSING
+    assert "Preservative" in f.note
+
+
+def test_additive_with_class_and_ins_number_passes():
+    reading = replace(GOOD_LABEL, additives=(Additive(functional_class="Preservative", ins="211"),))
+    assert finding(reading, "additives").status == Status.PRESENT
+
+
+def test_additive_without_its_class_is_missing():
+    reading = replace(GOOD_LABEL, additives=(Additive(name="sodium benzoate"),))
+    assert finding(reading, "additives").status == Status.MISSING
+
+
+def test_address_without_pin_code_is_unclear():
+    reading = replace(GOOD_LABEL, address_text="Lakshmi Foods, Main Road, Guntur")
+    f = finding(reading, "address")
+    assert f.status == Status.UNCLEAR
+    assert "PIN" in f.note
+
+
+def test_address_without_manufactured_by_words_is_missing():
+    assert finding(replace(GOOD_LABEL, address_prefix=""), "address").status == Status.MISSING
+
+
+def test_net_quantity_without_a_unit_is_missing():
+    f = finding(replace(GOOD_LABEL, net_quantity="500"), "net_qty")
+    assert f.status == Status.MISSING
+    assert "unit" in f.note
+
+
+def test_mrp_without_tax_words_passes_with_a_note():
+    f = finding(replace(GOOD_LABEL, mrp_text="MRP Rs 180"), "mrp")
+    assert f.status == Status.PRESENT
+    assert "inclusive of all taxes" in f.note
+
+
+def test_missing_mrp_is_her_fact():
+    f = finding(replace(GOOD_LABEL, mrp_text=""), "mrp")
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.HER_FACT
+
+
+def test_missing_consumer_care_is_missing():
+    assert finding(replace(GOOD_LABEL, consumer_care=""), "consumer_care").status == Status.MISSING
+
+
+def test_email_counts_as_consumer_care():
+    reading = replace(GOOD_LABEL, consumer_care="care@lakshmifoods.in")
+    assert finding(reading, "consumer_care").status == Status.PRESENT
+
+
+def test_best_before_alone_is_not_enough_and_needs_a_lab():
+    reading = replace(GOOD_LABEL, use_by_or_expiry="", best_before="Best before 6 months")
+    f = finding(reading, "dates")
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.LAB
+    assert "Best before" in f.note
+
+
+def test_missing_packing_date_is_her_fact():
+    f = finding(replace(GOOD_LABEL, mfg_or_pack_date=""), "dates")
+    assert f.status == Status.MISSING
+    assert f.fix_kind == FixKind.HER_FACT
+
+
+def test_food_that_keeps_seven_days_or_less_may_skip_the_packing_date():
+    fresh = Product(name="Murukku", category="snack", shelf_life_days=5)
+    assert finding(replace(GOOD_LABEL, mfg_or_pack_date=""), "dates", fresh).status == Status.PRESENT
+
+
+def test_tiny_pack_may_skip_the_packing_date():
+    tiny = Product(name="Masala sachet", category="spice_mix", tiny_pack=True, small_pack=True)
+    assert finding(replace(GOOD_LABEL, mfg_or_pack_date=""), "dates", tiny).status == Status.PRESENT
+
+
+def test_missing_storage_words_are_a_draft_to_confirm():
+    f = finding(replace(GOOD_LABEL, storage=""), "storage")
+    assert f.status == Status.UNCLEAR
+    assert f.fix_kind == FixKind.DRAFT
+
+
+def test_wheat_without_a_contains_line_is_missing():
+    reading = replace(GOOD_LABEL, ingredients=GOOD_LABEL.ingredients + ("Wheat flour",))
+    f = finding(reading, "allergens")
+    assert f.status == Status.MISSING
+    assert "cereals containing gluten" in f.note
+    assert f.fix_kind == FixKind.DRAFT
+
+
+def test_contains_line_that_covers_the_allergen_passes():
+    reading = replace(GOOD_LABEL, ingredients=GOOD_LABEL.ingredients + ("Wheat flour",),
+                      allergen_statement="Contains: wheat")
+    assert finding(reading, "allergens").status == Status.PRESENT
+
+
+def test_sulphite_preservative_needs_an_amount_check():
+    reading = replace(GOOD_LABEL, ingredients=GOOD_LABEL.ingredients + ("Preservative (INS 223)",))
+    f = finding(reading, "allergens")
+    assert f.status == Status.UNCLEAR
+    assert "10 mg/kg" in f.note
+
+
+def test_product_that_is_itself_the_allergen_needs_no_contains_line():
+    peanuts = Product(name="Roasted peanuts", category="snack", single_ingredient=True)
+    reading = replace(GOOD_LABEL, ingredients=("Peanuts",))
+    assert finding(reading, "allergens", peanuts).status == Status.NOT_NEEDED
+
+
+def test_label_only_in_telugu_fails_the_language_rule():
+    assert finding(replace(GOOD_LABEL, languages=("Telugu",)), "language").status == Status.MISSING
+
+
+def test_hindi_counts_for_the_language_rule():
+    assert finding(replace(GOOD_LABEL, languages=("Hindi", "Kannada")), "language").status == Status.PRESENT
+
+
+def test_unreadable_item_asks_for_a_clearer_photo():
+    f = finding(replace(GOOD_LABEL, batch="", unreadable=("batch",)), "batch")
+    assert f.status == Status.UNCLEAR
+    assert "clearer photo" in f.note
+
+
+def test_small_pack_note_for_items_that_may_go_on_the_outer_pack():
+    small = Product(name="Pickle sachet", category="pickle", small_pack=True)
+    f = finding(replace(GOOD_LABEL, batch=""), "batch", small)
+    assert f.status == Status.MISSING
+    assert "Reg 8(1)" in f.note

@@ -1,0 +1,34 @@
+{
+  "context": {
+    "domain": "ONDC:RET10",
+    "action": "search",
+    "country": "IND",
+    "city": "std:0863",
+    "core_version": "1.2.0",
+    "bap_id": "buyer.example.org",
+    "bap_uri": "https://buyer.example.org/ondc",
+    "transaction_id": "9d4f7c2a-3b1e-4f8a-9c6d-2e5b7a1f0c34",
+    "message_id": "4c8e1a9b-7d2f-4e3a-8b5c-1f6d9e2a7b40",
+    "timestamp": "2026-11-29T05:29:58.500Z",
+    "ttl": "PT30S"
+  },
+  "message": {
+    "intent": {
+      "fulfillment": {
+        "type": "Delivery",
+        "end": {
+          "location": {
+            "gps": "16.315112,80.420337",
+            "address": {
+              "area_code": "522001"
+            }
+          }
+        }
+      },
+      "payment": {
+        "@ondc/org/buyer_app_finder_fee_type": "percent",
+        "@ondc/org/buyer_app_finder_fee_amount": "3"
+      }
+    }
+  }
+}

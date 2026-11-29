@@ -1,0 +1,44 @@
+# Angatlo: what the team needs to set up (by 30 November)
+
+Claude is building the code. These are the things only you can do, because they need your own accounts, phones or eyes.
+
+## 1. WhatsApp (one person, about 30 minutes)
+1. Make a Meta developer account at developers.facebook.com and create an app of type **Business**.
+2. Add the **WhatsApp** product to the app. Note the **Phone number ID** and the **WhatsApp Business Account ID** of the free test number.
+3. Add your test phones as recipients (each teammate's phone and the demo phone), and verify each one with the code WhatsApp sends. The test number can message only a few verified phones, so check the limit WhatsApp Manager shows.
+4. The temporary access token stops working after 24 hours. Instead:
+   - In Business Settings, create a **System User**.
+   - Give it a **permanent token** with the `whatsapp_business_messaging` and `whatsapp_business_management` permissions.
+5. Note the **App Secret** (App settings → Basic). It lets our server check that messages really come from WhatsApp.
+
+## 2. Sarvam (voice, translation and understanding answers)
+- Sign up at dashboard.sarvam.ai and create an **API key**.
+- Note how many free credits you get.
+
+## 3. Google Gemini (backup for reading label photos)
+- Create a free API key at aistudio.google.com.
+- Use it only on **test labels**. Free-tier data may be used by Google, so never send real makers' data to it.
+
+## Keeping keys safe
+- Never paste keys into chat, WhatsApp groups or GitHub.
+- Put them in a file named `.env` on the laptop. I will give you a `.env.example` showing each name.
+
+## 4. Label photos for the accuracy test (by 1 December)
+- Photograph **20 real packaged-food labels** from shops: pickles, masalas and snacks.
+- For each product, take the front, the back and every side with writing. Hold the phone steady, in good light.
+- Don't photograph people, bills or ID cards.
+- Keep the photos in a private shared folder, never on GitHub.
+
+## 5. Blind grading (5 labels by 2 December, 15 by 8 December)
+- Two teammates grade each label's 15 items (fine / missing / unclear) **from the photos alone**, before seeing any AI result. Use the grading sheet Claude will prepare.
+- 5 labels pick the best label reader (2 December). The other 15 stay hidden until the final accuracy test.
+
+## 6. Check the Telugu and Hindi messages (by 2 December)
+- Claude will share every message the bot sends. Read them and fix anything that doesn't sound natural to a home food maker.
+
+## 7. Real users (7 and 8 December)
+- Line up **3 to 5 makers** and **2 to 3 shops** for short tests.
+- Ask for consent before any photo or recording, and keep their names and numbers only in the private lead list.
+
+## 8. GitHub (when you are ready)
+- Tell Claude, and it will create a **private** repository and push the code. Nothing is published without your OK.

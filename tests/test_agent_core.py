@@ -1,0 +1,230 @@
+"""Conversation scenarios for the pure decision core: one event in, new case and commands out."""
+from datetime import datetime
+
+from angatlo.agent.core import step
+from angatlo.agent.events import (
+    ButtonIn, HelperResolved, Intent, LabelRead, OpenHandoff, PhotoIn, Purge, ReadFailed, ReadLabel,
+    RenderLabel, Rendered, Say, SendLabel, StartTimer, SubmitListing, Submitted, TextIn, TimerFired,
+    ValidateListing, Validated,
+)
+from angatlo.agent.messages import MAX_BUTTONS, MAX_TITLE, MESSAGES
+from angatlo.agent.policy import DEFAULT_POLICY
+from angatlo.agent.state import Case, Stage
+from angatlo.models import LabelReading
+
+NOW = datetime(2026, 12, 3, 10, 0)
+SAMBAR = LabelReading(food_name_front="Sambar Podi",
+                      ingredients=("Coriander", "Red chilli", "Toor dal", "Chana dal", "Cumin", "Asafoetida"),
+                      veg_mark="veg", address_prefix="Manufactured by",
+                      address_text="Sri Lakshmi Home Foods, 4-12 Temple Street, Guntur 522002",
+                      net_quantity="200 g", mrp_text="MRP Rs 90", storage="Store in a cool, dry place",
+                      languages=("Telugu",))
+
+
+def run(case, *events):
+    commands = []
+    for event in events:
+        result = step(case, event, NOW)
+        case = result.case
+        commands.extend(result.commands)
+    _assert_whatsapp_limits(commands)
+    return case, commands
+
+
+def _assert_whatsapp_limits(commands):
+    for c in commands:
+        if isinstance(c, Say):
+            assert c.message in MESSAGES, c.message
+            assert len(c.buttons) <= MAX_BUTTONS
+            assert all(b.title in MESSAGES and len(MESSAGES[b.title]) <= MAX_TITLE for b in c.buttons)
+
+
+def said(commands):
+    return [c.message for c in commands if isinstance(c, Say)]
+
+
+def last_buttons(commands):
+    return [b.id for b in next(c for c in reversed(commands) if isinstance(c, Say) and c.buttons).buttons]
+
+
+def answer(value):
+    return TextIn(text=value, answer=value)
+
+
+def start():
+    return Case(case_id="c1", maker_id="m1")
+
+
+def consented():
+    case, _ = run(start(), TextIn(text="hi"), ButtonIn(f"G0:yes:{DEFAULT_POLICY.consent_version}"))
+    return case
+
+
+def read_and_categorised():
+    case, _ = run(consented(), PhotoIn("p1"), PhotoIn("p2"), TimerFired("photos_settled"), LabelRead(SAMBAR),
+                  ButtonIn("A:q_category:spice_mix"))
+    return case
+
+
+def confirmed(case, value):
+    return run(case, answer(value), ButtonIn("RB:yes"))
+
+
+def test_first_message_asks_for_consent_with_two_buttons():
+    case, commands = run(start(), TextIn(text="hi"))
+    assert case.stage == Stage.CONSENT
+    assert said(commands) == ["welcome_consent"]
+    assert last_buttons(commands) == [f"G0:yes:{DEFAULT_POLICY.consent_version}", "G0:no"]
+
+
+def test_saying_no_to_consent_closes_the_case():
+    case, commands = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    assert case.stage == Stage.CLOSED
+    assert said(commands)[-1] == "goodbye"
+
+
+def test_photos_are_grouped_before_one_read():
+    case, commands = run(consented(), PhotoIn("p1"), PhotoIn("p2"))
+    assert [c for c in commands if isinstance(c, StartTimer)][-1] == StartTimer("photos_settled", 8)
+    case, commands = run(case, TimerFired("photos_settled"))
+    assert case.stage == Stage.READING
+    assert ReadLabel(("p1", "p2")) in commands
+
+
+def test_blurry_photo_is_rejected_before_any_ai_runs():
+    case, commands = run(consented(), PhotoIn("p1", problem="blurry"))
+    assert case.photo_ids == ()
+    assert said(commands) == ["photo_problem"]
+    assert not any(isinstance(c, ReadLabel) for c in commands)
+
+
+def test_reading_gives_a_summary_then_asks_the_product_type():
+    case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(SAMBAR))
+    assert said(commands)[-2:] == ["summary", "ask_category"]
+    assert case.pending == "q_category"
+
+
+def test_answers_are_read_back_before_they_count():
+    case, commands = run(read_and_categorised(), answer("20123456789012"))
+    assert said(commands) == ["readback"]
+    assert "fssai_number" not in case.facts
+    case, _ = run(case, ButtonIn("RB:yes"))
+    assert case.facts["fssai_number"].value == "20123456789012"
+
+
+def test_change_on_a_read_back_asks_again():
+    case, commands = run(read_and_categorised(), answer("2012345"), ButtonIn("RB:no"))
+    assert case.pending == "q_fssai"
+    assert said(commands)[-1] == "ask_fssai"
+
+
+def test_three_misheard_answers_hand_over_to_a_helper():
+    misheard = TextIn(text="hmm", answer=None)
+    case, commands = run(read_and_categorised(), misheard, misheard, misheard)
+    assert any(isinstance(c, OpenHandoff) for c in commands)
+    assert said(commands)[-1] == "helper_takes_over"
+
+
+def test_failed_label_reading_retries_once_then_goes_to_a_helper():
+    case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), ReadFailed("timeout"))
+    assert commands.count(ReadLabel(("p1",))) == 2
+    case, commands = run(case, ReadFailed("timeout"))
+    assert case.stage == Stage.WAITING
+    assert OpenHandoff("unreadable_label", {"photos": "1"}) in commands
+
+
+def _through_label_questions():
+    case, _ = confirmed(read_and_categorised(), "20123456789012")
+    case, _ = confirmed(case, "9876543210")
+    case, _ = run(case, ButtonIn("A:q_batch:new"))
+    case, _ = confirmed(case, "2026-12-01")
+    case, _ = run(case, ButtonIn("A:q_shelf_basis:own_trial"))
+    return confirmed(case, "120")
+
+
+def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
+    case, commands = _through_label_questions()
+    assert case.stage == Stage.WAITING
+    assert any(isinstance(c, OpenHandoff) and c.kind == "verify_fssai" for c in commands) or \
+        "verify_fssai" in case.open_handoffs
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    assert case.stage == Stage.RENDERING
+    assert any(isinstance(c, RenderLabel) for c in commands)
+
+
+def _rendered():
+    case, _ = _through_label_questions()
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    render = next(c for c in commands if isinstance(c, RenderLabel))
+    return run(case, Rendered(render.label_hash, "png1", "pdf1"))
+
+
+def test_label_approval_is_tied_to_the_label_version():
+    case, commands = _rendered()
+    assert case.stage == Stage.LABEL_REVIEW
+    assert SendLabel("png1", "pdf1") in commands
+    stale, commands = run(case, ButtonIn("G1:000000000000"))
+    assert stale.stage == Stage.LABEL_REVIEW
+    assert said(commands) == ["label_ready"]
+
+
+def test_spoken_yes_at_a_gate_only_repeats_the_buttons():
+    case, _ = _rendered()
+    case, commands = run(case, TextIn(text="haan", answer="yes"))
+    assert case.stage == Stage.LABEL_REVIEW
+    assert said(commands) == ["label_ready"]
+
+
+def _approved_label():
+    case, commands = _rendered()
+    return run(case, ButtonIn(last_buttons(commands)[0]))
+
+
+def test_price_below_the_lowest_safe_price_warns_and_asks_again():
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "80")
+    case, commands = confirmed(case, "70")
+    assert "price_below_floor" in said(commands)
+    assert case.pending == "q_selling_price"
+
+
+def test_full_spice_journey_ends_submitted_in_test_mode():
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    assert case.stage == Stage.PRICE_REVIEW
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn("A:q_other_states:no"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:no"))
+    assert case.stage == Stage.VALIDATING
+    listing = next(c for c in commands if isinstance(c, ValidateListing)).listing
+    assert listing["radius"] == "state" and listing["category_id"] == "Masala & Seasoning"
+    case, commands = run(case, Validated())
+    assert case.stage == Stage.SUBMIT_REVIEW
+    case, commands = run(case, ButtonIn(last_buttons(commands)[0]))
+    assert any(isinstance(c, SubmitListing) for c in commands)
+    case, commands = run(case, Submitted("SANDBOX-1"))
+    assert case.stage == Stage.SUBMITTED
+    assert said(commands)[-1] == "submitted"
+
+
+def test_known_listing_error_re_asks_the_matching_question():
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn("A:q_other_states:no"), ButtonIn("A:q_gst_registered:no"))
+    case, commands = run(case, Validated(("@ondc/org/statutory_reqs_packaged_commodities.contact_details_consumer_care",)))
+    assert "listing_needs_fix" in said(commands)
+    assert case.pending == "q_care"
+
+
+def test_delete_asks_first_then_purges():
+    case, commands = run(read_and_categorised(), TextIn(text="delete my data", intent=Intent.DELETE))
+    assert said(commands) == ["confirm_delete"]
+    case, commands = run(case, ButtonIn("DEL:yes"))
+    assert case.stage == Stage.CLOSED
+    assert Purge() in commands
+    assert case.facts == {}

@@ -1,0 +1,79 @@
+"""Which FSSAI registration and which GST route a home food maker needs.
+
+FSSAI: basic registration covers turnover up to Rs 1.5 crore from 1 April 2026
+(FSSAI order of 13 March 2026). Daily-output limits were not re-checked for 2026,
+so a high daily output only asks a café helper to confirm on FoSCoS.
+
+GST: selling to another state needs GST registration (CGST Act, section 24(i)).
+Below the threshold, an unregistered seller may sell through e-commerce apps
+inside one state after enrolling with a PAN (Notification 34/2023-Central Tax).
+"""
+from dataclasses import dataclass
+from enum import Enum
+
+BASIC_REGISTRATION_LIMIT_RUPEES = 15_000_000  # Rs 1.5 crore
+DAILY_OUTPUT_CHECK_KG = 100  # petty-manufacturer limit in the 2011 rules; confirm on FoSCoS
+GST_GOODS_THRESHOLD_RUPEES = 4_000_000  # Rs 40 lakh in most states; lower in some, so a helper confirms
+
+
+class FssaiTier(str, Enum):
+    REGISTRATION = "basic_registration"
+    LICENCE = "licence"
+
+
+class GstRoute(str, Enum):
+    REGISTERED = "registered"
+    NEEDS_REGISTRATION = "needs_registration"
+    ENROL_WITH_PAN = "enrol_with_pan"
+
+
+@dataclass(frozen=True)
+class FssaiResult:
+    tier: FssaiTier
+    reason: str
+    helper_check: bool
+
+
+@dataclass(frozen=True)
+class GstResult:
+    route: GstRoute
+    reason: str
+    keep_listings_in_state: bool
+
+
+def _check_not_negative(name: str, value: float | None) -> None:
+    if value is not None and value < 0:
+        raise ValueError(f"{name} cannot be negative")
+
+
+def fssai_tier(annual_turnover_rupees: int, daily_output_kg: float | None = None) -> FssaiResult:
+    """Work out the FSSAI tier from turnover, flagging a high daily output for a helper."""
+    _check_not_negative("annual_turnover_rupees", annual_turnover_rupees)
+    _check_not_negative("daily_output_kg", daily_output_kg)
+    if annual_turnover_rupees > BASIC_REGISTRATION_LIMIT_RUPEES:
+        return FssaiResult(FssaiTier.LICENCE,
+                           "Turnover is above Rs 1.5 crore, so she needs a licence; "
+                           "a café helper checks whether it is a state or central licence.", True)
+    if daily_output_kg is not None and daily_output_kg > DAILY_OUTPUT_CHECK_KG:
+        return FssaiResult(FssaiTier.REGISTRATION,
+                           f"Turnover fits basic registration, but making {daily_output_kg:g} kg a day "
+                           "may need a licence; a café helper confirms on FoSCoS.", True)
+    return FssaiResult(FssaiTier.REGISTRATION,
+                       "Turnover is up to Rs 1.5 crore, so basic FSSAI registration is enough.", False)
+
+
+def gst_route(annual_turnover_rupees: int, sells_to_other_states: bool, gst_registered: bool) -> GstResult:
+    """Work out whether she can sell online without GST registration, and where."""
+    _check_not_negative("annual_turnover_rupees", annual_turnover_rupees)
+    if gst_registered:
+        return GstResult(GstRoute.REGISTERED, "She has GST registration, so she can sell in any state.", False)
+    if sells_to_other_states:
+        return GstResult(GstRoute.NEEDS_REGISTRATION,
+                         "Selling to buyers in another state needs GST registration "
+                         "(CGST Act, section 24(i)). Until then, listings stay in her state.", True)
+    if annual_turnover_rupees > GST_GOODS_THRESHOLD_RUPEES:
+        return GstResult(GstRoute.NEEDS_REGISTRATION,
+                         "Turnover is above the GST threshold, so she needs GST registration.", True)
+    return GstResult(GstRoute.ENROL_WITH_PAN,
+                     "She can sell online inside her own state after enrolling with her PAN "
+                     "(Notification 34/2023-Central Tax).", True)

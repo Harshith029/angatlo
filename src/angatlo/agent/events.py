@@ -1,0 +1,159 @@
+"""Events the core receives and commands it emits. All frozen; the core never does I/O."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from types import MappingProxyType
+
+from angatlo.models import LabelReading, Product
+
+
+def _empty() -> Mapping[str, str]:
+    return MappingProxyType({})
+
+
+class Intent(str, Enum):
+    ANSWER = "answer"
+    DELETE = "delete"
+    HUMAN = "human"
+
+
+# ---------- events (outside world -> core) ----------
+
+@dataclass(frozen=True)
+class TextIn:
+    """Her text, or her voice note after speech-to-text. `answer` is the value parsed for the
+    pending question, or None when the parser could not understand it."""
+
+    text: str
+    answer: str | None = None
+    intent: Intent = Intent.ANSWER
+
+
+@dataclass(frozen=True)
+class ButtonIn:
+    button_id: str
+
+
+@dataclass(frozen=True)
+class PhotoIn:
+    media_id: str
+    problem: str = ""  # empty when the photo passed the quality gate, else e.g. "blurry"
+
+
+@dataclass(frozen=True)
+class TimerFired:
+    name: str
+
+
+@dataclass(frozen=True)
+class LabelRead:
+    reading: LabelReading
+
+
+@dataclass(frozen=True)
+class ReadFailed:
+    reason: str
+
+
+@dataclass(frozen=True)
+class Rendered:
+    label_hash: str
+    png_id: str
+    pdf_id: str
+
+
+@dataclass(frozen=True)
+class RenderFailed:
+    reason: str
+
+
+@dataclass(frozen=True)
+class Validated:
+    errors: tuple[str, ...] = ()  # field paths the validator rejected
+
+
+@dataclass(frozen=True)
+class ValidatorDown:
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Submitted:
+    reference: str
+
+
+@dataclass(frozen=True)
+class HelperResolved:
+    kind: str
+    facts: Mapping[str, str] = field(default_factory=_empty)
+
+
+Event = (TextIn | ButtonIn | PhotoIn | TimerFired | LabelRead | ReadFailed | Rendered | RenderFailed
+         | Validated | ValidatorDown | Submitted | HelperResolved)
+
+
+# ---------- commands (core -> outside world) ----------
+
+@dataclass(frozen=True)
+class Button:
+    id: str  # routed on; never on the title
+    title: str  # message id of the title text
+
+
+@dataclass(frozen=True)
+class Say:
+    message: str  # message id in messages.MESSAGES, translated at send time
+    params: Mapping[str, str] = field(default_factory=_empty)
+    buttons: tuple[Button, ...] = ()
+
+
+@dataclass(frozen=True)
+class SendLabel:
+    png_id: str
+    pdf_id: str
+
+
+@dataclass(frozen=True)
+class ReadLabel:
+    photo_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RenderLabel:
+    reading: LabelReading
+    product: Product
+    label_hash: str
+
+
+@dataclass(frozen=True)
+class ValidateListing:
+    listing: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class SubmitListing:
+    idempotency_key: str
+    listing: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class OpenHandoff:
+    kind: str
+    detail: Mapping[str, str] = field(default_factory=_empty)
+
+
+@dataclass(frozen=True)
+class StartTimer:
+    name: str
+    seconds: int
+
+
+@dataclass(frozen=True)
+class Purge:
+    """Delete everything stored about this case."""
+
+
+Command = (Say | SendLabel | ReadLabel | RenderLabel | ValidateListing | SubmitListing | OpenHandoff
+           | StartTimer | Purge)

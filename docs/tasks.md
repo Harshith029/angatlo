@@ -1,0 +1,155 @@
+# Angatlo prototype: tasks and schedule
+
+- **Source:** the build plan approved on 29 Nov 2026
+- **Goal:** an MVP by 6 Dec, judging-ready by 10 Dec
+- **Related:** [PRD](PRD.md) · [Architecture](architecture.md) · step-by-step help for the team's tasks: [TEAM-SETUP.md](../TEAM-SETUP.md)
+
+"Claude builds" is the code and docs work. "Team does" is what needs the team's own accounts, phones, keys and people. Tick each box when it is done.
+
+## Key dates
+
+| Date | Milestone |
+|---|---|
+| 29 Nov | Build plan approved |
+| 30 Nov | ONDC's validator running in Docker, with a passing envelope frozen as a fixture (day 2) |
+| 2 Dec | Label reader bake-off |
+| 3 Dec | First real end-to-end run on a phone |
+| 6 Dec | **MVP complete** |
+| 9 Dec | Accuracy run and the ₹ per case report |
+| 10 Dec | **Judging-ready** |
+| 12 Dec | The team submits |
+| 13 Dec, 11:59 pm | **Deadline.** Only the team leader submits, from the HackCulture dashboard. |
+
+## Rules for the schedule
+
+- A strict MVP cut by 6 Dec.
+- Stretch goals only after 10 Dec, and only if the MVP is solid.
+- 13 Dec is kept as a buffer.
+
+## 29–30 Nov: foundations
+
+### Claude builds
+
+- [x] Add the missing `__init__.py` files
+- [x] Planning docs: [PRD](PRD.md), [architecture](architecture.md), [ADR 0001](adr/0001-rules-decide-ai-reads.md), [ADR 0002](adr/0002-ondc-official-validator.md), [ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md) and this task list
+- [x] Run `git init`
+- [ ] A private GitHub repo plus CI, after the team leader OKs it
+- [x] Create the runtime folder, `%LOCALAPPDATA%\Angatlo`
+- [ ] Start ONDC's validator in Docker, and freeze a passing RET10 `on_search` envelope as a fixture
+- [ ] Write `catalogue.py` with its tests, test-first
+- [ ] Build the pure `step()` core, with fakes that can fail on demand
+- [ ] Write the golden demo test, with 3 failure branches: a blurry photo, a misheard answer, and the helper's FSSAI check
+- [x] Give the team a one-page setup checklist: Meta, WhatsApp, Sarvam and Gemini keys, and label photos ([TEAM-SETUP.md](../TEAM-SETUP.md))
+
+### Team does
+
+- [ ] Create the Meta app, and get a WhatsApp test number
+- [ ] Register the test phones
+- [ ] Get a permanent System User token
+- [ ] Get a Sarvam key
+- [ ] Get a Gemini key
+- [ ] Photograph 20 shop labels (TEAM-SETUP.md gives 1 Dec as the last day)
+
+## 1–3 Dec: real services
+
+### Claude builds
+
+- [ ] WhatsApp adapter
+- [ ] Sarvam adapter, proven by an audio round trip
+- [ ] Photo check: plain blur and size checks, before any AI
+- [ ] **Label reader bake-off, 2 Dec:** Sarvam Document AI Extract against Google Gemini's free tier. The winner wrongly passes fewer label items on the 5 graded photos.
+- [ ] Label renderer
+- [ ] **First real end-to-end run on a phone, 3 Dec**
+
+### Team does
+
+- [ ] Grade the 5 bake-off labels blind, before the 2 Dec bake-off
+- [ ] Then grade the 15 held-out labels blind. They are needed before the 9 Dec accuracy run, and TEAM-SETUP.md gives 8 Dec as the last day.
+- [ ] Review the Telugu and Hindi message texts
+
+## 4–6 Dec: the full flow (MVP)
+
+### Claude builds
+
+- [ ] Answer parsing and read-backs
+- [ ] Gates G1–G3
+- [ ] Helper console (`/helper`)
+- [ ] ONDC validating and the submit flow
+- [ ] Delete-my-data
+- [ ] Metering
+- [ ] **MVP complete, 6 Dec**
+
+### Team does
+
+- [ ] Line up 3–5 makers and 2–3 shops
+
+## 7–8 Dec: what makes it different
+
+### Claude builds
+
+- [ ] GST radius
+- [ ] Freshness windows
+- [ ] Price floor
+- [ ] `/trace/{case}`
+- [ ] Minimal batch log: the batch-number question saves a batch record
+
+### Team does
+
+- [ ] User tests, with consent, with one person playing the café helper
+
+## 9 Dec: measure
+
+### Claude builds
+
+- [ ] Accuracy run on the 15 held-out labels, with the prompt frozen: `python -m angatlo.cli.evaluate` writes `docs/eval-report.md`
+- [ ] The ₹ per case report
+
+### Team does
+
+- [ ] Write up the test findings
+
+## 10 Dec: judging-ready
+
+### Claude builds
+
+- [ ] Hardening
+- [ ] Security review
+- [ ] Code-review agent pass, and the fixes it finds
+- [ ] README and runbook
+
+### Team does
+
+- [ ] Demo rehearsal
+- [ ] Update the deck with the measured numbers
+
+## 11–12 Dec: stretch and submit
+
+### Claude builds
+
+- [ ] Stretch, only if the MVP is solid: the passport and QR code, a "Why?" button, a recall drill
+- [ ] Web-simulator fallback
+
+### Team does
+
+- [ ] Record the demo video
+- [ ] **Submit by 12 Dec**
+
+## 13 Dec: buffer
+
+- [ ] Buffer for both. The deadline is 11:59 pm, and only the team leader can submit.
+
+## Checks before we call it done
+
+These come from the plan's verification section.
+
+- [ ] **Unit tests:** the pure core and domain, written test-first. The rules have 100% coverage, and the whole project at least 80%.
+- [ ] **Contract tests:** each adapter against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test.
+- [ ] **ONDC:** the frozen envelope passes the dockerised official validator, and the test suite runs the in-house check against it.
+- [ ] **Golden conversation:** the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check) runs on fakes in CI.
+- [ ] **Live smoke test:** `python -m angatlo.cli.smoke` sends real Sarvam, label reader and WhatsApp calls to the test number.
+- [ ] **Accuracy:** `python -m angatlo.cli.evaluate` runs the frozen prompt on the held-out labels and writes `docs/eval-report.md`, with the false-pass rate and per-item agreement.
+- [ ] **End to end:** a real phone completes the demo flow, `/trace/{case}` shows each step, and `/helper` resolves the handoff.
+
+## Decisions still open
+
+- **The label reader and real makers' photos.** If Gemini's free tier wins the 2 Dec bake-off, the team leader decides how real makers' photos are read, from the 7–8 Dec user tests onwards. See [open point 8](architecture.md#12-open-points).

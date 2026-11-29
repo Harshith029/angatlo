@@ -1,0 +1,120 @@
+"""English source text for every message and button. Reviewed Telugu and Hindi catalogues
+mirror these ids; other languages are translated at send time.
+
+WhatsApp rejects a whole message when a reply button title is over 20 characters or there
+are more than 3 buttons, so tests enforce both limits on every catalogue.
+"""
+from types import MappingProxyType
+
+MAX_BUTTONS = 3
+MAX_TITLE = 20
+
+MESSAGES = MappingProxyType({
+    # consent and photos
+    "welcome_consent": ("Namaste! I am Angatlo. I help you fix your food label and get your product listed "
+                        "online. I keep your label photos and answers only to help you, and you can say "
+                        "'delete' at any time. Shall we start?"),
+    "goodbye": "Okay. Message me any time if you change your mind.",
+    "ask_photos": ("Please send clear photos of your label: the front, the back, and every side with "
+                   "writing. Hold the phone steady, in good light."),
+    "photo_problem": "This photo is {problem}. Please take it again, steady and in good light.",
+    "reading": "Thank you! I am reading your label now. It takes about a minute.",
+    "summary": ("I checked {total} things on your label: {fine} are fine, {missing} are missing and "
+                "{unclear} are not clear. Let us fix them together, one by one."),
+    "retake_parts": "I could not read these parts: {items}. Please send a clearer photo of them.",
+    # questions
+    "ask_category": "What kind of product is this?",
+    "ask_food_name": "What is the name of this food? For example: Sambar powder.",
+    "ask_ingredients": "Please tell me the ingredients, starting with the one you use most.",
+    "ask_veg": "Is this food vegetarian?",
+    "ask_additives": "Do you add any preservative, colour or other additive? Tell me which, or press None.",
+    "ask_address": "Please tell me your business name and full address with PIN code.",
+    "ask_fssai": "Please tell me your 14-digit FSSAI number.",
+    "ask_net_qty": "How much is in one pack? For example: 200 g.",
+    "ask_mrp": "What is the MRP, the maximum price, in rupees?",
+    "ask_care": "Which phone number or email should customers use for complaints?",
+    "ask_batch": "What is the batch number of this lot? Or press New batch and I will make one.",
+    "ask_packing_date": "On which date did you pack this batch?",
+    "ask_shelf_basis": "How do you know how long it stays good?",
+    "ask_shelf_days": "How many days does it stay good?",
+    "ask_storage": "I will write: '{storage}'. Is that right?",
+    "ask_storage_text": "How should customers store it?",
+    "ask_allergens": "Your ingredients include {groups}. I will add '{line}' to the label. Is that right?",
+    "ask_nutrition": "Your label needs nutrition values per 100 g from a lab report. Do you have one?",
+    "ask_unit_cost": "How much does one pack cost you to make, with ingredients and packing, in rupees?",
+    "ask_selling_price": "At what price do you want to sell one pack online, in rupees?",
+    "ask_annual_sales": "Roughly how much do you sell in a year, in rupees?",
+    "ask_other_states": "Do you want to sell to buyers in other states?",
+    "ask_gst_registered": "Do you have GST registration?",
+    "readback": "I heard: {value}. Is that correct?",
+    "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
+    # helpers and waiting
+    "helper_takes_over": "A helper at your nearby JanAI Café will help with {topic}. I will message you when it is done.",
+    "waiting": "A helper is still working on {topic}. I will message you as soon as it is done.",
+    "human_requested": "Okay. A café helper will contact you soon.",
+    # label
+    "rendering": "Your corrected label is being made now.",
+    "label_ready": "Here is your corrected label. Please check it carefully. Shall I use this label?",
+    # price and where to sell
+    "price_review": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and courier, "
+                     "the lowest safe price is Rs {floor}. You chose Rs {price}. Shall I use Rs {price}?"),
+    "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
+                          "Rs {floor}. Please choose a higher price."),
+    "radius_result": "{reason}",
+    "fssai_licence_needed": "{reason}",
+    # listing
+    "checking_listing": "I am now checking your online listing against ONDC's rules.",
+    "validator_down": "The ONDC checker is not answering. I will try again in a minute.",
+    "listing_needs_fix": "The listing check found a problem with {problem}. Let us fix it.",
+    "listing_passes": "Your listing passes ONDC's checks. Shall I submit it to the seller app?",
+    "later_ok": "Okay. Press Submit when you are ready.",
+    "submitting": "Submitting your listing now.",
+    "submitted": "Done! Your listing is submitted in test mode (reference {reference}).",
+    # data and closing
+    "confirm_delete": "Do you want me to delete everything about your case? This cannot be undone.",
+    "kept": "Okay, nothing was deleted.",
+    "deleted": "Done. Everything about your case is deleted. Thank you for trying Angatlo.",
+    "closed": "This case is closed. Send 'hi' to start a new one.",
+    # button titles (20 characters or fewer)
+    "btn_yes": "Yes",
+    "btn_no": "No",
+    "btn_correct": "Correct",
+    "btn_change": "Change",
+    "btn_later": "Later",
+    "btn_delete": "Yes, delete",
+    "btn_keep": "No, keep",
+    "btn_spice": "Masala / spice",
+    "btn_pickle": "Pickle",
+    "btn_snack": "Snack",
+    "btn_veg": "Veg",
+    "btn_nonveg": "Non-veg",
+    "btn_none": "None",
+    "btn_new_batch": "New batch",
+    "btn_lab_report": "Lab report",
+    "btn_own_trial": "My own test",
+    "btn_not_tested": "Not tested",
+    "btn_have_report": "I have one",
+    "btn_not_yet": "Not yet",
+    "btn_approve_label": "Approve label",
+    "btn_use_price": "Use this price",
+    "btn_submit": "Submit",
+})
+
+HANDOFF_TOPICS = MappingProxyType({
+    "verify_fssai": "checking your FSSAI number",
+    "register_fssai": "your FSSAI registration",
+    "fssai_licence": "your FSSAI licence",
+    "unreadable_label": "reading your label",
+    "couldnt_understand": "your last answer",
+    "label_change": "the change to your label",
+    "nutrition_report": "the nutrition values from your lab report",
+    "book_lab": "a lab test for nutrition values",
+    "shelf_life_test": "a shelf-life test",
+    "listing_error": "your online listing",
+    "render_failed": "making your label",
+    "maker_asked": "your question",
+})
+
+
+def topic(kind: str) -> str:
+    return HANDOFF_TOPICS.get(kind.split(":", 1)[0], "your case")

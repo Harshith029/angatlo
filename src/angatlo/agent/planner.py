@@ -1,0 +1,253 @@
+"""Picks the next step from the case alone.
+
+The rules engine says what is still missing on the label; after that the plan follows the
+go-live path: label approval (G1) -> price (G2) -> where she may sell -> ONDC listing check ->
+submission (G3). Every approval key is a content hash, so any later change asks again.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
+
+from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
+from angatlo.agent.events import Button, Command, OpenHandoff, RenderLabel, Say, ValidateListing
+from angatlo.agent.hashing import content_hash, short
+from angatlo.agent.messages import topic
+from angatlo.agent.policy import Policy
+from angatlo.agent.questions import (
+    CATEGORY_QUESTION, LABEL_QUESTIONS, PRICE_QUESTIONS, QUESTIONS, RADIUS_QUESTIONS, Question,
+)
+from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
+from angatlo.costing import CostInputs, CostSheet, cost_sheet
+from angatlo.models import Finding, LabelReading, Product, Status
+from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
+from angatlo.rules.allergens import detect_allergen_groups
+from angatlo.rules.label_rules import check_label
+
+FSSAI_DIGITS = 14
+GAP = (Status.MISSING, Status.UNCLEAR)
+
+
+@dataclass(frozen=True)
+class StepResult:
+    case: Case
+    commands: tuple[Command, ...] = ()
+
+
+# ---------- small builders ----------
+
+def money(value: Decimal) -> str:
+    return f"{value:.2f}"
+
+
+def to_decimal(value: str | None) -> Decimal | None:
+    try:
+        return Decimal(value) if value else None
+    except InvalidOperation:
+        return None
+
+
+def consent_say(policy: Policy) -> Say:
+    return Say("welcome_consent", buttons=(Button(f"G0:yes:{policy.consent_version}", "btn_yes"),
+                                           Button("G0:no", "btn_no")))
+
+
+def question_say(case: Case, question: Question, policy: Policy) -> Say:
+    buttons = tuple(Button(question.button_id(c), c.title) for c in question.choices)
+    params: dict[str, str] = {}
+    if question.id == "q_storage":
+        params = {"storage": policy.default_storage}
+    elif question.id == "q_allergens":
+        groups = allergen_groups(case)
+        params = {"groups": ", ".join(sorted(groups)), "line": contains_line(groups)}
+    return Say(question.prompt, MappingProxyType(params), buttons)
+
+
+def allergen_groups(case: Case) -> frozenset[str]:
+    return detect_allergen_groups(merge(case).ingredients)
+
+
+def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = ()) -> StepResult:
+    asked = replace(case, stage=Stage.ASKING, pending=question_id, proposed=None, misreads=0)
+    return StepResult(asked, (*before, question_say(asked, QUESTIONS[question_id], policy)))
+
+
+def handoff(case: Case, kind: str, detail: dict[str, str], before: tuple[Command, ...] = ()) -> StepResult:
+    waiting = replace(case, stage=Stage.WAITING, pending=None, proposed=None,
+                      open_handoffs=case.open_handoffs | {kind})
+    return StepResult(waiting, (*before, OpenHandoff(kind, MappingProxyType(detail)),
+                                Say("helper_takes_over", MappingProxyType({"topic": topic(kind)}))))
+
+
+def label_review(case: Case) -> StepResult:
+    buttons = (Button(f"G1:{short(case.label_hash or '')}", "btn_approve_label"), Button("CHANGE:label", "btn_change"))
+    return StepResult(replace(case, stage=Stage.LABEL_REVIEW, pending=None), (Say("label_ready", buttons=buttons),))
+
+
+# ---------- keys that bind approvals to content ----------
+
+def label_hash(case: Case) -> str | None:
+    product = product_of(case)
+    return content_hash(merge(case), product) if product else None
+
+
+def price_key(case: Case) -> str:
+    return short(content_hash(label_hash(case), case.fact("unit_cost"), case.fact("selling_price")))
+
+
+def submit_key(case: Case) -> str:
+    return content_hash(case.case_id, label_hash(case), listing_facts(case))
+
+
+# ---------- the label part of the plan ----------
+
+def _gaps(findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
+    return tuple(f for f in findings if f.status in GAP)
+
+
+def _next_label_question(case: Case, findings: tuple[Finding, ...]) -> str | None:
+    for finding in _gaps(findings):
+        for question_id in LABEL_QUESTIONS.get(finding.key, ()):
+            if case.fact(QUESTIONS[question_id].field) is None:
+                return question_id
+    return None
+
+
+def _stuck_item(case: Case, findings: tuple[Finding, ...]) -> str | None:
+    """A gap whose questions are all answered but which still fails: a person must look."""
+    for finding in _gaps(findings):
+        questions = LABEL_QUESTIONS.get(finding.key, ())
+        if questions and all(case.fact(QUESTIONS[q].field) is not None for q in questions):
+            return finding.key
+    return None
+
+
+def _unreadable_gaps(case: Case, findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
+    unreadable = set(case.reading.unreadable) if case.reading else set()
+    return tuple(f for f in _gaps(findings) if f.key in unreadable)
+
+
+def _open_fssai_check(case: Case, merged: LabelReading) -> tuple[Case, tuple[Command, ...]]:
+    """A café helper checks every FSSAI number on FoSCoS before the label is printed."""
+    kind = "verify_fssai"
+    if len(merged.fssai_number) != FSSAI_DIGITS or kind in case.open_handoffs | case.done_handoffs:
+        return case, ()
+    opened = replace(case, open_handoffs=case.open_handoffs | {kind})
+    return opened, (OpenHandoff(kind, MappingProxyType({"number": merged.fssai_number})),)
+
+
+def _render(case: Case, merged: LabelReading, product: Product, full_hash: str,
+            before: tuple[Command, ...]) -> StepResult:
+    rendering = replace(case, stage=Stage.RENDERING, pending=None, label_hash=full_hash, label_png=None, label_pdf=None)
+    return StepResult(rendering, (*before, RenderLabel(merged, product, full_hash), Say("rendering")))
+
+
+def advance(case: Case, policy: Policy) -> StepResult:
+    """Decide what to do next. Called after every change to the case."""
+    product = product_of(case)
+    if product is None:
+        return ask(case, CATEGORY_QUESTION, policy)
+    merged = merge(case)
+    findings = check_label(merged, product)
+    unreadable = _unreadable_gaps(case, findings)
+    if unreadable and case.retakes < policy.max_retakes:
+        items = ", ".join(f.label for f in unreadable)
+        retake = replace(case, stage=Stage.PHOTOS, pending=None, retakes=case.retakes + 1)
+        return StepResult(retake, (Say("retake_parts", MappingProxyType({"items": items})),))
+    case, opened = _open_fssai_check(case, merged)
+    question = _next_label_question(case, findings)
+    if question:
+        return ask(case, question, policy, opened)
+    stuck = _stuck_item(case, findings)
+    if stuck:
+        return handoff(case, f"resolve:{stuck}", {"item": stuck}, opened)
+    if case.open_handoffs:
+        first = sorted(case.open_handoffs)[0]
+        waiting = replace(case, stage=Stage.WAITING, pending=None)
+        return StepResult(waiting, (*opened, Say("waiting", MappingProxyType({"topic": topic(first)}))))
+    if case.fact("fssai_verified") == "no":
+        return handoff(case, "register_fssai", {"number": merged.fssai_number}, opened)
+    full_hash = content_hash(merged, product)
+    if f"G1:{short(full_hash)}" not in case.approvals:
+        return _render(case, merged, product, full_hash, opened) if case.label_hash != full_hash else label_review(case)
+    return _after_label(case, policy)
+
+
+# ---------- price, where to sell, listing ----------
+
+def _sheet(case: Case, policy: Policy) -> CostSheet | None:
+    unit_cost, price = to_decimal(case.fact("unit_cost")), to_decimal(case.fact("selling_price"))
+    if unit_cost is None or price is None:
+        return None
+    return cost_sheet(CostInputs(units=1, ingredients=unit_cost, courier_per_unit=policy.courier_per_unit,
+                                 commission_pct=policy.commission_pct, her_price=price))
+
+
+def _price_step(case: Case, policy: Policy) -> StepResult | None:
+    for question_id in PRICE_QUESTIONS:
+        if to_decimal(case.fact(QUESTIONS[question_id].field)) is None:
+            return ask(without_facts(case, (QUESTIONS[question_id].field,)), question_id, policy)
+    sheet = _sheet(case, policy)
+    price = to_decimal(case.fact("selling_price")) or Decimal("0")
+    if sheet is None or sheet.below_cost:
+        floor = money(sheet.floor_price) if sheet else "?"
+        warn = Say("price_below_floor", MappingProxyType({"price": money(price), "floor": floor}))
+        return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
+    if f"G2:{price_key(case)}" in case.approvals:
+        return None
+    params = {"unit_cost": money(sheet.unit_cost), "commission": str(policy.commission_pct),
+              "floor": money(sheet.floor_price), "price": money(price)}
+    buttons = (Button(f"G2:{price_key(case)}", "btn_use_price"), Button("CHANGE:price", "btn_change"))
+    review = replace(case, stage=Stage.PRICE_REVIEW, pending=None)
+    return StepResult(review, (Say("price_review", MappingProxyType(params), buttons),))
+
+
+def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
+    sales = int(to_decimal(case.fact("annual_sales")) or 0)
+    tier = fssai_tier(annual_turnover_rupees=sales)
+    if tier.tier == FssaiTier.LICENCE and "fssai_licence" not in case.done_handoffs:
+        note = Say("fssai_licence_needed", MappingProxyType({"reason": tier.reason}))
+        return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (note,))
+    gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
+                    gst_registered=case.fact("gst_registered") == "yes")
+    radius = "india" if gst.route == GstRoute.REGISTERED else "state"
+    if case.fact("radius") == radius:
+        return case, ()
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say("radius_result", MappingProxyType({"reason": gst.reason})),)
+
+
+def _after_label(case: Case, policy: Policy) -> StepResult:
+    price_step = _price_step(case, policy)
+    if price_step:
+        return price_step
+    for question_id in RADIUS_QUESTIONS:
+        if case.fact(QUESTIONS[question_id].field) is None:
+            return ask(case, question_id, policy)
+    where = _where_to_sell(case)
+    if isinstance(where, StepResult):
+        return where
+    case, said = where
+    key = submit_key(case)
+    if case.validated_key != key:
+        validating = replace(case, stage=Stage.VALIDATING, pending=None)
+        return StepResult(validating, (*said, Say("checking_listing"),
+                                       ValidateListing(MappingProxyType(listing_facts(case)))))
+    if f"G3:{short(key)}" not in case.approvals:
+        buttons = (Button(f"G3:{short(key)}", "btn_submit"), Button("LATER", "btn_later"))
+        return StepResult(replace(case, stage=Stage.SUBMIT_REVIEW, pending=None),
+                          (*said, Say("listing_passes", buttons=buttons)))
+    if case.submission_ref is None:
+        return StepResult(replace(case, stage=Stage.SUBMITTING), (Say("submitting"),))
+    return StepResult(replace(case, stage=Stage.SUBMITTED),
+                      (Say("submitted", MappingProxyType({"reference": case.submission_ref})),))
+
+
+def summary_counts(case: Case) -> dict[str, str]:
+    """Counts for the first summary, before she has said what the product is."""
+    product = product_of(case) or Product(name="", category="other")
+    findings = check_label(merge(case), product)
+    missing = sum(f.status == Status.MISSING for f in findings)
+    unclear = sum(f.status == Status.UNCLEAR for f in findings)
+    return {"total": str(len(findings)), "fine": str(len(findings) - missing - unclear),
+            "missing": str(missing), "unclear": str(unclear)}

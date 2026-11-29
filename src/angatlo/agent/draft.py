@@ -1,0 +1,150 @@
+"""Turns her answers (facts) plus the photo reading into the corrected label and the listing.
+
+The rules engine checks the merged reading after every answer, so it, not the AI, decides
+what is still missing.
+"""
+import re
+from dataclasses import replace
+from datetime import date, timedelta
+from types import MappingProxyType
+
+from angatlo.agent.state import Case
+from angatlo.models import Additive, LabelReading, Product
+from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
+
+MANUFACTURED_BY = "Manufactured by"
+NOT_APPLICABLE = "NA"
+
+ONDC_CATEGORY = MappingProxyType({
+    "spice_mix": "Masala & Seasoning",
+    "pickle": "Pickles and Chutney",
+    "snack": "Snacks and Namkeen",
+})
+
+# Words for a 'Contains:' line; each is recognised by rules.allergens for exactly its own group.
+ALLERGEN_LABEL_WORDS = MappingProxyType({
+    GLUTEN: "wheat (gluten)",
+    "crustaceans": "crustaceans (prawn)",
+    "milk": "milk",
+    "egg": "egg",
+    "fish": "fish",
+    NUTS: "peanuts and tree nuts",
+    SOY: "soy",
+    SULPHITE: "sulphite",
+})
+
+AMOUNT = re.compile(r"(\d+(?:\.\d{1,2})?)")
+
+
+def _date(iso: str | None) -> date | None:
+    try:
+        return date.fromisoformat(iso) if iso else None
+    except ValueError:
+        return None
+
+
+def _day_month_year(value: date) -> str:
+    return value.strftime("%d/%m/%Y")
+
+
+def _additives(value: str) -> tuple[Additive, ...]:
+    """Facts store additives as 'class:name:ins;...' (the answer parser's canonical form)."""
+    if value.strip().lower() in ("", "none"):
+        return ()
+    parts = (item.split(":") + ["", ""] for item in value.split(";") if item.strip())
+    return tuple(Additive(functional_class=p[0].strip(), name=p[1].strip(), ins=p[2].strip()) for p in parts)
+
+
+def _dates(case: Case, reading: LabelReading) -> LabelReading:
+    packed = _date(case.fact("packing_date"))
+    if packed is None:
+        return reading
+    days = case.fact("shelf_life_days")
+    use_by = (f"Use by: {_day_month_year(packed + timedelta(days=int(days)))}"
+              if days and days.isdigit() else reading.use_by_or_expiry)
+    return replace(reading, mfg_or_pack_date=f"Pkd: {_day_month_year(packed)}", use_by_or_expiry=use_by)
+
+
+def _simple_overrides(case: Case) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    simple = {"food_name": "food_name_front", "veg_mark": "veg_mark", "net_quantity": "net_quantity",
+              "consumer_care": "consumer_care", "batch": "batch", "storage": "storage",
+              "allergen_line": "allergen_statement", "nutrition": "nutrition_text"}
+    for fact_name, reading_field in simple.items():
+        value = case.fact(fact_name)
+        if value:
+            fields[reading_field] = value
+    return fields
+
+
+def _structured_overrides(case: Case) -> dict[str, object]:
+    fields: dict[str, object] = {}
+    if case.fact("ingredients"):
+        items = tuple(i.strip() for i in re.split(r"[,;]", case.fact("ingredients") or "") if i.strip())
+        fields.update(ingredients=items, ingredients_text=", ".join(items))
+    if case.fact("additives") is not None:
+        fields["additives"] = _additives(case.fact("additives") or "")
+    if case.fact("maker_address"):
+        fields.update(address_prefix=MANUFACTURED_BY, address_text=case.fact("maker_address"))
+    if case.fact("fssai_number"):
+        fields.update(fssai_number=re.sub(r"\D", "", case.fact("fssai_number") or ""), fssai_logo=True)
+    if case.fact("mrp"):
+        fields["mrp_text"] = f"MRP Rs {case.fact('mrp')} (incl. of all taxes)"
+    if case.fact("nutrition"):
+        fields["nutrients"] = tuple(p.split("=")[0].strip() for p in (case.fact("nutrition") or "").split(";") if p)
+    return fields
+
+
+def merge(case: Case) -> LabelReading:
+    """The corrected label: the photo reading with every confirmed fact applied on top."""
+    reading = case.reading or LabelReading()
+    merged = replace(reading, **_simple_overrides(case), **_structured_overrides(case))
+    languages = merged.languages if "English" in merged.languages else (*merged.languages, "English")
+    return _dates(case, replace(merged, languages=languages, unreadable=()))
+
+
+def product_of(case: Case) -> Product | None:
+    category = case.fact("category")
+    if not category:
+        return None
+    name = case.fact("food_name") or (case.reading.food_name_front if case.reading else "") or "Product"
+    days = case.fact("shelf_life_days")
+    return Product(name=name, category=category, shelf_life_days=int(days) if days and days.isdigit() else None)
+
+
+def contains_line(groups: frozenset[str]) -> str:
+    return "Contains: " + ", ".join(ALLERGEN_LABEL_WORDS[g] for g in sorted(groups))
+
+
+def _amount(text: str) -> str:
+    found = AMOUNT.search(text)
+    return found.group(1) if found else ""
+
+
+def _month_year(case: Case) -> str:
+    packed = _date(case.fact("packing_date"))
+    return packed.strftime("%m/%Y") if packed else ""
+
+
+def listing_facts(case: Case) -> dict[str, str]:
+    """The facts an ONDC catalogue item needs, taken from the corrected label and her answers."""
+    merged = merge(case)
+    mrp = case.fact("mrp") or _amount(merged.mrp_text)
+    additives = "; ".join(f"{a.functional_class} ({a.name or 'INS ' + a.ins})" for a in merged.additives)
+    return {
+        "category_id": ONDC_CATEGORY.get(case.fact("category") or "", "Grocery"),
+        "name": f"{merged.food_name_front} {merged.net_quantity}".strip(),
+        "common_name": merged.food_name_front,
+        "net_quantity": merged.net_quantity,
+        "mrp": mrp,
+        "price": case.fact("selling_price") or mrp,
+        "month_year_of_packing": _month_year(case),
+        "maker_name_address": merged.address_text,
+        "consumer_care": merged.consumer_care,
+        "fssai_number": merged.fssai_number,
+        "ingredients": ", ".join(merged.ingredients),
+        "nutrition": merged.nutrition_text or NOT_APPLICABLE,
+        "additives": additives or NOT_APPLICABLE,
+        "batch": merged.batch,
+        "radius": case.fact("radius") or "state",
+    }
