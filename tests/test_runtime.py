@@ -1,0 +1,246 @@
+"""The demo journey end to end: the real decision core, answer parser and ONDC listing check,
+with every outside service (WhatsApp, Sarvam, the label reader, the renderer) replaced by a fake."""
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import pytest
+from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fixture)
+    BUYER_SEARCH,
+    ON_SEARCH_KEY,
+    SAVITRI,
+    SEARCH,
+    SEARCH_KEY,
+    SELLER_APP,
+    checked_validator_url,
+    load_json,
+    post_to_validator,
+)
+
+from angatlo.agent.draft import listing_facts
+from angatlo.agent.policy import DEFAULT_POLICY
+from angatlo.agent.state import Stage
+from angatlo.catalogue import FoodMark, seller_code
+from angatlo.models import LabelReading
+from angatlo.runtime.fakes import FakeWorld
+from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, catalogue_item, on_search_for
+from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, TemporaryError, Transcript
+
+NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
+MAKER = "919800000001"
+SAMBAR = LabelReading(food_name_front="Sambar Podi",
+                      ingredients=("Coriander", "Red chilli", "Toor dal", "Chana dal", "Cumin", "Asafoetida"),
+                      veg_mark="veg", address_prefix="Manufactured by",
+                      address_text="Savitri Home Masala, 7-3 Arundelpet 4th Line, Guntur 522002",
+                      net_quantity="200 g", mrp_text="MRP Rs 90", storage="Store in a cool, dry place",
+                      languages=("Telugu",))
+PROFILE = SellerProfile(
+    seller_app=SELLER_APP, shop=SAVITRI,
+    image_urls=("https://example.org/angatlo/sambar-front.jpg", "https://example.org/angatlo/sambar-back.jpg"),
+    care_name="Savitri Home Masala", care_email="savitri.masala@example.org",
+    ean="9521234000013",  # GS1 prefix 952 is reserved for demos and examples, never a real product
+)
+
+
+class Phone:
+    """Plays the maker's phone: each call is one WhatsApp message with a fresh message id."""
+
+    def __init__(self, world: FakeWorld) -> None:
+        self.world = world
+        self.sent = 0
+
+    def _send(self, kind: InboundKind, **fields: str) -> None:
+        self.sent += 1
+        self.world.runtime.handle(Inbound(message_id=f"wamid.{self.sent}", maker_id=MAKER, kind=kind, **fields))
+
+    def text(self, text: str) -> None:
+        self._send(InboundKind.TEXT, text=text)
+
+    def tap(self, button_id: str) -> None:
+        self._send(InboundKind.BUTTON, button_id=button_id)
+
+    def photo(self, media_id: str) -> None:
+        self._send(InboundKind.IMAGE, media_id=media_id)
+
+    def voice(self, media_id: str, english: str) -> None:
+        self.world.stt.will_hear(media_id, Transcript(text="(Telugu speech)", language="te-IN", english=english))
+        self._send(InboundKind.AUDIO, media_id=media_id)
+
+    def last_buttons(self) -> list[str]:
+        return self.world.messenger.last_buttons(MAKER)
+
+
+def make_world() -> FakeWorld:
+    world = FakeWorld(clock=lambda: NOW, checker=InHouseListingChecker(lambda maker: PROFILE, SEARCH, clock=lambda: NOW))
+    world.reader.will_return(SAMBAR)
+    world.photo_quality.mark("p1", "blurry")
+    return world
+
+
+def run_demo(world: FakeWorld) -> Phone:
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p1")  # blurry: she is asked to retake it, and no AI ever sees it
+    phone.photo("p2")
+    phone.photo("p3")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.voice("v0", english="umm")  # misheard once
+    phone.voice("v1", english="My FSSAI number is 2012 3456 7890 12")
+    phone.tap("RB:yes")
+    phone.text("9876543211")
+    phone.tap("RB:yes")
+    phone.tap("A:q_batch:new")
+    phone.text("1/12/2026")
+    phone.tap("RB:yes")
+    phone.tap("A:q_shelf_basis:own_trial")
+    phone.text("120 days")
+    phone.tap("RB:yes")
+    return phone
+
+
+def finish_demo(world: FakeWorld, phone: Phone) -> None:
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    phone.tap(phone.last_buttons()[0])  # G1: approve the label she was sent
+    phone.text("40")
+    phone.tap("RB:yes")
+    phone.text("85")
+    phone.tap("RB:yes")
+    phone.tap(phone.last_buttons()[0])  # G2: use this price
+    phone.voice("v2", english="about 3 lakh rupees a year")
+    phone.tap("RB:yes")
+    phone.tap("A:q_other_states:no")
+    phone.tap("A:q_gst_registered:no")
+    phone.tap(phone.last_buttons()[0])  # G3: submit
+
+
+def test_demo_journey_goes_from_hi_to_a_submitted_listing():
+    world = make_world()
+    phone = run_demo(world)
+    assert world.case(MAKER).stage == Stage.WAITING  # the café helper checks the FSSAI number first
+    finish_demo(world, phone)
+    case = world.case(MAKER)
+    said = world.audit.said(case.case_id)
+    assert case.stage == Stage.SUBMITTED
+    assert case.submission_ref == "SANDBOX-1"
+    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
+    assert "not_understood" in said and "listing_passes" in said
+    assert said[-1] == "submitted"
+    assert world.reader.calls == [("p2", "p3")]
+    assert [h[1] for h in world.handoffs.opened] == ["verify_fssai"]
+    assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
+    assert world.meter.total("sarvam_stt", "calls") == 3
+    assert case.language == "te-IN"
+
+
+@pytest.mark.ondc_live
+def test_official_ondc_validator_accepts_the_listing_the_conversation_built(checked_validator_url):  # noqa: F811
+    """The headline claim, end to end: run the whole demo conversation, then post the listing it
+    produced to ONDC's official log-validation-utility (opt-in: pytest -m ondc_live)."""
+    world = make_world()
+    finish_demo(world, run_demo(world))
+    envelope = on_search_for(listing_facts(world.case(MAKER)), PROFILE, SEARCH, NOW)
+    reply = post_to_validator(checked_validator_url, {SEARCH_KEY: load_json(BUYER_SEARCH), ON_SEARCH_KEY: envelope})
+    assert reply.get("success") is True, reply
+    assert reply["response"]["report"] == {}
+
+
+def test_replies_after_a_voice_note_are_spoken_in_her_language():
+    world = make_world()
+    run_demo(world)
+    assert "audio/ogg" in world.messenger.media_kinds(MAKER)
+    assert world.tts.languages == {"te-IN"}
+
+
+def test_the_same_webhook_message_twice_is_handled_once():
+    world = make_world()
+    message = Inbound(message_id="wamid.X", maker_id=MAKER, kind=InboundKind.TEXT, text="hi")
+    world.runtime.handle(message)
+    world.runtime.handle(message)
+    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+
+
+def test_label_reader_failing_twice_hands_over_to_a_helper():
+    world = make_world()
+    world.reader.will_return(TemporaryError("timeout"), TemporaryError("timeout"))
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    assert world.case(MAKER).stage == Stage.WAITING
+    assert [h[1] for h in world.handoffs.opened] == ["unreadable_label"]
+
+
+def test_a_failed_whatsapp_send_does_not_lose_her_turn():
+    world = make_world()
+    world.messenger.fail_sends_with = TemporaryError("whatsapp 503")
+    Phone(world).text("hi")
+    case = world.case(MAKER)
+    assert case.stage == Stage.CONSENT
+    assert world.audit.rows[-1][1:] == ("say_failed", "welcome_consent")
+
+
+def test_an_unexpected_failure_frees_the_message_for_a_retry():
+    world = make_world()
+    message = Inbound(message_id="wamid.R", maker_id=MAKER, kind=InboundKind.TEXT, text="hi")
+    real_save = world.store.save
+
+    def conflict(case, expected_version):
+        raise ConflictError(case.case_id)
+
+    world.store.save = conflict
+    with pytest.raises(ConflictError):
+        world.runtime.handle(message)
+    world.store.save = real_save
+    world.runtime.handle(message)  # the retry runs; it is not dropped as a duplicate
+    assert world.case(MAKER).stage == Stage.CONSENT
+
+
+def test_a_voice_note_before_consent_is_never_transcribed():
+    world = make_world()
+    Phone(world).voice("v9", english="my name is Savitri")
+    assert world.meter.total("sarvam_stt", "calls") == 0
+    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+
+
+def test_a_helper_resolving_twice_does_not_reset_her_case():
+    world = make_world()
+    run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    stage = world.case(MAKER).stage
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    assert world.case(MAKER).stage == stage == Stage.LABEL_REVIEW
+
+
+def test_her_non_veg_answer_reaches_the_ondc_listing():
+    world = make_world()
+    finish_demo(world, run_demo(world))
+    facts = {**listing_facts(world.case(MAKER)), "veg_mark": "non-veg"}
+    assert catalogue_item(facts, PROFILE).food_mark == FoodMark.NON_VEG
+
+
+def test_a_maker_without_a_barcode_is_listed_with_a_seller_code():
+    world = make_world()
+    finish_demo(world, run_demo(world))
+    no_barcode = replace(PROFILE, ean="")
+    facts = listing_facts(world.case(MAKER))
+    item = catalogue_item(facts, no_barcode)
+    assert item.code == seller_code(item.item_id)
+    assert InHouseListingChecker(lambda maker: no_barcode, SEARCH, clock=lambda: NOW).check(MAKER, facts) == ()
+
+
+def test_a_listing_without_a_fact_names_the_fact_instead_of_crashing():
+    checker = InHouseListingChecker(lambda maker: PROFILE, SEARCH, clock=lambda: NOW)
+    assert checker.check(MAKER, {"name": "Sambar Podi 200 g"}) == ("common_name",)
+    assert checker.check("unknown-maker", {}) in (("common_name",), ("name",))
+
+
+def test_delete_removes_her_case_after_she_confirms():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.text("please delete my data")
+    phone.tap("DEL:yes")
+    assert world.store.load(MAKER) is None
+    assert world.messenger.texts(MAKER)[-1].startswith("Done. Everything about your case is deleted")

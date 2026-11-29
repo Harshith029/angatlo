@@ -16,7 +16,12 @@ from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
 from angatlo.agent.policy import Policy
 from angatlo.agent.questions import (
-    CATEGORY_QUESTION, LABEL_QUESTIONS, PRICE_QUESTIONS, QUESTIONS, RADIUS_QUESTIONS, Question,
+    CATEGORY_QUESTION,
+    LABEL_QUESTIONS,
+    PRICE_QUESTIONS,
+    QUESTIONS,
+    RADIUS_QUESTIONS,
+    Question,
 )
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.costing import CostInputs, CostSheet, cost_sheet
