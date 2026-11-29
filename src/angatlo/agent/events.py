@@ -85,13 +85,18 @@ class Submitted:
 
 
 @dataclass(frozen=True)
+class SubmitFailed:
+    reason: str
+
+
+@dataclass(frozen=True)
 class HelperResolved:
     kind: str
     facts: Mapping[str, str] = field(default_factory=_empty)
 
 
 Event = (TextIn | ButtonIn | PhotoIn | TimerFired | LabelRead | ReadFailed | Rendered | RenderFailed
-         | Validated | ValidatorDown | Submitted | HelperResolved)
+         | Validated | ValidatorDown | Submitted | SubmitFailed | HelperResolved)
 
 
 # ---------- commands (core -> outside world) ----------

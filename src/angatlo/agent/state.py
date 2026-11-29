@@ -50,6 +50,7 @@ class Case:
     maker_id: str
     stage: Stage = Stage.NEW
     consent_version: str = ""
+    language: str = ""  # BCP-47 from her last voice note; the runtime replies in it, the core ignores it
     photo_ids: tuple[str, ...] = ()
     retakes: int = 0
     reading: LabelReading | None = None

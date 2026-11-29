@@ -11,7 +11,7 @@
 | Date | Milestone |
 |---|---|
 | 29 Nov | Build plan approved |
-| 30 Nov | ONDC's validator running in Docker, with a passing envelope frozen as a fixture (day 2) |
+| 30 Nov | ONDC's validator running in Docker, with passing envelopes frozen as fixtures (day 2). Done early, on 29 Nov. |
 | 2 Dec | Label reader bake-off |
 | 3 Dec | First real end-to-end run on a phone |
 | 6 Dec | **MVP complete** |
@@ -35,9 +35,10 @@
 - [x] Run `git init`
 - [ ] A private GitHub repo plus CI, after the team leader OKs it
 - [x] Create the runtime folder, `%LOCALAPPDATA%\Angatlo`
-- [ ] Start ONDC's validator in Docker, and freeze a passing RET10 `on_search` envelope as a fixture
-- [ ] Write `catalogue.py` with its tests, test-first
-- [ ] Build the pure `step()` core, with fakes that can fail on demand
+- [x] Start ONDC's validator in Docker, and freeze a passing RET10 `on_search` envelope as a fixture. Two pass: sambar powder and mango pickle ([tools/ondc_validator/README.md](../tools/ondc_validator/README.md)).
+- [x] Write `catalogue.py` with its tests, test-first
+- [x] Build the pure `step()` core
+- [ ] Fakes that can fail on demand, one for each port
 - [ ] Write the golden demo test, with 3 failure branches: a blurry photo, a misheard answer, and the helper's FSSAI check
 - [x] Give the team a one-page setup checklist: Meta, WhatsApp, Sarvam and Gemini keys, and label photos ([TEAM-SETUP.md](../TEAM-SETUP.md))
 
@@ -87,7 +88,7 @@
 
 ### Claude builds
 
-- [ ] GST radius
+- [ ] GST radius: an in-state delivery area (pincode lists or a circle), with an envelope that also passes ONDC's validator
 - [ ] Freshness windows
 - [ ] Price floor
 - [ ] `/trace/{case}`
@@ -152,4 +153,5 @@ These come from the plan's verification section.
 
 ## Decisions still open
 
-- **The label reader and real makers' photos.** If Gemini's free tier wins the 2 Dec bake-off, the team leader decides how real makers' photos are read, from the 7–8 Dec user tests onwards. See [open point 8](architecture.md#12-open-points).
+- **The label reader and real makers' photos.** If Gemini's free tier wins the 2 Dec bake-off, the team leader decides how real makers' photos are read, from the 7–8 Dec user tests onwards. See [open point 8](architecture.md#13-open-points).
+- **The barcode (decided on 29 Nov).** Angatlo sends her EAN when her pack has a barcode, and otherwise a seller code ("5:"), which ONDC's spec and its current Workbench accept. Done on 29 Nov: ONDC's hosted Protocol Workbench accepted all three fixtures. See [open point 9](architecture.md#13-open-points).

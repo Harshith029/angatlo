@@ -146,5 +146,6 @@ def listing_facts(case: Case) -> dict[str, str]:
         "nutrition": merged.nutrition_text or NOT_APPLICABLE,
         "additives": additives or NOT_APPLICABLE,
         "batch": merged.batch,
+        "veg_mark": merged.veg_mark,
         "radius": case.fact("radius") or "state",
     }

@@ -173,7 +173,7 @@
                     "parent_item_id": "V1",
                     "descriptor": {
                       "name": "Sambar Powder 200 g",
-                      "code": "1:2000000000015",
+                      "code": "1:9521234000013",
                       "symbol": "https://example.org/angatlo/sambar-front.jpg",
                       "short_desc": "Home-ground sambar powder",
                       "long_desc": "Sambar powder of roasted coriander, chillies, dals and spices, ground at home in small batches.",
@@ -315,8 +315,8 @@
         }
       }
     },
-    "reportTimestamp": "2026-11-29T05:41:43.721Z"
+    "reportTimestamp": "2026-11-29T15:02:42.121Z"
   },
-  "signature": "stSQ6uYflTR5BnNlCKs6NNnFxNwYytKdiOd/Bi18aXSAId1wQACM1/0GRGDGOEBKeehrhLLBBGJnYVQKtcy1BQ==",
-  "signTimestamp": "2026-11-29T05:41:43.721Z"
+  "signature": "t381JoawUKSqS1/uidGXEXuTEMbsnfiSQQG2PI5IjNOuUeU6LlhQ19i1XptK+rqkzbutW5wN9rLpQSMnTrAXBQ==",
+  "signTimestamp": "2026-11-29T15:02:42.121Z"
 }

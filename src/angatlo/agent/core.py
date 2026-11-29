@@ -14,15 +14,44 @@ from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, listing_facts
 from angatlo.agent.events import (
-    Button, ButtonIn, Event, HelperResolved, Intent, LabelRead, PhotoIn, Purge, ReadFailed, ReadLabel,
-    RenderFailed, Rendered, Say, SendLabel, StartTimer, SubmitListing, Submitted, TextIn, TimerFired,
-    ValidateListing, Validated, ValidatorDown,
+    Button,
+    ButtonIn,
+    Event,
+    HelperResolved,
+    Intent,
+    LabelRead,
+    PhotoIn,
+    Purge,
+    ReadFailed,
+    ReadLabel,
+    Rendered,
+    RenderFailed,
+    Say,
+    SendLabel,
+    StartTimer,
+    SubmitFailed,
+    SubmitListing,
+    Submitted,
+    TextIn,
+    TimerFired,
+    Validated,
+    ValidateListing,
+    ValidatorDown,
 )
 from angatlo.agent.hashing import short
 from angatlo.agent.messages import topic
 from angatlo.agent.planner import (
-    StepResult, advance, allergen_groups, ask, consent_say, handoff, label_review, price_key, question_say,
-    submit_key, summary_counts,
+    StepResult,
+    advance,
+    allergen_groups,
+    ask,
+    consent_say,
+    handoff,
+    label_review,
+    price_key,
+    question_say,
+    submit_key,
+    summary_counts,
 )
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.questions import QUESTIONS, Choice, Kind, Question
@@ -41,6 +70,7 @@ LISTING_ERROR_FACTS = (
     ("contact_details_consumer_care", ("consumer_care",)),
     ("manufacturer_or_packer", ("maker_address",)),
     ("common_or_generic_name", ("food_name",)),
+    ("veg_mark", ("veg_mark",)),
 )
 
 Handler = Callable[[Case, Event, datetime, Policy], StepResult]
@@ -76,11 +106,13 @@ def resend(case: Case, policy: Policy) -> StepResult:
 # ---------- requests that work in any stage ----------
 
 def _purge(case: Case) -> StepResult:
-    return StepResult(Case(case_id=case.case_id, maker_id=case.maker_id, stage=Stage.CLOSED),
-                      (Purge(), _say("deleted")))
+    closed = Case(case_id=case.case_id, maker_id=case.maker_id, stage=Stage.CLOSED, language=case.language)
+    return StepResult(closed, (Purge(), _say("deleted")))  # the goodbye still goes out in her language
 
 
 def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepResult:
+    if event.kind not in case.open_handoffs:
+        return StepResult(case, ())  # already resolved, or never opened: a double submit changes nothing
     updated = case
     for name, value in event.facts.items():
         updated = with_fact(updated, name, value, Source.HELPER)
@@ -185,9 +217,11 @@ def _chose(case: Case, question: Question, choice: Choice, now: datetime, policy
 
 
 def _answered(case: Case, question: Question, value: str, now: datetime, policy: Policy) -> StepResult:
+    choice = question.choice(value)
+    if choice is not None:  # a spoken or typed choice ("new", "none") counts the same as its button
+        return _chose(case, question, choice, now, policy)
     if question.kind == Kind.CHOICE:
-        choice = question.choice(value)
-        return _chose(case, question, choice, now, policy) if choice else _misread(case, question, policy)
+        return _misread(case, question, policy)
     if question.readback:
         return StepResult(replace(case, proposed=value), (_readback(question, value),))
     return advance(with_fact(case, question.field, value, Source.MAKER), policy)
@@ -290,6 +324,8 @@ def _submitting(case: Case, event: Event, now: datetime, policy: Policy) -> Step
     if isinstance(event, Submitted):
         done = replace(case, submission_ref=event.reference, stage=Stage.SUBMITTED)
         return StepResult(done, (_say("submitted", reference=event.reference),))
+    if isinstance(event, SubmitFailed):
+        return handoff(case, "listing_error", {"errors": event.reason})
     return resend(case, policy)
 
 

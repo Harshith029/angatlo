@@ -1,0 +1,250 @@
+"""A fake for every port, for the tests and the offline simulator.
+
+Each fake can be scripted to fail, so the failure paths are tested as carefully as the happy path.
+"""
+from __future__ import annotations
+
+import itertools
+from collections import Counter, deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
+
+from angatlo.agent.policy import DEFAULT_POLICY, Policy
+from angatlo.agent.state import Case
+from angatlo.models import LabelReading, Product
+from angatlo.runtime.answers import RuleAnswerParser
+from angatlo.runtime.engine import Runtime, Services
+from angatlo.runtime.ports import ConflictError, ListingChecker, Media, OutgoingButton, PermanentError, Transcript
+
+
+class FakeMessenger:
+    def __init__(self) -> None:
+        self.outbox: list[tuple[str, str, str, tuple[str, ...]]] = []  # (to, kind, text or mime, button ids)
+        self.fail_sends_with: Exception | None = None
+
+    def _record(self, to: str, kind: str, content: str, buttons: tuple[str, ...] = ()) -> str:
+        if self.fail_sends_with is not None:
+            raise self.fail_sends_with
+        self.outbox.append((to, kind, content, buttons))
+        return f"out.{len(self.outbox)}"
+
+    def send_text(self, to: str, text: str) -> str:
+        return self._record(to, "text", text)
+
+    def send_buttons(self, to: str, body: str, buttons: Sequence[OutgoingButton]) -> str:
+        return self._record(to, "buttons", body, tuple(b.id for b in buttons))
+
+    def send_media(self, to: str, media: Media, caption: str = "") -> str:
+        return self._record(to, "media", media.mime_type)
+
+    def fetch_media(self, media_id: str) -> Media:
+        return Media(media_id, "application/octet-stream", media_id.encode())
+
+    def last_buttons(self, to: str) -> list[str]:
+        return list(next(b for t, kind, _, b in reversed(self.outbox) if t == to and kind == "buttons"))
+
+    def texts(self, to: str) -> list[str]:
+        return [content for t, kind, content, _ in self.outbox if t == to and kind in ("text", "buttons")]
+
+    def media_kinds(self, to: str) -> list[str]:
+        return [content for t, kind, content, _ in self.outbox if t == to and kind == "media"]
+
+
+class FakeSpeechToText:
+    def __init__(self) -> None:
+        self._heard: dict[str, Transcript] = {}
+
+    def will_hear(self, media_id: str, transcript: Transcript) -> None:
+        self._heard[media_id] = transcript
+
+    def transcribe(self, audio: Media) -> Transcript:
+        if audio.media_id not in self._heard:
+            raise PermanentError("no transcript scripted for this voice note")
+        return self._heard[audio.media_id]
+
+
+class FakeTextToSpeech:
+    def __init__(self) -> None:
+        self.languages: set[str] = set()
+        self._ids = itertools.count(1)
+
+    def speak(self, text: str, language: str) -> Media:
+        self.languages.add(language)
+        return Media(f"tts-{next(self._ids)}", "audio/ogg")
+
+
+class IdentityTranslator:
+    def translate(self, text: str, source: str, target: str) -> str:
+        return text
+
+
+class FakePhotoQuality:
+    def __init__(self) -> None:
+        self._problems: dict[str, str] = {}
+
+    def mark(self, media_id: str, problem: str) -> None:
+        self._problems[media_id] = problem
+
+    def problem(self, photo: Media) -> str:
+        return self._problems.get(photo.media_id, "")
+
+
+class ScriptedLabelReader:
+    def __init__(self) -> None:
+        self._script: deque[LabelReading | Exception] = deque()
+        self.calls: list[tuple[str, ...]] = []
+
+    def will_return(self, *results: LabelReading | Exception) -> None:
+        """Replace the script: each read takes the next result, raising it if it is an error."""
+        self._script = deque(results)
+
+    def read(self, photos: Sequence[Media]) -> LabelReading:
+        self.calls.append(tuple(photo.media_id for photo in photos))
+        if not self._script:
+            raise PermanentError("no label reading scripted")
+        result = self._script.popleft()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class FakeRenderer:
+    def __init__(self) -> None:
+        self.rendered = 0
+        self.fail_with: Exception | None = None
+
+    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.rendered += 1
+        return Media(f"png-{self.rendered}", "image/png"), Media(f"pdf-{self.rendered}", "application/pdf")
+
+
+class FakeListingChecker:
+    def __init__(self) -> None:
+        self._script: deque[tuple[str, ...] | Exception] = deque()
+
+    def will_return(self, *results: tuple[str, ...] | Exception) -> None:
+        self._script = deque(results)
+
+    def check(self, maker_id: str, listing: Mapping[str, str]) -> tuple[str, ...]:
+        result = self._script.popleft() if self._script else ()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class FakeSubmitter:
+    """Idempotent like a real seller app: the same key always gets the same reference."""
+
+    def __init__(self) -> None:
+        self._references: dict[str, str] = {}
+
+    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str:
+        return self._references.setdefault(idempotency_key, f"SANDBOX-{len(self._references) + 1}")
+
+
+class InMemoryCaseStore:
+    def __init__(self) -> None:
+        self._cases: dict[str, Case] = {}
+
+    def load(self, maker_id: str) -> Case | None:
+        return self._cases.get(maker_id)
+
+    def save(self, case: Case, expected_version: int) -> Case:
+        current = self._cases.get(case.maker_id)
+        if (current.version if current else 0) != expected_version:
+            raise ConflictError(case.case_id)
+        saved = replace(case, version=expected_version + 1)
+        self._cases[case.maker_id] = saved
+        return saved
+
+    def purge(self, maker_id: str) -> None:
+        self._cases.pop(maker_id, None)
+
+
+class InMemoryInbox:
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    def accept(self, message_id: str) -> bool:
+        if message_id in self._seen:
+            return False
+        self._seen.add(message_id)
+        return True
+
+    def release(self, message_id: str) -> None:
+        self._seen.discard(message_id)
+
+
+class RecordingHandoffs:
+    def __init__(self) -> None:
+        self.opened: list[tuple[str, str, dict[str, str]]] = []
+
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
+        self.opened.append((case_id, kind, dict(detail)))
+
+    def purge(self, case_id: str) -> None:
+        self.opened = [entry for entry in self.opened if entry[0] != case_id]
+
+
+class ManualTimers:
+    """Records timers; tests fire them by hand with Runtime.fire_timer."""
+
+    def __init__(self) -> None:
+        self.scheduled: list[tuple[str, str, int]] = []
+
+    def schedule(self, maker_id: str, name: str, seconds: int) -> None:
+        self.scheduled.append((maker_id, name, seconds))
+
+
+class RecordingAudit:
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, str, str]] = []
+
+    def record(self, case_id: str, kind: str, name: str) -> None:
+        self.rows.append((case_id, kind, name))
+
+    def purge(self, case_id: str) -> None:
+        self.rows = [row for row in self.rows if row[0] != case_id]
+
+    def said(self, case_id: str) -> list[str]:
+        return [name for case, kind, name in self.rows if case == case_id and kind == "say"]
+
+
+class RecordingMeter:
+    def __init__(self) -> None:
+        self._totals: Counter[tuple[str, str]] = Counter()
+
+    def record(self, case_id: str, service: str, unit: str, quantity: float) -> None:
+        self._totals[(service, unit)] += quantity
+
+    def total(self, service: str, unit: str) -> float:
+        return self._totals[(service, unit)]
+
+
+class FakeWorld:
+    """Every fake wired into a Runtime, with handles for tests to script and inspect."""
+
+    def __init__(self, clock: Callable[[], datetime], checker: ListingChecker | None = None,
+                 policy: Policy = DEFAULT_POLICY) -> None:
+        self.messenger, self.stt, self.tts = FakeMessenger(), FakeSpeechToText(), FakeTextToSpeech()
+        self.photo_quality, self.reader, self.renderer = FakePhotoQuality(), ScriptedLabelReader(), FakeRenderer()
+        self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
+        self.store, self.inbox, self.handoffs = InMemoryCaseStore(), InMemoryInbox(), RecordingHandoffs()
+        self.timers, self.audit, self.meter = ManualTimers(), RecordingAudit(), RecordingMeter()
+        case_ids = itertools.count(1)
+        services = Services(
+            messenger=self.messenger, stt=self.stt, tts=self.tts, translator=IdentityTranslator(),
+            photo_quality=self.photo_quality, reader=self.reader, parser=RuleAnswerParser(), renderer=self.renderer,
+            checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,
+            handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter,
+        )
+        self.runtime = Runtime(services, clock=clock, policy=policy, new_case_id=lambda: f"case-{next(case_ids)}")
+
+    def case(self, maker_id: str) -> Case:
+        found = self.store.load(maker_id)
+        if found is None:
+            raise KeyError(maker_id)
+        return found

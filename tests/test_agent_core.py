@@ -3,9 +3,29 @@ from datetime import datetime
 
 from angatlo.agent.core import step
 from angatlo.agent.events import (
-    ButtonIn, HelperResolved, Intent, LabelRead, OpenHandoff, PhotoIn, Purge, ReadFailed, ReadLabel,
-    RenderLabel, Rendered, Say, SendLabel, StartTimer, SubmitListing, Submitted, TextIn, TimerFired,
-    ValidateListing, Validated,
+    ButtonIn,
+    HelperResolved,
+    Intent,
+    LabelRead,
+    OpenHandoff,
+    PhotoIn,
+    Purge,
+    ReadFailed,
+    ReadLabel,
+    Rendered,
+    RenderFailed,
+    RenderLabel,
+    Say,
+    SendLabel,
+    StartTimer,
+    SubmitFailed,
+    SubmitListing,
+    Submitted,
+    TextIn,
+    TimerFired,
+    Validated,
+    ValidateListing,
+    ValidatorDown,
 )
 from angatlo.agent.messages import MAX_BUTTONS, MAX_TITLE, MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
@@ -219,6 +239,65 @@ def test_known_listing_error_re_asks_the_matching_question():
     case, commands = run(case, Validated(("@ondc/org/statutory_reqs_packaged_commodities.contact_details_consumer_care",)))
     assert "listing_needs_fix" in said(commands)
     assert case.pending == "q_care"
+
+
+def test_an_old_button_in_any_stage_only_repeats_the_current_step():
+    case = consented()
+    for stale in ("G1:000000000000", "A:q_veg:veg", "RB:yes"):
+        again, commands = run(case, ButtonIn(stale))
+        assert again.stage == case.stage
+        assert said(commands) == ["ask_photos"]
+
+
+def test_asking_for_a_human_opens_a_handoff_without_losing_her_place():
+    case = read_and_categorised()
+    again, commands = run(case, TextIn(text="I want a helper", intent=Intent.HUMAN))
+    assert again.pending == case.pending
+    assert any(isinstance(c, OpenHandoff) and c.kind == "maker_asked" for c in commands)
+    assert said(commands)[-1] == "human_requested"
+
+
+def test_keeping_her_data_repeats_the_current_question():
+    case = read_and_categorised()
+    case, _ = run(case, TextIn(text="delete", intent=Intent.DELETE))
+    case, commands = run(case, ButtonIn("DEL:no"))
+    assert said(commands)[:2] == ["kept", "ask_fssai"]
+
+
+def test_validator_down_retries_once_then_hands_over():
+    case = Case(case_id="c1", maker_id="m1", stage=Stage.VALIDATING)
+    case, commands = run(case, ValidatorDown("timeout"))
+    assert any(isinstance(c, StartTimer) for c in commands)
+    case, commands = run(case, ValidatorDown("timeout"))
+    assert case.stage == Stage.WAITING
+    assert any(isinstance(c, OpenHandoff) and c.kind == "listing_error" for c in commands)
+
+
+def test_failed_render_hands_over_to_a_helper():
+    case = Case(case_id="c1", maker_id="m1", stage=Stage.RENDERING, label_hash="abc")
+    case, commands = run(case, RenderFailed("browser crashed"))
+    assert case.stage == Stage.WAITING
+    assert any(isinstance(c, OpenHandoff) and c.kind == "render_failed" for c in commands)
+
+
+def test_a_closed_case_only_says_it_is_closed():
+    case, commands = run(Case(case_id="c1", maker_id="m1", stage=Stage.CLOSED), TextIn(text="hello"))
+    assert case.stage == Stage.CLOSED
+    assert said(commands) == ["closed"]
+
+
+def test_failed_submission_goes_to_a_helper():
+    case, commands = run(Case(case_id="c1", maker_id="m1", stage=Stage.SUBMITTING), SubmitFailed("timeout"))
+    assert case.stage == Stage.WAITING
+    assert OpenHandoff("listing_error", {"errors": "timeout"}) in commands
+
+
+def test_saying_new_for_the_batch_counts_as_the_new_batch_button():
+    case, _ = confirmed(read_and_categorised(), "20123456789012")
+    case, _ = confirmed(case, "9876543210")
+    assert case.pending == "q_batch"
+    case, _ = run(case, TextIn(text="new one", answer="new"))
+    assert case.fact("batch") == "SP-261203-1"
 
 
 def test_delete_asks_first_then_purges():

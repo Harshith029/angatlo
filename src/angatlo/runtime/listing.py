@@ -1,0 +1,138 @@
+"""Checks her listing with Angatlo's copy of ONDC's rules before anything leaves the laptop.
+
+A café helper fills a SellerProfile once, at onboarding: her shop as ONDC needs it (address, GPS,
+hours, photos, and the barcode if her pack has one). The case supplies the label facts. Together they make the on_search
+catalogue a seller app would publish; validate_on_search mirrors the official validator.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from angatlo.catalogue import (
+    Catalogue,
+    CatalogueItem,
+    ConsumerCare,
+    FoodMark,
+    NetQuantity,
+    ProductCode,
+    SearchRequest,
+    SellerApp,
+    Shop,
+    Unit,
+    build_on_search,
+    seller_code,
+    validate_on_search,
+)
+
+NO_PROFILE = "seller_profile"  # no café helper has onboarded her shop yet
+NOT_APPLICABLE = "NA"
+UNIT_BY_LABEL = {"g": Unit.GRAM, "kg": Unit.KILOGRAM, "ml": Unit.MILLILITRE, "l": Unit.LITRE}
+FOOD_MARK = {"veg": FoodMark.VEG, "non-veg": FoodMark.NON_VEG}
+QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|ml|l)\b", re.IGNORECASE)
+PHONE_LENGTHS = (10, 11)
+
+
+@dataclass(frozen=True)
+class SellerProfile:
+    seller_app: SellerApp
+    shop: Shop
+    image_urls: tuple[str, ...]
+    care_name: str
+    care_email: str
+    ean: str = ""  # the 8 or 13 digits under her pack's barcode; empty when it has none, as for most makers
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _field(listing: Mapping[str, str], name: str) -> str:
+    """A fact the listing cannot go without; a missing one is reported by its name."""
+    value = (listing.get(name) or "").strip()
+    if not value:
+        raise ValueError(name)
+    return value
+
+
+def _food_mark(listing: Mapping[str, str]) -> FoodMark:
+    """Her own veg or non-veg answer: a wrong mark on a listing is a false claim, so no default."""
+    mark = FOOD_MARK.get((listing.get("veg_mark") or "").strip().lower())
+    if mark is None:
+        raise ValueError("veg_mark")
+    return mark
+
+
+def _money(listing: Mapping[str, str], field: str) -> Decimal:
+    try:
+        return Decimal(listing[field])
+    except (InvalidOperation, KeyError) as error:
+        raise ValueError(field) from error
+
+
+def _net_quantity(text: str) -> NetQuantity:
+    found = QUANTITY.search(text)
+    if not found:
+        raise ValueError("net_quantity")
+    return NetQuantity(Decimal(found.group(1)), UNIT_BY_LABEL[found.group(2).lower()])
+
+
+def _phone(care: str, profile: SellerProfile) -> str:
+    digits = re.sub(r"\D", "", care)
+    return digits if len(digits) in PHONE_LENGTHS else profile.shop.phone
+
+
+def _product_code(item_id: str, profile: SellerProfile) -> ProductCode:
+    """Her barcode's EAN if the pack has one; otherwise a seller code, which ONDC grocery also accepts."""
+    return ProductCode.ean(profile.ean) if profile.ean else seller_code(item_id)
+
+
+def catalogue_item(listing: Mapping[str, str], profile: SellerProfile) -> CatalogueItem:
+    """Her listing facts as an ONDC catalogue item. Raises ValueError(field) for a fact it cannot use."""
+    name, common_name = _field(listing, "name"), _field(listing, "common_name")
+    item_id = _slug(name)
+    return CatalogueItem(
+        item_id=item_id, name=name, common_name=common_name,
+        category_id=_field(listing, "category_id"), code=_product_code(item_id, profile), short_desc=common_name,
+        long_desc=f"{common_name} made at home by {profile.shop.name}, {profile.shop.address.city}.",
+        image_urls=profile.image_urls, selling_price=_money(listing, "price"), mrp=_money(listing, "mrp"),
+        net_quantity=_net_quantity(_field(listing, "net_quantity")),
+        month_year_of_packing=_field(listing, "month_year_of_packing"),
+        maker_name=profile.shop.name, maker_address=_field(listing, "maker_name_address"),
+        consumer_care=ConsumerCare(profile.care_name, profile.care_email,
+                                   _phone(_field(listing, "consumer_care"), profile)),
+        fssai_number=_field(listing, "fssai_number"), ingredients=listing.get("ingredients") or "",
+        nutrition=listing.get("nutrition") or NOT_APPLICABLE, additives=listing.get("additives") or NOT_APPLICABLE,
+        food_mark=_food_mark(listing),
+    )
+
+
+def on_search_for(listing: Mapping[str, str], profile: SellerProfile, search: SearchRequest,
+                  responded_at: datetime) -> dict[str, Any]:
+    """The on_search reply a seller app would publish for this one listing."""
+    catalogue = Catalogue(profile.seller_app, profile.shop, (catalogue_item(listing, profile),))
+    return build_on_search(catalogue, search, responded_at)
+
+
+class InHouseListingChecker:
+    """The ListingChecker port, backed by Angatlo's mirror of ONDC's official checks. No network."""
+
+    def __init__(self, profile_for: Callable[[str], SellerProfile | None], search: SearchRequest,
+                 clock: Callable[[], datetime]) -> None:
+        self._profile_for = profile_for
+        self._search = search
+        self._clock = clock
+
+    def check(self, maker_id: str, listing: Mapping[str, str]) -> tuple[str, ...]:
+        profile = self._profile_for(maker_id)
+        if profile is None:
+            return (NO_PROFILE,)
+        try:
+            envelope = on_search_for(listing, profile, self._search, self._clock())
+        except ValueError as error:
+            return (str(error),)
+        return tuple(issue.path for issue in validate_on_search(envelope))

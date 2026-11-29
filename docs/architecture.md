@@ -14,60 +14,70 @@ Angatlo is built as **ports and adapters around a pure decision core**.
 
 ## 2. Diagram
 
+Read it from the top. Messages come in through the inbound adapter. The worker asks the pure core what to do, then carries out its commands through the ports. Each port has its own lane down to the adapter and the outside service behind it.
+
 ```mermaid
-flowchart LR
-    maker(["Home food maker<br/>WhatsApp on her phone"])
-    helper(["Café helper<br/>browser on the Angatlo machine"])
-
-    subgraph outside["Outside services"]
-        meta["WhatsApp Cloud API<br/>Graph v26.0"]
-        sarvamApi["Sarvam APIs"]
-        geminiApi["Google Gemini API"]
-        ondcV["ONDC log-validation-utility<br/>Docker, pinned commit"]
-        edgeB["Microsoft Edge"]
-        db[("SQLite file<br/>in the runtime folder")]
-    end
-
-    subgraph adapters["Adapters: real code at the edges"]
-        web["FastAPI web app"]
-        waA["whatsapp.py"]
-        svA["sarvam.py, audio.py"]
-        lrA["label_reader_sarvam.py<br/>label_reader_gemini.py"]
-        rdA["render.py"]
-        ovA["ondc_validator.py"]
-        stA["sqlite_store.py"]
-    end
-
-    subgraph ports["Ports: Protocols, each with a fake for tests"]
-        portList["Messenger · SpeechToText · TextToSpeech<br/>LabelReader · AnswerParser · LabelRenderer<br/>CatalogueValidator · CaseStore · Inbox · Outbox<br/>HandoffQueue · Timers · Meter"]
-    end
-
+flowchart TB
+    maker(["Home food maker<br/>on WhatsApp"])
+    helper(["Café helper<br/>on the Angatlo machine"])
+    metaIn["WhatsApp Cloud API<br/>delivers her messages"]
+    web["Inbound adapter: FastAPI web app<br/>public: /webhook<br/>127.0.0.1 only: /helper and /trace"]
     worker["Worker threads<br/>one maker at a time"]
 
-    subgraph core["Pure core: decides, no input or output"]
+    subgraph core["Pure core: decides, never does input or output"]
         stepFn["agent/core.py<br/>step(case, event, now)<br/>returns (case, commands)"]
-        domain["Existing rules and domain<br/>check_label · sort_fixes · cost_sheet<br/>fssai_tier · gst_route · build_item"]
+        domain["Rules and domain<br/>check_label · sort_fixes · cost_sheet<br/>fssai_tier · gst_route · build_item"]
         newMods["New pure modules<br/>questions.py · draft.py<br/>channels.py · catalogue.py"]
     end
 
-    maker <--> meta
-    meta -- "signed webhook" --> web
+    subgraph ports["Ports: synchronous Protocols, each with a fake for tests"]
+        pMsg["Messenger"]
+        pSarvam["SpeechToText · TextToSpeech<br/>AnswerParser"]
+        pRead["LabelReader"]
+        pRender["LabelRenderer"]
+        pVal["CatalogueValidator"]
+        pStore["CaseStore · Inbox · Outbox<br/>HandoffQueue · Meter"]
+        pTime["Timers"]
+    end
+
+    subgraph adapters["Outbound adapters"]
+        aMsg["whatsapp.py"]
+        aSarvam["sarvam.py · audio.py<br/>plain parsers first"]
+        aRead["label_reader_sarvam.py<br/>label_reader_gemini.py"]
+        aRender["render.py<br/>Playwright"]
+        aVal["ondc_validator.py"]
+        aStore["sqlite_store.py"]
+    end
+
+    subgraph services["Outside services and storage"]
+        sMsg["WhatsApp Cloud API<br/>sends our replies"]
+        sSarvam["Sarvam APIs"]
+        sGemini["Google Gemini API"]
+        sEdge["Microsoft Edge"]
+        sOndc["ONDC log-validation-utility<br/>Docker, pinned commit"]
+        sDb[("SQLite file<br/>runtime folder")]
+    end
+
+    maker --> metaIn
+    metaIn -- "signed webhook" --> web
     helper -- "127.0.0.1 only" --> web
-    web -- "writes to inbox" --> portList
-    worker -- "claims messages, runs commands" --> portList
-    worker -- "event" --> stepFn
-    stepFn -- "new case and commands" --> worker
-    stepFn --> domain
-    stepFn --> newMods
-    portList -. "implemented by" .-> adapters
-    waA --> meta
-    svA --> sarvamApi
-    lrA --> sarvamApi
-    lrA --> geminiApi
-    rdA --> edgeB
-    ovA --> ondcV
-    stA --> db
+    web -- "stores each message<br/>in the inbox" --> pStore
+    web ~~~ worker
+    stepFn <-- "events in, new case<br/>and commands out" --> worker
+    stepFn --- domain
+    stepFn --- newMods
+    worker -- "claims messages,<br/>runs commands" --> ports
+    pMsg --> aMsg --> sMsg
+    pSarvam --> aSarvam --> sSarvam
+    pRead --> aRead
+    aRead --> sSarvam
+    aRead --> sGemini
+    pRender --> aRender --> sEdge
+    pVal --> aVal --> sOndc
+    pStore --> aStore --> sDb
 ```
+
+`Timers` has no lane because the plan does not name its adapter (see [open point 3](#13-open-points)).
 
 ## 3. How one message moves through the system
 
@@ -80,6 +90,29 @@ flowchart LR
 7. In one database transaction, the worker saves the new case (with a version check), adds an `audit` row, and adds an `outbox` row for each command.
 8. The worker carries out each outbox row through its port, and marks it done.
 9. Each result, such as a finished label reading, comes back as a new event. The loop runs again.
+
+The same flow as a sequence diagram:
+
+```mermaid
+sequenceDiagram
+    participant M as Meta (WhatsApp)
+    participant W as Web app
+    participant DB as SQLite
+    participant K as Worker
+    participant C as Core step()
+    participant P as Ports and adapters
+    M->>W: POST /webhook, signed
+    W->>W: Check X-Hub-Signature-256 on the raw body
+    W->>DB: Insert into inbox, keyed by the WhatsApp message id
+    W-->>M: 200 OK
+    K->>DB: Claim this maker's messages, load the case
+    K->>C: step(case, event, now)
+    C-->>K: New case and commands
+    K->>DB: One transaction with the case (version check), audit row and outbox rows
+    K->>P: Carry out each outbox row
+    P-->>K: Result, as a new event
+    K->>DB: Mark the outbox row done
+```
 
 ## 4. Components
 
@@ -100,10 +133,10 @@ flowchart LR
 
 - `ItemSpec` gains an `effective_from` date, so a rule can be scheduled to start later ([ADR 0001](adr/0001-rules-decide-ai-reads.md)).
 
-`catalogue.py` in more detail ([ADR 0002](adr/0002-ondc-official-validator.md)):
+`catalogue.py` in more detail ([ADR 0002](adr/0002-ondc-official-validator.md)). It was built on 29 Nov, and two of its envelopes already pass ONDC's validator.
 
-- It maps the product category to the block ONDC requires, mirroring ONDC's own table.
-- It fills "NA" for licence fields that do not apply.
+- It sets the category to one of the 29 categories in the validator's own table, mirroring ONDC's table.
+- It fills both statutory blocks for every item, and "NA" for licence fields that do not apply.
 - It builds the full `on_search` envelope.
 - The price is her approved price, and the MRP (maximum retail price) is the maximum.
 
@@ -143,7 +176,7 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 | `CaseStore` | Load and save a case: a snapshot plus a `version`, with optimistic locking and an append-only `audit` table | `sqlite_store.py` |
 | `Inbox` / `Outbox` | Make sure each incoming message, and each send or action, happens once | SQLite tables `inbox` and `outbox` |
 | `HandoffQueue` | Pass an item to a café helper, and bring the answer back | SQLite table `handoffs`, shown in `/helper` |
-| `Timers` | Fire an event later, such as the end of the 8 s photo window | Not named in the plan (see [Open points](#12-open-points)) |
+| `Timers` | Fire an event later, such as the end of the 8 s photo window | Not named in the plan (see [Open points](#13-open-points)) |
 | `Meter` | Record each paid API call and its cost | SQLite table `usage` |
 
 Every AI provider sits behind a port. So another provider, such as Lyzr if its credits arrive, can plug in without touching the core.
@@ -180,7 +213,8 @@ Every AI provider sits behind a port. So another provider, such as Lyzr if its c
 
 **`ondc_validator.py`** ([ADR 0002](adr/0002-ondc-official-validator.md))
 
-- Calls ONDC's log-validation-utility, which runs in Docker at a pinned commit.
+- Calls ONDC's log-validation-utility, which runs in Docker at a pinned commit (`4d13362`), on 127.0.0.1:3006, with flow 8.
+- The set-up steps and the validator's quirks are in [tools/ondc_validator/README.md](../tools/ondc_validator/README.md).
 
 **`sqlite_store.py`**
 
@@ -387,7 +421,7 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 - **Logs** are JSON, with the case id and a hashed maker id, and never the message text.
 - **Location.** Runtime data lives in `%LOCALAPPDATA%\Angatlo`, outside OneDrive, so it is never synced to the cloud.
 - **User tests** run only with consent.
-- **Gemini's free tier sees only test labels.** On the unpaid tier, Google may use what we send to improve its products, and its terms say not to send personal information. A home maker's label shows her name, address and phone number. See [open point 8](#12-open-points).
+- **Gemini's free tier sees only test labels.** On the unpaid tier, Google may use what we send to improve its products, and its terms say not to send personal information. A home maker's label shows her name, address and phone number. See [open point 8](#13-open-points).
 
 ## 10. Observability
 
@@ -411,7 +445,21 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 - Any other path on the public listener returns 404.
 
-## 12. Open points
+## 12. Testing
+
+Each layer has its own kind of test. Fakes stand in for every port, so most tests need no network and no keys.
+
+| Layer | Test | Runs |
+|---|---|---|
+| Pure core and domain | Unit tests, written test-first. The rules have 100% coverage, and the whole project at least 80%. | In CI |
+| Adapters | Contract tests against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test | In CI |
+| ONDC envelope | The frozen envelope passes the dockerised official validator. The test suite runs the in-house check against it. | Docker on the machine, and CI |
+| The whole conversation | The golden conversation: the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check), on fakes | In CI |
+| Real services | The live smoke test, `python -m angatlo.cli.smoke` | On the machine, with real keys |
+| Label reader accuracy | `python -m angatlo.cli.evaluate` on the held-out labels, written to `docs/eval-report.md` | On the machine, on 9 Dec |
+| End to end | A real phone completes the demo flow. `/trace/{case}` shows each step, and `/helper` resolves the handoff. | A real phone |
+
+## 13. Open points
 
 The plan leaves these for the code to settle:
 
@@ -423,8 +471,16 @@ The plan leaves these for the code to settle:
 6. How to drop an Aadhaar, PAN or bank number she sends by mistake, so that it is never stored.
 7. Whether the public listener needs rate limiting on top of the signature check. This is for the 10 Dec security review.
 8. **A decision for the team leader: the label reader and real makers' photos.** The 2 Dec bake-off may pick Gemini's free tier. But that tier is limited to test labels (see [section 9](#9-privacy-dpdp)). If Gemini wins, real makers' photos, from the 7–8 Dec user tests onwards, need either a paid Gemini tier or the Sarvam reader.
+9. **The barcode: decided on 29 Nov (path b).**
+   - The pinned validator wants an EAN in each grocery item's `descriptor.code`, which home makers rarely have.
+   - But ONDC's own spec calls the code optional, and its current Protocol Workbench accepts "5:" (others).
+   - So Angatlo sends her EAN when the pack has a barcode, and otherwise a seller code made from the item id.
+   - A GS1 India barcode is an optional upgrade. It costs ₹50,200 for the first year, and micro makers can get 80% back.
+   - Done on 29 Nov: ONDC's hosted Workbench accepted all three test listings, including the one without a barcode.
+   - See the [research](research/ean-barcode-path.md) and [ADR 0002](adr/0002-ondc-official-validator.md).
+10. **The in-state delivery area.** So far, the catalogue builder lists items for all of India (serviceability type 12). The in-state radius from `gst_route()` needs pincode lists (type 11) or a circle around her location (type 10). That envelope must also pass the validator before the demo shows "in-state for now".
 
-## 13. Glossary
+## 14. Glossary
 
 | Term | Meaning |
 |---|---|

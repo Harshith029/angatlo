@@ -1,0 +1,61 @@
+{
+  "tool": "ONDC Protocol Workbench, hosted by ONDC: https://workbench.ondc.tech/schema-validation",
+  "endpoint": "POST https://workbench.ondc.tech/backend-ui/flow/validate/on_search (what its Validate button calls)",
+  "rules": "https://workbench.ondc.tech/validations/developer-guide/ONDC:RET10/1.2.0",
+  "checked_on": "2026-11-29",
+  "fingerprint": "sha256 of the posted on_search as canonical JSON (keys sorted, no spaces, UTF-8)",
+  "fixtures": {
+    "sambar_powder": {
+      "sha256": "4c448e7c0eb63f04f15f81b58e7597bdba207f3cce0352c5e31f510a37e00a77",
+      "reply": {
+        "message": {
+          "ack": {
+            "status": "ACK"
+          }
+        }
+      }
+    },
+    "mango_pickle": {
+      "sha256": "60e738b8663449d545c4b39246bc852e5d1f9e9ae966ea57c8372b6c9ec4a59b",
+      "reply": {
+        "message": {
+          "ack": {
+            "status": "ACK"
+          }
+        }
+      }
+    },
+    "gongura_pickle": {
+      "sha256": "e07e7bc9564e1b411a4244af6a05cebfca6626f0d830c21351f995ee01c115ee",
+      "reply": {
+        "message": {
+          "ack": {
+            "status": "ACK"
+          }
+        }
+      }
+    }
+  },
+  "controls": [
+    {
+      "change": "sambar_powder with item code 3:9521234000013 (a GTIN, which grocery does not take)",
+      "reply": {
+        "message": {
+          "ack": {
+            "status": "NACK"
+          }
+        },
+        "error": {
+          "code": "Bad Request",
+          "message": "#### **ITEMS_DESCRIPTOR_CODE**\n\n- All elements of $.message.catalog['bpp/providers'][*].items[*].descriptor.code must follow every regex in [\"^(1|5):\"];\n for full list of validations refer https://workbench.ondc.tech/validations/developer-guide/ONDC:RET10/1.2.0"
+        }
+      }
+    },
+    {
+      "change": "sambar_powder without context.domain",
+      "reply": {
+        "message": "context should have domain"
+      }
+    }
+  ]
+}

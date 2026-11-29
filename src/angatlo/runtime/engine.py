@@ -1,0 +1,294 @@
+"""Runs the decision core against the outside world.
+
+For each WhatsApp message: claim it in the inbox (repeats are dropped), turn it into a core event
+(speech to text, the photo gate, the answer parser), call `step()`, carry out the commands through
+the ports, feed their results back as events, and save the case with optimistic locking.
+
+Failure rules: an outside service failing never loses her message. A send that fails is logged
+and audited as failed; anything unexpected releases the inbox claim so the message can be
+retried, then propagates. Logs carry ids and error types only, never what she said.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from types import MappingProxyType
+
+from angatlo.agent.core import step
+from angatlo.agent.events import (
+    ButtonIn,
+    Command,
+    Event,
+    HelperResolved,
+    LabelRead,
+    OpenHandoff,
+    PhotoIn,
+    Purge,
+    ReadFailed,
+    ReadLabel,
+    Rendered,
+    RenderFailed,
+    RenderLabel,
+    Say,
+    SendLabel,
+    StartTimer,
+    SubmitFailed,
+    SubmitListing,
+    Submitted,
+    TextIn,
+    TimerFired,
+    Validated,
+    ValidateListing,
+    ValidatorDown,
+)
+from angatlo.agent.policy import DEFAULT_POLICY, Policy
+from angatlo.agent.questions import QUESTIONS
+from angatlo.agent.state import Case, Stage
+from angatlo.runtime.compose import compose, is_english
+from angatlo.runtime.ports import (
+    AnswerParser,
+    AuditLog,
+    CaseStore,
+    HandoffQueue,
+    Inbound,
+    InboundKind,
+    Inbox,
+    LabelReader,
+    LabelRenderer,
+    ListingChecker,
+    ListingSubmitter,
+    Media,
+    Messenger,
+    Meter,
+    PermanentError,
+    PhotoQuality,
+    ServiceError,
+    SpeechToText,
+    TextToSpeech,
+    Timers,
+    Translator,
+)
+
+LOG = logging.getLogger(__name__)
+MAX_EVENTS_PER_TURN = 25  # a loop guard; a real turn needs fewer than ten
+LABEL_MIME_TYPES = ("image/png", "application/pdf")
+BEFORE_CONSENT = (Stage.NEW, Stage.CONSENT)
+VALIDATOR_ERROR = "validator_error"  # the validator refused the request itself; a helper looks
+
+
+@dataclass(frozen=True)
+class Services:
+    messenger: Messenger
+    stt: SpeechToText
+    tts: TextToSpeech
+    translator: Translator
+    photo_quality: PhotoQuality
+    reader: LabelReader
+    parser: AnswerParser
+    renderer: LabelRenderer
+    checker: ListingChecker
+    submitter: ListingSubmitter
+    store: CaseStore
+    inbox: Inbox
+    handoffs: HandoffQueue
+    timers: Timers
+    audit: AuditLog
+    meter: Meter
+
+
+class Runtime:
+    def __init__(self, services: Services, clock: Callable[[], datetime], policy: Policy = DEFAULT_POLICY,
+                 new_case_id: Callable[[], str] = lambda: uuid.uuid4().hex[:12]) -> None:
+        self._s = services
+        self._clock = clock
+        self._policy = policy
+        self._new_case_id = new_case_id
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+
+    # ---------- entry points ----------
+
+    def handle(self, inbound: Inbound) -> None:
+        """One WhatsApp message from her. Safe to call twice with the same message."""
+        if not self._s.inbox.accept(inbound.message_id):
+            LOG.info("duplicate message dropped", extra={"kind": inbound.kind.value})
+            return
+        try:
+            with self._lock(inbound.maker_id):
+                self._handle_claimed(inbound)
+        except Exception:
+            self._s.inbox.release(inbound.message_id)  # let the retry run it again
+            LOG.exception("message failed", extra={"kind": inbound.kind.value})
+            raise
+
+    def fire_timer(self, maker_id: str, name: str) -> None:
+        self._external(maker_id, TimerFired(name))
+
+    def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None:
+        """A café helper finished a handoff, with any facts they checked or entered."""
+        self._external(maker_id, HelperResolved(kind, MappingProxyType(dict(facts))))
+
+    # ---------- the loop ----------
+
+    def _handle_claimed(self, inbound: Inbound) -> None:
+        case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
+        try:
+            case, event = self._to_event(case, inbound)
+        except ServiceError as error:
+            LOG.warning("could not read message", extra={"kind": inbound.kind.value, "error": type(error).__name__})
+            self._say(case, Say("not_understood"), audit=True)
+            return
+        self._run(case, event)
+
+    def _external(self, maker_id: str, event: Event) -> None:
+        with self._lock(maker_id):
+            case = self._s.store.load(maker_id)
+            if case is None:
+                LOG.warning("event for an unknown case dropped", extra={"event": type(event).__name__})
+                return
+            self._run(case, event)
+
+    def _run(self, case: Case, first: Event) -> None:
+        expected_version = case.version
+        events: deque[Event] = deque([first])
+        handled, purged = 0, False
+        while events:
+            handled += 1
+            if handled > MAX_EVENTS_PER_TURN:
+                raise RuntimeError("event loop guard tripped; the core and runtime disagree")
+            event = events.popleft()
+            result = step(case, event, self._clock(), self._policy)
+            case = result.case
+            if not purged:
+                self._s.audit.record(case.case_id, "event", type(event).__name__)
+            for command in result.commands:
+                if isinstance(command, Purge):
+                    self._purge(case)
+                    purged = True
+                    continue
+                follow_up = self._execute(case, command, audit=not purged)
+                if follow_up is not None:
+                    events.append(follow_up)
+        if not purged:
+            self._s.store.save(case, expected_version)
+
+    def _purge(self, case: Case) -> None:
+        self._s.store.purge(case.maker_id)
+        self._s.handoffs.purge(case.case_id)
+        self._s.audit.purge(case.case_id)
+
+    def _lock(self, maker_id: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(maker_id, threading.Lock())
+
+    # ---------- inbound messages to core events ----------
+
+    def _to_event(self, case: Case, inbound: Inbound) -> tuple[Case, Event]:
+        if inbound.kind == InboundKind.BUTTON:
+            return case, ButtonIn(inbound.button_id)
+        if inbound.kind == InboundKind.IMAGE:
+            photo = self._s.messenger.fetch_media(inbound.media_id)
+            return case, PhotoIn(inbound.media_id, self._s.photo_quality.problem(photo))
+        if inbound.kind == InboundKind.AUDIO:
+            if case.stage in BEFORE_CONSENT:  # no voice leaves the phone before she agrees
+                return case, TextIn(text="")
+            transcript = self._s.stt.transcribe(self._s.messenger.fetch_media(inbound.media_id))
+            self._s.meter.record(case.case_id, "sarvam_stt", "calls", 1)
+            case = replace(case, language=transcript.language or case.language)
+            return case, self._text_event(case, transcript.english or transcript.text)
+        return case, self._text_event(case, inbound.text)
+
+    def _text_event(self, case: Case, text: str) -> TextIn:
+        question = QUESTIONS.get(case.pending) if case.pending else None
+        answer = self._s.parser.parse(text, question, self._clock().date())
+        return TextIn(text=text, answer=answer, intent=self._s.parser.intent(text))
+
+    # ---------- commands to the outside world ----------
+
+    def _execute(self, case: Case, command: Command, audit: bool) -> Event | None:
+        if isinstance(command, Say):
+            self._say(case, command, audit)
+        elif isinstance(command, SendLabel):
+            self._send_label(case, command)
+        elif isinstance(command, ReadLabel):
+            return self._read(case, command)
+        elif isinstance(command, RenderLabel):
+            return self._render(command)
+        elif isinstance(command, ValidateListing):
+            return self._validate(case, command)
+        elif isinstance(command, SubmitListing):
+            return self._submit(command)
+        elif isinstance(command, OpenHandoff):
+            self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
+        elif isinstance(command, StartTimer):
+            self._quietly("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
+        else:
+            raise TypeError(f"no runtime handler for {type(command).__name__}")
+        return None
+
+    @staticmethod
+    def _quietly(what: str, action: Callable[[], object]) -> bool:
+        """Run an outside call; log a service failure instead of losing the turn."""
+        try:
+            action()
+        except ServiceError as error:
+            LOG.error("outside call failed", extra={"call": what, "error": type(error).__name__})
+            return False
+        return True
+
+    def _say(self, case: Case, say: Say, audit: bool) -> None:
+        composed = compose(say, case.language, self._s.translator)
+        if composed.buttons:
+            sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
+                                                                               composed.buttons))
+        else:
+            sent = self._quietly("send", lambda: self._s.messenger.send_text(case.maker_id, composed.body))
+        if sent and not is_english(case.language):
+            self._s.meter.record(case.case_id, "sarvam_translate", "characters", len(composed.body))
+            self._quietly("voice", lambda: self._speak(case, composed.body))
+        if audit:
+            self._s.audit.record(case.case_id, "say" if sent else "say_failed", say.message)
+
+    def _speak(self, case: Case, text: str) -> None:
+        """Her language is known from a voice note, so the reply also goes out as a voice note."""
+        voice = self._s.tts.speak(text, case.language)
+        self._s.meter.record(case.case_id, "sarvam_tts", "characters", len(text))
+        self._s.messenger.send_media(case.maker_id, voice)
+
+    def _send_label(self, case: Case, command: SendLabel) -> None:
+        for media_id, mime in zip((command.png_id, command.pdf_id), LABEL_MIME_TYPES, strict=True):
+            self._quietly("send_label", lambda m=media_id, t=mime: self._s.messenger.send_media(case.maker_id, Media(m, t)))
+
+    def _read(self, case: Case, command: ReadLabel) -> Event:
+        try:
+            reading = self._s.reader.read([self._s.messenger.fetch_media(m) for m in command.photo_ids])
+        except ServiceError as error:
+            return ReadFailed(type(error).__name__)
+        self._s.meter.record(case.case_id, "label_reader", "photos", len(command.photo_ids))
+        return LabelRead(reading)
+
+    def _render(self, command: RenderLabel) -> Event:
+        try:
+            png, pdf = self._s.renderer.render(command.reading, command.product, command.label_hash)
+        except ServiceError as error:
+            return RenderFailed(type(error).__name__)
+        return Rendered(command.label_hash, png.media_id, pdf.media_id)
+
+    def _validate(self, case: Case, command: ValidateListing) -> Event:
+        try:
+            return Validated(self._s.checker.check(case.maker_id, command.listing))
+        except PermanentError:
+            return Validated((VALIDATOR_ERROR,))  # retrying will not help; the core hands it to a helper
+        except ServiceError as error:
+            return ValidatorDown(type(error).__name__)
+
+    def _submit(self, command: SubmitListing) -> Event:
+        try:
+            return Submitted(self._s.submitter.submit(command.idempotency_key, command.listing))
+        except ServiceError as error:
+            return SubmitFailed(type(error).__name__)

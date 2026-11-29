@@ -120,11 +120,29 @@ pair as flow 8. An `on_search` posted alone under flow 1 can never get a clean r
   `common_or_generic_name_of_commodity`, `month_year_of_manufacture_packing_import`. On RET10 the validator
   also needs all five food fields whenever the food block is sent (`on_search.ts`), whatever the category.
   A home maker has no other licence and imports nothing, so those two fields say `NA`.
-- **Barcode.** On RET10, `descriptor.code` must be `1:` plus an 8- or 13-digit EAN. Most home makers have no
-  barcode. The fixtures use restricted-circulation numbers (prefix `2`, meant for in-house use), not real GTINs.
-- **Other checks** Angatlo copies: selling price at least 1 rupee and not above the MRP; consumer care as
-  `name,email,phone`; shop GPS with exactly six decimal places; a 6-digit PIN code; shop phone of 10 or 11
-  digits; pack size of 1 or more in an ONDC unit.
+- **Barcode: the one rule where we follow ONDC's newer tool instead.**
+  - This validator wants `1:` plus an 8- or 13-digit EAN on every grocery item, and most home makers have no
+    barcode.
+  - ONDC's own spec calls the item code optional. ONDC's current compliance tool, the Protocol Workbench,
+    accepts `1:` (EAN) or `5:` ("others") in its RET10 release rules of 26 Nov 2026.
+  - So Angatlo sends her EAN when the pack has a barcode, and otherwise a seller code made from the item id,
+    such as `5:GONGURAPICKLE250G`.
+  - The evidence and the decision are in [docs/research/ean-barcode-path.md](../../docs/research/ean-barcode-path.md).
+  - The barcode fixtures use GS1 prefix `952`, which GS1 reserves for demonstrations and examples. They are
+    never real products.
+- **Other checks Angatlo copies:**
+  - item: a short and a long description; a selling price of at least 1 rupee and not above the MRP; a pack
+    size of 1 or more in an ONDC unit; a stock count of `99` or `0`; a per-order limit of 1 or more; time to
+    ship and return window as ISO 8601 durations; consumer care as `name,email,phone`;
+  - shop: a 6-digit PIN code; a phone of 10 or 11 digits; an email that passes the schema's `email` format;
+    hours as `HHMM`, closing after opening; days from 1 (Monday) to 7 (Sunday);
+  - context: `bap_id` and `bpp_id` are plain ids, not URLs; each URI contains its id; `message_id` differs
+    from `transaction_id`.
+- **Digits.** The validator is JavaScript, where `\d` means 0-9 only. A voice answer in Telugu or Hindi can come
+  back in that script's digits, so Angatlo's patterns spell out `[0-9]` and must match the whole text. Such a
+  number fails the in-house check, exactly as it would fail in the validator.
+- **Stricter than the validator, on purpose:** the EAN check digit (it catches a misheard digit), a non-empty
+  product name (the validator accepts an empty one), and six-decimal GPS (see quirk 5).
 - **Checks only the builder needs to get right:** the context echoes the buyer's search; timestamps in UTC
   with milliseconds; one serviceability tag per item category; one timing tag; a variant-group category for
   each item; the shop's PIN code must match the city's STD code in the validator's own table
@@ -144,6 +162,9 @@ pair as flow 8. An `on_search` posted alone under flow 1 can never get a clean r
 3. **Shared state.** The validator keeps each run's state in one LMDB store, so post one log at a time.
 4. **Area-code table errors.** For example, PIN 520001 (Vijayawada) is listed with STD `03472`.
    Guntur's 522001 and 522002 map to `0863`, which is correct.
+5. **The GPS check never fails.** `checkGpsPrecision` (`utils/index.ts`) returns `1` or an object, and both are
+   truthy, so `if (!checkGpsPrecision(gps))` never reports anything. We confirmed this live: a GPS with four
+   decimal places passed. Angatlo checks the six decimal places itself.
 
 ## Results, 29 Nov 2026
 
@@ -152,16 +173,53 @@ Validator container restarted, one throwaway post, then the control and the fixt
 | Log posted | Category | Block the validator demands | Errors |
 |---|---|---|---|
 | Broken copy of the sambar powder (control) | Masala & Seasoning | packaged commodities | 4: one schema error (`available count must be either 99 or 0 only`), the EAN length, the RET10 food fields, and the selling price above the MRP |
-| `sambar_powder.on_search.json` | Masala & Seasoning | packaged commodities | 0 |
-| `mango_pickle.on_search.json` | Pickles and Chutney | prepackaged food | 0 |
+| `sambar_powder.on_search.json` (EAN `1:9521234000013`) | Masala & Seasoning | packaged commodities | 0 |
+| `mango_pickle.on_search.json` (EAN `1:9521234000020`) | Pickles and Chutney | prepackaged food | 0 |
+| `gongura_pickle.on_search.json` (no barcode: `5:GONGURAPICKLE250G`) | Pickles and Chutney | prepackaged food | 1: "code should have 1:EAN as a value". This is the only objection, and ONDC's current Workbench rules accept the code. |
 
 The raw replies are in `tests/fixtures/ondc/*.validator_response.json`. The validator echoes the payload it
 checked, and `tests/test_catalogue.py` asserts that this echo equals the fixture files, and that the fixtures
 equal what `build_on_search` makes today.
 
+Later the same day:
+- A code review tightened the in-house check (the items under "Other checks" and "Digits"). The builder's
+  output did not change, as the fixture tests show, and the live test passed again.
+- The barcode decision (path b) was adopted. The barcode fixtures moved from prefix `2` to GS1's
+  demonstration prefix `952`, and the seller-code fixture was added. All three were posted again.
+- The live tests check each fixture's expected verdict: the two barcode fixtures must pass, and the
+  seller-code fixture must fail on its item code alone.
+- Then we ran **ONDC's own hosted Protocol Workbench**, its current compliance tool (results below).
+
+## ONDC's Protocol Workbench (hosted by ONDC), 29 Nov 2026
+
+ONDC's README for the Workbench points to <https://workbench.ondc.tech>. We used its schema-validation page,
+which needs no sign-in. Its Validate button calls `POST https://workbench.ondc.tech/backend-ui/flow/validate/on_search`
+with the payload, and so did we. It reads the domain and version (`ONDC:RET10`, `1.2.0`) from the payload's context.
+
+| Payload | Reply |
+|---|---|
+| `sambar_powder.on_search.json` (EAN) | ACK |
+| `mango_pickle.on_search.json` (EAN) | ACK |
+| `gongura_pickle.on_search.json` (no barcode, `5:GONGURAPICKLE250G`) | **ACK** |
+| Control: the sambar powder with item code `3:9521234000013` (a GTIN) | NACK: "ITEMS_DESCRIPTOR_CODE … must follow every regex in ["^(1\|5):"]" |
+| Control: the sambar powder without `context.domain` | refused: "context should have domain" |
+
+The replies are in `tests/fixtures/ondc/workbench_results.json`. Each is tied to its fixture by a SHA-256 of
+the payload's canonical JSON. `tests/test_catalogue.py` checks that these fingerprints match today's fixtures,
+so a changed fixture must be checked again.
+
+To check a fixture again (this sends the sample data to ONDC's hosted service):
+
+```powershell
+curl.exe -s -X POST https://workbench.ondc.tech/backend-ui/flow/validate/on_search -H "Content-Type: application/json" --data-binary "@tests/fixtures/ondc/gongura_pickle.on_search.json"
+```
+
 ## Files
 
 - `tests/fixtures/ondc/buyer_search.json`: the buyer app's search that both catalogues answer (sample data).
-- `tests/fixtures/ondc/*.on_search.json`: the two catalogues, exactly as `build_on_search` makes them.
+- `tests/fixtures/ondc/*.on_search.json`: the three catalogues (two with a barcode, one without), exactly as
+  `build_on_search` makes them.
 - `tests/fixtures/ondc/*.validator_response.json`: the validator's raw replies.
+- `tests/fixtures/ondc/workbench_results.json`: ONDC's hosted Protocol Workbench replies, with a fingerprint for
+  each fixture and the two controls.
 - `tests/test_catalogue.py`: the unit and fixture tests, plus the opt-in live test (`-m ondc_live`).

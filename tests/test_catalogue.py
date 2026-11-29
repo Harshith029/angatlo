@@ -7,6 +7,7 @@ reported zero errors. The live test posts them again; it is opt-in:
     python -m pytest -m ondc_live
 """
 import copy
+import hashlib
 import json
 import os
 from dataclasses import replace
@@ -25,6 +26,8 @@ from angatlo.catalogue import (
     CatalogueItem,
     ConsumerCare,
     NetQuantity,
+    OrderTerms,
+    ProductCode,
     SearchRequest,
     SellerApp,
     Shop,
@@ -32,12 +35,15 @@ from angatlo.catalogue import (
     WorkingHours,
     build_on_search,
     search_request_from,
+    seller_code,
     validate_on_search,
 )
 from angatlo.ondc import CONSUMER_CARE, FOOD_BLOCK, PACKAGED_BLOCK
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ondc"
 BUYER_SEARCH = FIXTURES / "buyer_search.json"
+WORKBENCH_RESULTS = FIXTURES / "workbench_results.json"  # ONDC's hosted Protocol Workbench, 29 Nov 2026
+ACK = {"message": {"ack": {"status": "ACK"}}}
 RESPONDED_AT = datetime(2026, 11, 29, 5, 30, tzinfo=timezone.utc)
 
 SEARCH_KEY = "search_full_catalog_refresh"
@@ -50,6 +56,11 @@ VALIDATOR_TIMEOUT_SECONDS = 120
 
 PROVIDER = "bpp/providers[0]"
 ITEM = f"{PROVIDER}.items[0]"
+TIMING_TAG = f"{PROVIDER}.tags[1]"  # after the one serviceability tag
+
+# A voice answer in Telugu or Hindi can come back in that script's digits; the validator reads ASCII digits only.
+TELUGU_DIGITS = str.maketrans("0123456789", "౦౧౨౩౪౫౬౭౮౯")
+DEVANAGARI_DIGITS = str.maketrans("0123456789", "०१२३४५६७८९")
 
 SEARCH = SearchRequest(
     bap_id="buyer.example.org",
@@ -86,7 +97,7 @@ SAMBAR_POWDER = CatalogueItem(
     name="Sambar Powder 200 g",
     common_name="Sambar powder",
     category_id="Masala & Seasoning",
-    ean="2000000000015",
+    code=ProductCode.ean("9521234000013"),  # GS1 prefix 952 is reserved for demos and examples
     short_desc="Home-ground sambar powder",
     long_desc="Sambar powder of roasted coriander, chillies, dals and spices, ground at home in small batches.",
     image_urls=("https://example.org/angatlo/sambar-front.jpg", "https://example.org/angatlo/sambar-back.jpg"),
@@ -123,7 +134,7 @@ MANGO_PICKLE = CatalogueItem(
     name="Mango Pickle 500 g",
     common_name="Mango pickle",
     category_id="Pickles and Chutney",
-    ean="2000000000022",
+    code=ProductCode.ean("9521234000020"),
     short_desc="Andhra avakaya mango pickle",
     long_desc="Raw mango pickle in gingelly oil with chilli, mustard and fenugreek, made at home in Guntur.",
     image_urls=("https://example.org/angatlo/mango-pickle-front.jpg",
@@ -142,10 +153,36 @@ MANGO_PICKLE = CatalogueItem(
     additives="NA",
 )
 
+# Most home makers have no barcode: this pickle goes out with a seller code ("5:", ONDC's "others" type).
+GONGURA_PICKLE = replace(
+    MANGO_PICKLE,
+    item_id="gongura-pickle-250g",
+    name="Gongura Pickle 250 g",
+    common_name="Gongura pickle",
+    code=seller_code("gongura-pickle-250g"),
+    short_desc="Andhra gongura (sorrel leaf) pickle",
+    long_desc="Gongura leaves pickled with red chilli, garlic and gingelly oil, made at home in Guntur.",
+    image_urls=("https://example.org/angatlo/gongura-front.jpg", "https://example.org/angatlo/gongura-back.jpg"),
+    selling_price=Decimal("95"),
+    mrp=Decimal("100"),
+    net_quantity=NetQuantity(Decimal("250"), Unit.GRAM),
+    month_year_of_packing="11/2026",
+    ingredients="Gongura leaves, Gingelly oil, Red chilli powder, Garlic, Salt, Mustard, Fenugreek",
+    nutrition=("Per 100 g: Energy 230 kcal, Protein 3 g, Carbohydrate 9 g, Total sugars 1 g, Added sugars 0 g, "
+               "Total fat 20 g, Saturated fat 3 g, Sodium 1700 mg"),
+)
+
 SAMBAR_CATALOGUE = Catalogue(seller_app=SELLER_APP, shop=SAVITRI, items=(SAMBAR_POWDER,))
 PICKLE_CATALOGUE = Catalogue(seller_app=SELLER_APP, shop=LAKSHMI, items=(MANGO_PICKLE,))
-FIXTURE_CATALOGUES = {"sambar_powder": SAMBAR_CATALOGUE, "mango_pickle": PICKLE_CATALOGUE}
+GONGURA_CATALOGUE = Catalogue(seller_app=SELLER_APP, shop=LAKSHMI, items=(GONGURA_PICKLE,))
+FIXTURE_CATALOGUES = {"sambar_powder": SAMBAR_CATALOGUE, "mango_pickle": PICKLE_CATALOGUE,
+                      "gongura_pickle": GONGURA_CATALOGUE}
 FIXTURE_NAMES = tuple(FIXTURE_CATALOGUES)
+# The old validator (log-validation-utility) wants an EAN on every grocery item, so it objects to the seller
+# code and to nothing else. ONDC's current Protocol Workbench accepts it (rule ^(1|5):).
+SELLER_CODE_ERROR = "bpp/providers[0]/items[0]/descriptor/code"
+OLD_VALIDATOR_ERRORS = {"sambar_powder": frozenset(), "mango_pickle": frozenset(),
+                        "gongura_pickle": frozenset({SELLER_CODE_ERROR})}
 BOTH_CATALOGUES = pytest.mark.parametrize("catalogue", [SAMBAR_CATALOGUE, PICKLE_CATALOGUE], ids=["masala", "pickle"])
 
 
@@ -278,7 +315,7 @@ def test_consumer_care_is_written_as_name_email_phone():
 
 def test_barcode_is_sent_as_an_ean_code_and_label_photos_as_images():
     descriptor = first_item(on_search(SAMBAR_CATALOGUE))["descriptor"]
-    assert descriptor["code"] == "1:2000000000015"
+    assert descriptor["code"] == "1:9521234000013"
     assert descriptor["symbol"] == SAMBAR_POWDER.image_urls[0]
     assert descriptor["images"] == list(SAMBAR_POWDER.image_urls)
 
@@ -300,7 +337,7 @@ def test_each_item_sits_in_a_variant_group_as_the_validator_requires():
 
 def test_serviceability_names_each_item_category_once():
     rasam = replace(SAMBAR_POWDER, item_id="rasam-powder-100g", name="Rasam Powder 100 g",
-                    common_name="Rasam powder", ean="2000000000039")
+                    common_name="Rasam powder", code=ProductCode.ean("9521234000037"))
     provider = first_provider(on_search(replace(SAMBAR_CATALOGUE, items=(SAMBAR_POWDER, rasam, MANGO_PICKLE))))
     serviceability = [tag for tag in provider["tags"] if tag["code"] == "serviceability"]
     assert [tag_value(tag, "category") for tag in serviceability] == ["Masala & Seasoning", "Pickles and Chutney"]
@@ -329,6 +366,13 @@ def test_a_search_outside_ret10_grocery_is_refused():
     elsewhere = {**search, "context": {**search["context"], "domain": "ONDC:RET11"}}
     with pytest.raises(ValueError, match="RET10"):
         search_request_from(elsewhere)
+
+
+def test_a_search_on_another_core_version_is_refused():
+    search = load_json(BUYER_SEARCH)
+    newer = {**search, "context": {**search["context"], "core_version": "1.2.5"}}
+    with pytest.raises(ValueError, match="core version"):
+        search_request_from(newer)
 
 
 def test_a_search_without_its_ids_is_refused():
@@ -389,21 +433,48 @@ def test_an_mrp_that_is_not_a_number_is_reported():
     assert paths(validate_on_search(envelope)) == [f"{ITEM}.price.maximum_value"]
 
 
-@pytest.mark.parametrize("ean", ["12345", "2000000000016", "200000000001A"], ids=["short", "check-digit", "letter"])
+@pytest.mark.parametrize("ean", ["12345", "9521234000014", "952123400001A"], ids=["short", "check-digit", "letter"])
 def test_barcode_must_be_a_valid_8_or_13_digit_ean(ean):
-    envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, ean=ean))
+    envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, code=ProductCode.ean(ean)))
     assert paths(validate_on_search(envelope)) == [f"{ITEM}.descriptor.code"]
 
 
 def test_an_eight_digit_ean_is_accepted():
-    assert validate_on_search(on_search(with_item_changes(SAMBAR_CATALOGUE, ean="96385074"))) == ()
+    eight_digits = ProductCode.ean("95200002")
+    assert validate_on_search(on_search(with_item_changes(SAMBAR_CATALOGUE, code=eight_digits))) == ()
+
+
+def test_a_product_without_a_barcode_goes_out_with_a_seller_code():
+    envelope = on_search(GONGURA_CATALOGUE)
+    assert first_item(envelope)["descriptor"]["code"] == "5:GONGURAPICKLE250G"
+    assert validate_on_search(envelope) == ()
+
+
+def test_a_seller_code_is_the_item_id_in_capital_letters_and_digits():
+    assert seller_code("mango-pickle-500g") == ProductCode.seller("MANGOPICKLE500G")
+    assert ProductCode.seller("MANGOPICKLE500G").as_ondc() == "5:MANGOPICKLE500G"
+
+
+@pytest.mark.parametrize("code", ["5:ANG-0001", "5:", "5:ANG 1", "5:" + "0001".translate(TELUGU_DIGITS)],
+                         ids=["hyphen", "empty", "space", "telugu-digits"])
+def test_a_seller_code_must_be_plain_letters_and_digits(code):
+    envelope = with_item_field(on_search(GONGURA_CATALOGUE), ("descriptor", "code"), code)
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.descriptor.code"]
+
+
+@pytest.mark.parametrize("code", ["3:9521234000013", "4:0904", "2:9789352134656"], ids=["gtin", "hsn", "isbn"])
+def test_grocery_takes_only_an_ean_or_a_seller_code(code):
+    envelope = with_item_field(on_search(SAMBAR_CATALOGUE), ("descriptor", "code"), code)
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.descriptor.code"]
 
 
 @pytest.mark.parametrize("care", [
     ConsumerCare(name="Savitri, Guntur", email="savitri.masala@example.org", phone="9876543211"),
     ConsumerCare(name="Savitri Home Masala", email="savitri.masala", phone="9876543211"),
     ConsumerCare(name="Savitri Home Masala", email="savitri.masala@example.org", phone="98765 43211"),
-], ids=["comma-in-name", "bad-email", "phone-with-space"])
+    ConsumerCare(name="Savitri Home Masala", email="savitri.masala@example.org",
+                 phone="9876543211".translate(TELUGU_DIGITS)),
+], ids=["comma-in-name", "bad-email", "phone-with-space", "phone-in-telugu-digits"])
 def test_consumer_care_must_be_name_email_and_a_plain_phone_number(care):
     envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, consumer_care=care))
     assert paths(validate_on_search(envelope)) == [f"{ITEM}.{CONSUMER_CARE}"]
@@ -427,18 +498,96 @@ def test_a_statutory_block_sent_as_text_is_reported():
 
 
 def test_an_envelope_without_a_shop_is_reported():
-    assert paths(validate_on_search({})) == ["bpp/providers"]
+    envelope = on_search(SAMBAR_CATALOGUE)
+    catalog = {**envelope["message"]["catalog"], "bpp/providers": []}
+    assert paths(validate_on_search({**envelope, "message": {"catalog": catalog}})) == ["bpp/providers"]
 
 
 @pytest.mark.parametrize(("changes", "path"), [
     ({"gps": "16.2998,80.4577"}, f"{PROVIDER}.locations[0].gps"),
     ({"phone": "+91 98765 43211"}, f"{PROVIDER}.fulfillments[0].contact.phone"),
+    ({"phone": "9876543211".translate(TELUGU_DIGITS)}, f"{PROVIDER}.fulfillments[0].contact.phone"),
     ({"email": "savitri.masala"}, f"{PROVIDER}.fulfillments[0].contact.email"),
+    ({"email": "savitri..masala@example.org"}, f"{PROVIDER}.fulfillments[0].contact.email"),
+    ({"email": "a@@b.c"}, f"{PROVIDER}.fulfillments[0].contact.email"),
     ({"address": replace(SAVITRI.address, pin_code="52200")}, f"{PROVIDER}.locations[0].address.area_code"),
-], ids=["gps", "phone", "email", "pin-code"])
+    ({"address": replace(SAVITRI.address, pin_code="522002\n")}, f"{PROVIDER}.locations[0].address.area_code"),
+    ({"address": replace(SAVITRI.address, pin_code="522002".translate(DEVANAGARI_DIGITS))},
+     f"{PROVIDER}.locations[0].address.area_code"),
+], ids=["gps", "phone", "phone-in-telugu-digits", "email", "email-double-dot", "email-two-ats", "pin-code",
+        "pin-code-with-newline", "pin-code-in-devanagari-digits"])
 def test_shop_details_the_validator_checks_are_reported(changes, path):
     envelope = on_search(with_shop_changes(SAMBAR_CATALOGUE, **changes))
     assert paths(validate_on_search(envelope)) == [path]
+
+
+@pytest.mark.parametrize(("hours", "path"), [
+    (replace(HOURS, opens_at="9:00"), f"{TIMING_TAG}.time_from"),
+    (replace(HOURS, opens_at="1900", closes_at="0900"), f"{TIMING_TAG}.time_from"),
+    (replace(HOURS, closes_at="2400"), f"{TIMING_TAG}.time_from"),
+    (replace(HOURS, day_from=6, day_to=2), f"{TIMING_TAG}.day_from"),
+    (replace(HOURS, day_to=8), f"{TIMING_TAG}.day_from"),
+], ids=["colon", "closes-before-opening", "hour-24", "days-backwards", "day-8"])
+def test_shop_hours_the_validator_cannot_read_are_reported(hours, path):
+    envelope = on_search(with_shop_changes(SAMBAR_CATALOGUE, hours=hours))
+    assert paths(validate_on_search(envelope)) == [path]
+
+
+@pytest.mark.parametrize(("terms", "key"), [
+    (OrderTerms(time_to_ship="1 day"), "@ondc/org/time_to_ship"),
+    (OrderTerms(return_window="7 days"), "@ondc/org/return_window"),
+], ids=["time-to-ship", "return-window"])
+def test_order_terms_must_be_iso_8601_durations(terms, key):
+    envelope = on_search(with_shop_changes(SAMBAR_CATALOGUE, terms=terms))
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.{key}"]
+
+
+@pytest.mark.parametrize(("changes", "path"), [
+    ({"bpp_uri": "https://other.example.org/ondc"}, "context.bpp_uri"),
+    ({"bpp_id": "https://seller.example.org"}, "context.bpp_id"),
+], ids=["uri-without-id", "id-is-a-url"])
+def test_seller_app_ids_the_validator_checks_are_reported(changes, path):
+    envelope = on_search(replace(SAMBAR_CATALOGUE, seller_app=replace(SELLER_APP, **changes)))
+    assert paths(validate_on_search(envelope)) == [path]
+
+
+def test_buyer_ids_the_validator_checks_are_reported():
+    search = replace(SEARCH, bap_uri="https://elsewhere.example.org/ondc", message_id=SEARCH.transaction_id)
+    envelope = build_on_search(SAMBAR_CATALOGUE, search, RESPONDED_AT)
+    assert paths(validate_on_search(envelope)) == ["context.bap_uri", "context.message_id"]
+
+
+@pytest.mark.parametrize("field", ["short_desc", "long_desc"])
+def test_an_item_needs_both_descriptions(field):
+    envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, **{field: ""}))
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.descriptor.{field}"]
+
+
+def test_an_item_needs_a_name():
+    envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, name="  "))
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.descriptor.name"]
+
+
+@pytest.mark.parametrize("cap", [0, -1], ids=["zero", "negative"])
+def test_a_per_order_limit_below_one_is_reported(cap):
+    envelope = on_search(with_item_changes(SAMBAR_CATALOGUE, max_per_order=cap))
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.quantity.maximum.count"]
+
+
+def test_an_available_count_other_than_99_or_0_is_reported():
+    envelope = with_item_field(on_search(SAMBAR_CATALOGUE), ("quantity", "available", "count"), "5")
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.quantity.available.count"]
+
+
+@pytest.mark.parametrize(("keys", "value"), [
+    (("price", "value"), "110.00".translate(DEVANAGARI_DIGITS)),
+    (("descriptor", "code"), "1:" + "9521234000013".translate(TELUGU_DIGITS)),
+    (("quantity", "unitized", "measure", "value"), "200".translate(DEVANAGARI_DIGITS)),
+    (("quantity", "unitized", "measure", "value"), "1e3"),
+], ids=["price-in-devanagari-digits", "ean-in-telugu-digits", "pack-in-devanagari-digits", "pack-as-exponent"])
+def test_numbers_must_be_plain_ascii_digits_as_the_validator_reads_them(keys, value):
+    envelope = with_item_field(on_search(SAMBAR_CATALOGUE), keys, value)
+    assert paths(validate_on_search(envelope)) == [f"{ITEM}.{'.'.join(keys)}"]
 
 
 def test_a_catalogue_without_items_is_reported():
@@ -464,13 +613,51 @@ def test_fixture_passes_the_in_house_check(name):
     assert validate_on_search(load_json(on_search_path(name))) == ()
 
 
+def old_validator_errors(response: dict[str, Any]) -> frozenset[str]:
+    """The error keys the old validator reported for our on_search; none when it accepted the log."""
+    report = response["response"]["report"] or {}
+    return frozenset(report.get(ON_SEARCH_KEY) or ())
+
+
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
-def test_official_validator_found_zero_errors_in_the_frozen_fixture(name):
+def test_frozen_validator_reply_is_for_exactly_this_fixture(name):
+    assert load_json(response_path(name))["response"]["payload"] == validator_log(name)
+
+
+@pytest.mark.parametrize("name", [name for name in FIXTURE_NAMES if not OLD_VALIDATOR_ERRORS[name]])
+def test_official_validator_found_zero_errors_in_the_frozen_barcode_fixtures(name):
     response = load_json(response_path(name))
     assert response["success"] is True
     assert response["response"]["message"] == "Logs were verified successfully"
     assert response["response"]["report"] == {}
-    assert response["response"]["payload"] == validator_log(name)
+
+
+def test_old_validator_objects_to_the_seller_code_and_nothing_else():
+    response = load_json(response_path("gongura_pickle"))
+    assert response["success"] is False
+    assert old_validator_errors(response) == OLD_VALIDATOR_ERRORS["gongura_pickle"]
+
+
+def fingerprint(payload: Any) -> str:
+    """SHA-256 of the payload as canonical JSON, so line endings and spacing do not matter."""
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("name", FIXTURE_NAMES)
+def test_ondc_workbench_accepted_exactly_this_fixture(name):
+    """ONDC's current compliance tool ACKed each fixture, including the one without a barcode."""
+    result = load_json(WORKBENCH_RESULTS)["fixtures"][name]
+    assert result["sha256"] == fingerprint(load_json(on_search_path(name)))
+    assert result["reply"] == ACK
+
+
+def test_ondc_workbench_refused_the_broken_controls():
+    """The ACKs mean something: the same tool refused a GTIN item code and a missing domain."""
+    gtin_code, no_domain = (control["reply"] for control in load_json(WORKBENCH_RESULTS)["controls"])
+    assert gtin_code["message"]["ack"]["status"] == "NACK"
+    assert "ITEMS_DESCRIPTOR_CODE" in gtin_code["error"]["message"]
+    assert no_domain != ACK
 
 
 def post_to_validator(url: str, log: dict[str, Any]) -> dict[str, Any]:
@@ -513,12 +700,15 @@ def checked_validator_url() -> str:
 
 @pytest.mark.ondc_live
 @pytest.mark.parametrize("name", FIXTURE_NAMES)
-def test_official_validator_accepts_fixture(name, checked_validator_url):
-    """Posts a fixture to the local validator. Set ANGATLO_REFREEZE_ONDC_FIXTURES=1 to rebuild and re-save."""
+def test_official_validator_gives_the_expected_verdict(name, checked_validator_url):
+    """Posts a fixture to the local validator: barcode fixtures must pass, and the seller-code fixture must fail
+    on its item code alone. Set ANGATLO_REFREEZE_ONDC_FIXTURES=1 to rebuild the fixtures and re-save the replies."""
     refreeze = os.environ.get(REFREEZE_ENV) == "1"
     if refreeze:
         write_json(on_search_path(name), on_search(FIXTURE_CATALOGUES[name]))
     response = post_to_validator(checked_validator_url, validator_log(name))
     if refreeze:
         write_json(response_path(name), response)
-    assert response["success"] is True, json.dumps(response["response"].get("report"), indent=2)
+    report = json.dumps(response["response"].get("report"), indent=2)
+    assert old_validator_errors(response) == OLD_VALIDATOR_ERRORS[name], report
+    assert response["success"] is (not OLD_VALIDATOR_ERRORS[name]), report

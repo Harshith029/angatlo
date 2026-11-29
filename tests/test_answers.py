@@ -1,0 +1,171 @@
+from datetime import date
+
+import pytest
+
+from angatlo.agent.events import Intent
+from angatlo.agent.questions import QUESTIONS
+from angatlo.runtime.answers import RuleAnswerParser
+
+PARSER = RuleAnswerParser()
+TODAY = date(2026, 12, 3)
+
+
+def parse(question_id: str, text: str) -> str | None:
+    return PARSER.parse(text, QUESTIONS[question_id], TODAY)
+
+
+@pytest.mark.parametrize("text", [
+    "My FSSAI number is 2012 3456 7890 12",
+    "౨౦౧౨౩౪౫౬౭౮౯౦౧౨",  # Telugu digits
+    "२०१२३४५६७८९०१२",  # Devanagari digits
+])
+def test_fssai_number_is_read_in_any_script(text):
+    assert parse("q_fssai", text) == "20123456789012"
+
+
+def test_no_digits_means_no_fssai_answer():
+    assert parse("q_fssai", "I don't know") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("40", "40"), ("Rs 85.50", "85.50"), ("3 lakh", "300000"), ("1.5 lakh", "150000"),
+    ("3,00,000", "300000"), ("120 days", "120"), ("about 3 lakh rupees a year", "300000"),
+])
+def test_amounts_handle_lakhs_and_indian_commas(text, expected):
+    assert parse("q_annual_sales", text) == expected
+
+
+def test_no_number_is_not_an_amount():
+    assert parse("q_unit_cost", "I am not sure") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("1/12/2026", "2026-12-01"), ("01-12-2026", "2026-12-01"), ("1.12.26", "2026-12-01"),
+    ("2026-12-01", "2026-12-01"), ("today", "2026-12-03"), ("packed it aaj", "2026-12-03"),
+    ("yesterday", "2026-12-02"),
+])
+def test_dates_are_read_day_first(text, expected):
+    assert parse("q_packing_date", text) == expected
+
+
+def test_impossible_date_is_not_understood():
+    assert parse("q_packing_date", "31/02/2026") is None
+
+
+@pytest.mark.parametrize("text", ["yes", "Haan ji", "అవును", "हाँ"])
+def test_yes_words_choose_yes(text):
+    assert parse("q_other_states", text) == "yes"
+
+
+@pytest.mark.parametrize("text", ["no", "nahi", "లేదు", "नहीं"])
+def test_no_words_choose_no(text):
+    assert parse("q_gst_registered", text) == "no"
+
+
+def test_no_inside_another_word_is_not_a_no():
+    assert parse("q_gst_registered", "I know it") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("it is veg", "veg"), ("non veg", "non-veg"), ("yes", "veg"), ("no", "non-veg"),
+])
+def test_veg_question(text, expected):
+    assert parse("q_veg", text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("sambar powder", "spice_mix"), ("avakaya pickle", "pickle"), ("murukku", "snack"),
+])
+def test_product_type_from_everyday_words(text, expected):
+    assert parse("q_category", text) == expected
+
+
+def test_phone_number_for_consumer_care_drops_the_country_code():
+    assert parse("q_care", "call +91 98765 43210") == "9876543210"
+
+
+def test_email_for_consumer_care():
+    assert parse("q_care", "care@lakshmi.in") == "care@lakshmi.in"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("200 g", "200 g"), ("200 grams", "200 g"), ("1 kg", "1 kg"), ("500ml", "500 ml"),
+])
+def test_net_quantity_keeps_a_standard_unit(text, expected):
+    assert parse("q_net_qty", text) == expected
+
+
+def test_net_quantity_without_a_unit_is_not_understood():
+    assert parse("q_net_qty", "200") is None
+
+
+def test_batch_new_word_chooses_a_new_batch():
+    assert parse("q_batch", "make a new one") == "new"
+
+
+def test_free_text_is_trimmed():
+    assert parse("q_food_name", "  Sambar powder ") == "Sambar powder"
+
+
+def test_blank_text_is_not_an_answer():
+    assert parse("q_food_name", "   ") is None
+
+
+@pytest.mark.parametrize("question_id, text", [
+    ("q_other_states", "nahi ji"), ("q_other_states", "not correct"), ("q_other_states", "no, ok"),
+    ("q_veg", "not veg"),
+])
+def test_mixed_or_negated_answers_are_asked_again(question_id, text):
+    assert parse(question_id, text) is None
+
+
+@pytest.mark.parametrize("question_id, text, expected", [
+    ("q_veg", "pure veg, no egg", "veg"),
+    ("q_shelf_basis", "no lab report", "none"),
+    ("q_shelf_basis", "not tested in lab", "none"),
+    ("q_nutrition", "I do not have", "not_yet"),
+    ("q_nutrition", "I don’t have", "not_yet"),
+])
+def test_negation_is_respected(question_id, text, expected):
+    assert parse(question_id, text) == expected
+
+
+def test_a_long_additive_answer_is_kept_as_her_words():
+    assert parse("q_additives", "no, I add citric acid") == "no, I add citric acid"
+
+
+def test_amount_written_next_to_a_unit():
+    assert parse("q_selling_price", "250rs") == "250"
+
+
+def test_zero_is_not_an_amount():
+    assert parse("q_unit_cost", "0") is None
+
+
+@pytest.mark.parametrize("text", ["not today", "1/1/2030", "1/1/2001"])
+def test_negated_future_or_very_old_dates_are_asked_again(text):
+    assert parse("q_packing_date", text) is None
+
+
+def test_fssai_number_needs_all_fourteen_digits():
+    assert parse("q_fssai", "2012345678901") is None
+
+
+def test_quantity_with_a_thousands_comma():
+    assert parse("q_net_qty", "1,000 g") == "1000 g"
+
+
+def test_a_number_that_cannot_be_an_indian_mobile_is_rejected():
+    assert parse("q_care", "12345 67890") is None
+
+
+def test_dont_delete_is_not_a_delete_request():
+    assert PARSER.intent("don't delete it") == Intent.ANSWER
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("please delete my data", Intent.DELETE), ("నా డేటా తొలగించండి", Intent.DELETE),
+    ("I want a helper", Intent.HUMAN), ("20123456789012", Intent.ANSWER),
+])
+def test_intent(text, intent):
+    assert PARSER.intent(text) == intent

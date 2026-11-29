@@ -1,0 +1,221 @@
+"""Reads her answers with plain rules first: digits in any Indian script, lakh and crore, day-first
+dates, and yes or no in Telugu, Hindi, Kannada and English. An LLM is needed only when these fail.
+
+These answers end up as claims on a food label, so the parser prefers "not understood" (she is
+asked again) over a guess: a negated keyword never counts, and a sentence with both a yes and a
+no word is ambiguous.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
+
+from angatlo.agent.events import Intent
+from angatlo.agent.questions import Kind, Question
+
+# Zero of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam digits.
+_ZEROS = (0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66)
+INDIC_DIGITS = str.maketrans({chr(zero + n): str(n) for zero in _ZEROS for n in range(10)})
+PUNCTUATION = str.maketrans({"’": "'", "‘": "'", "।": " ", "॥": " "})
+
+YES_WORDS = frozenset({"yes", "yeah", "yep", "ok", "okay", "haan", "han", "ha", "ji", "avunu", "aunu", "sare",
+                       "sari", "houdu", "correct", "right", "అవును", "సరే", "हाँ", "हां", "जी", "ಹೌದು"})
+NO_WORDS = frozenset({"no", "nope", "nahi", "nahin", "na", "ledu", "kadu", "vaddu", "illa", "beda",
+                      "లేదు", "వద్దు", "కాదు", "नहीं", "ना", "ಇಲ್ಲ"})
+NEGATIONS = NO_WORDS | {"not", "never", "dont", "don't", "doesnt", "doesn't", "isnt", "isn't"}
+NEGATION_WINDOW = 2  # a negation this many words before a keyword cancels it ("no lab report")
+MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself, not a yes or no
+
+DELETE_WORDS = ("delete", "erase", "mitao", "mita do", "hatao", "తొలగించు", "తొలగించండి", "हटाओ", "मिटाओ", "ಅಳಿಸಿ")
+HUMAN_WORDS = ("helper", "human", "real person", "madad", "sahayam", "సహాయం", "मदद", "ಸಹಾಯ")
+TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
+YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
+MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
+MAX_FUTURE_DAYS = 1
+
+MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "crore": 10_000_000,
+                                "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})
+AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(lakhs?|lac|crores?|thousand|hazaa?r|k\b)?")
+DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
+DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
+YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|gms?|grams?|g|ml|millilit(?:re|er)s?|"
+                      r"ltrs?|lit(?:re|er)s?|l)\b")
+FSSAI_DIGITS = 14
+INDIA_CODE = "91"
+MOBILE_FIRST_DIGITS = "6789"
+MIN_TEXT = 2
+
+# Words that pick a choice, checked in order, so "not tested" wins over "lab" and "non veg" over "veg".
+CHOICE_WORDS = MappingProxyType({
+    "q_category": (("spice_mix", ("masala", "spice", "powder", "podi", "karam")),
+                   ("pickle", ("pickle", "pachadi", "achar", "avakaya", "uragaya")),
+                   ("snack", ("snack", "namkeen", "murukku", "chips", "mixture", "chakli"))),
+    "q_veg": (("non-veg", ("non veg", "non-veg", "nonveg", "egg", "meat", "chicken", "fish", "mutton")),
+              ("veg", ("veg", "vegetarian", "shakahari"))),
+    "q_shelf_basis": (("none", ("not tested", "never tested", "no test", "not checked")),
+                      ("lab", ("lab", "report")), ("own_trial", ("own", "myself", "trial", "home test"))),
+    "q_nutrition": (("not_yet", ("not yet", "don't have", "dont have", "do not have", "no report")),
+                    ("have", ("have",))),
+    "q_batch": (("new", ("new", "naya", "kotha", "కొత్త", "नया")),),
+    "q_additives": (("none", ("none", "nothing", "no additive", "no preservative")),),
+})
+YES_VALUE = MappingProxyType({"q_veg": "veg", "q_nutrition": "have", "q_storage": "yes", "q_allergens": "yes",
+                              "q_other_states": "yes", "q_gst_registered": "yes"})
+NO_VALUE = MappingProxyType({"q_veg": "non-veg", "q_nutrition": "not_yet", "q_storage": "change",
+                             "q_allergens": "change", "q_other_states": "no", "q_gst_registered": "no",
+                             "q_shelf_basis": "none", "q_additives": "none"})
+
+
+def normalise(text: str) -> str:
+    """NFC, Indian-script digits to 0-9, curly quotes and dandas folded, lower case, single spaces."""
+    folded = unicodedata.normalize("NFC", text).translate(INDIC_DIGITS).translate(PUNCTUATION)
+    return " ".join(folded.lower().split())
+
+
+def _tokens(clean: str) -> list[str]:
+    return [token.strip(".,!?;:'\"()") for token in clean.split()]
+
+
+def _negated(tokens: list[str], index: int) -> bool:
+    return any(token in NEGATIONS for token in tokens[max(0, index - NEGATION_WINDOW):index])
+
+
+def _says(clean: str, phrase: str) -> bool:
+    """True when the phrase appears without a negation just before it. A phrase that starts with a
+    negation itself ("not yet", "no test") is taken as it is."""
+    if phrase.isascii() and " " not in phrase:
+        starts = [m.start() for m in re.finditer(rf"\b{re.escape(phrase)}\b", clean)]
+    else:
+        starts = [m.start() for m in re.finditer(re.escape(phrase), clean)]
+    if phrase.split()[0] in NEGATIONS:
+        return bool(starts)
+    return any(not _negated(_tokens(clean[:start]) + [""], len(_tokens(clean[:start]))) for start in starts)
+
+
+def _amount(clean: str) -> str | None:
+    found = AMOUNT.search(DIGIT_COMMA.sub("", clean))
+    if not found:
+        return None
+    try:
+        value = Decimal(found.group(1)) * MULTIPLIERS.get(found.group(2) or "", 1)
+    except InvalidOperation:
+        return None
+    if value <= 0:
+        return None
+    return str(int(value)) if value == value.to_integral_value() else str(value)
+
+
+def _date(clean: str, today: date) -> str | None:
+    if any(_says(clean, word) for word in TODAY_WORDS):
+        found = today
+    elif any(_says(clean, word) for word in YESTERDAY_WORDS):
+        found = today - timedelta(days=1)
+    else:
+        parsed = _calendar_date(clean)
+        if parsed is None:
+            return None
+        found = parsed
+    if not today - timedelta(days=MAX_PAST_DAYS) <= found <= today + timedelta(days=MAX_FUTURE_DAYS):
+        return None
+    return found.isoformat()
+
+
+def _calendar_date(clean: str) -> date | None:
+    ymd, dmy = YMD.search(clean), DMY.search(clean)
+    if ymd:
+        year, month, day = (int(g) for g in ymd.groups())
+    elif dmy:
+        day, month, year = (int(g) for g in dmy.groups())
+        year = year if year >= 100 else 2000 + year
+    else:
+        return None
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _care(clean: str) -> str | None:
+    email = EMAIL.search(clean)
+    if email:
+        return email.group(0)
+    digits = re.sub(r"\D", "", clean)
+    if len(digits) == 12 and digits.startswith(INDIA_CODE):
+        digits = digits[len(INDIA_CODE):]
+    if len(digits) == 10 and digits[0] in MOBILE_FIRST_DIGITS:
+        return digits
+    if len(digits) == 11 and digits.startswith("0"):  # a landline with its trunk 0
+        return digits
+    return None
+
+
+def _quantity(clean: str) -> str | None:
+    found = QUANTITY.search(DIGIT_COMMA.sub("", clean))
+    if not found:
+        return None
+    unit = found.group(2)
+    canonical = "kg" if unit.startswith("k") else "ml" if unit.startswith("m") else "l" if unit.startswith("l") else "g"
+    return f"{found.group(1)} {canonical}"
+
+
+def _fssai(clean: str) -> str | None:
+    digits = re.sub(r"\D", "", clean)
+    return digits if len(digits) == FSSAI_DIGITS else None
+
+
+class RuleAnswerParser:
+    """Parses an answer to the pending question into the value the core stores, or None."""
+
+    def parse(self, text: str, question: Question | None, today: date) -> str | None:
+        clean = normalise(text)
+        if question is None or not clean:
+            return None
+        chosen = self._choice(clean, question)
+        if chosen is not None or question.kind == Kind.CHOICE:
+            return chosen
+        if question.kind == Kind.NUMBER:
+            return _amount(clean)
+        if question.kind == Kind.DATE:
+            return _date(clean, today)
+        return self._text(clean, text.strip(), question.field)
+
+    def intent(self, text: str) -> Intent:
+        clean = normalise(text)
+        if any(_says(clean, word) for word in DELETE_WORDS):
+            return Intent.DELETE
+        if any(_says(clean, word) for word in HUMAN_WORDS):
+            return Intent.HUMAN
+        return Intent.ANSWER
+
+    @staticmethod
+    def _choice(clean: str, question: Question) -> str | None:
+        for value, words in CHOICE_WORDS.get(question.id, ()):
+            if any(_says(clean, word) for word in words):
+                return value
+        tokens = _tokens(clean)
+        if question.kind != Kind.CHOICE and len(tokens) > MAX_YES_NO_WORDS:
+            return None
+        yes = [i for i, token in enumerate(tokens) if token in YES_WORDS]
+        no = any(token in NO_WORDS for token in tokens)
+        if (yes and no) or any(_negated(tokens, i) for i in yes):
+            return None  # "nahi ji", "not correct", "no, ok": ask again rather than guess
+        if yes and question.id in YES_VALUE:
+            return YES_VALUE[question.id]
+        if no and question.id in NO_VALUE:
+            return NO_VALUE[question.id]
+        return None
+
+    @staticmethod
+    def _text(clean: str, original: str, field: str) -> str | None:
+        if field == "fssai_number":
+            return _fssai(clean)
+        if field == "consumer_care":
+            return _care(clean)
+        if field == "net_quantity":
+            return _quantity(clean)
+        return original if len(original) >= MIN_TEXT else None

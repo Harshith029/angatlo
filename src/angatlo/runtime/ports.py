@@ -1,0 +1,144 @@
+"""Ports: what the runtime needs from the outside world.
+
+Each port has a fake (tests and the offline simulator) and a real adapter (WhatsApp, Sarvam,
+the label reader, the renderer, ONDC). Ports are synchronous; the webhook only queues work.
+Adapters raise only the errors defined here, never a library's own exceptions.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from enum import Enum
+from typing import Protocol
+
+from angatlo.agent.events import Intent
+from angatlo.agent.questions import Question
+from angatlo.agent.state import Case
+from angatlo.models import LabelReading, Product
+
+
+class ServiceError(Exception):
+    """An outside service failed."""
+
+
+class TemporaryError(ServiceError):
+    """Worth retrying later: a timeout, a rate limit, a server error."""
+
+
+class PermanentError(ServiceError):
+    """Retrying will not help: bad input, a 4xx, an unsupported file."""
+
+
+class ConflictError(Exception):
+    """The case changed after it was loaded, so this save would overwrite newer work."""
+
+
+class InboundKind(str, Enum):
+    TEXT = "text"
+    AUDIO = "audio"
+    IMAGE = "image"
+    BUTTON = "button"
+
+
+@dataclass(frozen=True)
+class Inbound:
+    message_id: str  # WhatsApp's message id; the inbox drops repeats
+    maker_id: str  # wa_id, or user_id for makers who use a WhatsApp username
+    kind: InboundKind
+    text: str = ""
+    media_id: str = ""
+    button_id: str = ""
+
+
+@dataclass(frozen=True)
+class Media:
+    media_id: str
+    mime_type: str
+    data: bytes = b""
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str  # what she said, in her language
+    language: str  # BCP-47, for example "te-IN"
+    english: str = ""  # the same speech in English, which the answer parser reads
+
+
+@dataclass(frozen=True)
+class OutgoingButton:
+    id: str
+    title: str
+
+
+class Messenger(Protocol):
+    def send_text(self, to: str, text: str) -> str: ...
+    def send_buttons(self, to: str, body: str, buttons: Sequence[OutgoingButton]) -> str: ...
+    def send_media(self, to: str, media: Media, caption: str = "") -> str: ...
+    def fetch_media(self, media_id: str) -> Media: ...
+
+
+class SpeechToText(Protocol):
+    def transcribe(self, audio: Media) -> Transcript: ...
+
+
+class TextToSpeech(Protocol):
+    def speak(self, text: str, language: str) -> Media: ...  # audio/ogg, Opus, mono: a WhatsApp voice note
+
+
+class Translator(Protocol):
+    def translate(self, text: str, source: str, target: str) -> str: ...
+
+
+class PhotoQuality(Protocol):
+    def problem(self, photo: Media) -> str: ...  # "" when the photo is fine, else e.g. "blurry"
+
+
+class LabelReader(Protocol):
+    def read(self, photos: Sequence[Media]) -> LabelReading: ...
+
+
+class AnswerParser(Protocol):
+    def parse(self, text: str, question: Question | None, today: date) -> str | None: ...
+    def intent(self, text: str) -> Intent: ...
+
+
+class LabelRenderer(Protocol):
+    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]: ...
+
+
+class ListingChecker(Protocol):
+    def check(self, maker_id: str, listing: Mapping[str, str]) -> tuple[str, ...]: ...  # failing field paths
+
+
+class ListingSubmitter(Protocol):
+    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str: ...  # the seller app's reference
+
+
+class CaseStore(Protocol):
+    def load(self, maker_id: str) -> Case | None: ...
+    def save(self, case: Case, expected_version: int) -> Case: ...  # raises ConflictError
+    def purge(self, maker_id: str) -> None: ...
+
+
+class Inbox(Protocol):
+    def accept(self, message_id: str) -> bool: ...  # False when this message was already claimed
+    def release(self, message_id: str) -> None: ...  # processing failed; let a retry claim it again
+
+
+class HandoffQueue(Protocol):
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None: ...
+    def purge(self, case_id: str) -> None: ...
+
+
+class Timers(Protocol):
+    def schedule(self, maker_id: str, name: str, seconds: int) -> None: ...
+
+
+class AuditLog(Protocol):
+    def record(self, case_id: str, kind: str, name: str) -> None: ...  # names only, never message text
+    def purge(self, case_id: str) -> None: ...
+
+
+class Meter(Protocol):
+    def record(self, case_id: str, service: str, unit: str, quantity: float) -> None: ...

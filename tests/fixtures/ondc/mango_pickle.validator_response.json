@@ -173,7 +173,7 @@
                     "parent_item_id": "V1",
                     "descriptor": {
                       "name": "Mango Pickle 500 g",
-                      "code": "1:2000000000022",
+                      "code": "1:9521234000020",
                       "symbol": "https://example.org/angatlo/mango-pickle-front.jpg",
                       "short_desc": "Andhra avakaya mango pickle",
                       "long_desc": "Raw mango pickle in gingelly oil with chilli, mustard and fenugreek, made at home in Guntur.",
@@ -315,8 +315,8 @@
         }
       }
     },
-    "reportTimestamp": "2026-11-29T05:41:44.003Z"
+    "reportTimestamp": "2026-11-29T15:02:42.385Z"
   },
-  "signature": "w4b1DkJ/0dgc5bHAMKkya6KGIq64y1MpQE3H9R1OSg+ynGrEg3JY4L/Ia84Pnkt/O252wMvhIGQATIBgMMLlAg==",
-  "signTimestamp": "2026-11-29T05:41:44.003Z"
+  "signature": "Tc6qRkQUIDms3ljONxb3MlJUaHF+AQ4AjSSY6n6N0AgUe1lYCHco08PYzSEW3TG/saO+ywbNDplJAR3ni/kiCw==",
+  "signTimestamp": "2026-11-29T15:02:42.385Z"
 }
