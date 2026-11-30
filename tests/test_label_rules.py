@@ -217,6 +217,33 @@ def test_unreadable_item_asks_for_a_clearer_photo():
     assert "clearer photo" in f.note
 
 
+def test_an_additive_named_only_in_the_ingredients_cannot_pass():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", "Sodium benzoate (INS 211)"), additives=())
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR and "class" in f.note
+
+
+def test_plain_ingredients_need_no_additive_declaration():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Mustard", "Chilli", "Salt", "Sesame oil"), additives=())
+    assert finding(reading, "additives").status == Status.NOT_NEEDED
+
+
+def test_a_partly_read_item_is_a_retake_even_if_what_was_read_would_pass():
+    f = finding(replace(GOOD_LABEL, unreadable=("batch",)), "batch")
+    assert f.status == Status.UNCLEAR and f.retake
+
+
+def test_allergens_cannot_pass_when_the_ingredients_could_not_be_read():
+    f = finding(replace(GOOD_LABEL, ingredients=(), unreadable=("ingredients",)), "allergens")
+    assert f.status == Status.UNCLEAR and f.retake
+
+
+def test_an_exemption_from_the_product_itself_stands_even_if_that_part_was_unreadable():
+    spice = Product(name="Chilli powder", category="spice")
+    f = finding(replace(GOOD_LABEL, unreadable=("nutrition",)), "nutrition", spice)
+    assert f.status == Status.NOT_NEEDED and not f.retake
+
+
 def test_small_pack_note_for_items_that_may_go_on_the_outer_pack():
     small = Product(name="Pickle sachet", category="pickle", small_pack=True)
     f = finding(replace(GOOD_LABEL, batch=""), "batch", small)

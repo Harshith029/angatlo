@@ -38,8 +38,8 @@
 - [x] Start ONDC's validator in Docker, and freeze a passing RET10 `on_search` envelope as a fixture. Two pass: sambar powder and mango pickle ([tools/ondc_validator/README.md](../tools/ondc_validator/README.md)).
 - [x] Write `catalogue.py` with its tests, test-first
 - [x] Build the pure `step()` core
-- [ ] Fakes that can fail on demand, one for each port
-- [ ] Write the golden demo test, with 3 failure branches: a blurry photo, a misheard answer, and the helper's FSSAI check
+- [x] Fakes that can fail on demand, one for each port
+- [x] Write the golden demo test, with 3 failure branches: a blurry photo, a misheard answer, and the helper's FSSAI check
 - [x] Give the team a one-page setup checklist: Meta, WhatsApp, Sarvam and Gemini keys, and label photos ([TEAM-SETUP.md](../TEAM-SETUP.md))
 
 ### Team does
@@ -55,9 +55,10 @@
 
 ### Claude builds
 
-- [ ] WhatsApp adapter
-- [ ] Sarvam adapter, proven by an audio round trip
-- [ ] Photo check: plain blur and size checks, before any AI
+- [x] WhatsApp adapter (29 Nov): webhook signature check, messages in and out, voice notes and media, tested on Meta's payload shapes
+- [ ] Sarvam adapter, proven by an audio round trip. The adapter was built and tested on 29 Nov; the round trip needs the team's Sarvam key and WhatsApp test number.
+- [x] Photo check (29 Nov): an unreadable, too small, too dark or blurry photo goes back in about 0.1 s, before any AI. Its thresholds are first choices from drawn test photos; tune them on the team's 20 label photos with `python -m angatlo.cli.photo_check <folder>`.
+- [x] Label readers (29 Nov): Sarvam Document AI Extract and Google Gemini behind one contract (`adapters/label_reader.py`), plus the bake-off command `python -m angatlo.cli.bakeoff` (template and run).
 - [ ] **Label reader bake-off, 2 Dec:** Sarvam Document AI Extract against Google Gemini's free tier. The winner wrongly passes fewer label items on the 5 graded photos.
 - [ ] Label renderer
 - [ ] **First real end-to-end run on a phone, 3 Dec**
@@ -144,7 +145,7 @@
 These come from the plan's verification section.
 
 - [ ] **Unit tests:** the pure core and domain, written test-first. The rules have 100% coverage, and the whole project at least 80%.
-- [ ] **Contract tests:** each adapter against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test.
+- [ ] **Contract tests:** each adapter against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test. WhatsApp and Sarvam were done on 29 Nov.
 - [ ] **ONDC:** the frozen envelope passes the dockerised official validator, and the test suite runs the in-house check against it.
 - [ ] **Golden conversation:** the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check) runs on fakes in CI.
 - [ ] **Live smoke test:** `python -m angatlo.cli.smoke` sends real Sarvam, label reader and WhatsApp calls to the test number.

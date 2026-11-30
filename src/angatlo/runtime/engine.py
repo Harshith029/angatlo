@@ -11,7 +11,9 @@ retried, then propagates. Logs carry ids and error types only, never what she sa
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -121,9 +123,10 @@ class Runtime:
         try:
             with self._lock(inbound.maker_id):
                 self._handle_claimed(inbound)
-        except Exception:
+        except Exception as error:
             self._s.inbox.release(inbound.message_id)  # let the retry run it again
-            LOG.exception("message failed", extra={"kind": inbound.kind.value})
+            LOG.error("message failed", extra={"kind": inbound.kind.value, "error": type(error).__name__,
+                                               "where": _where(error)})
             raise
 
     def fire_timer(self, maker_id: str, name: str) -> None:
@@ -292,3 +295,9 @@ class Runtime:
             return Submitted(self._s.submitter.submit(command.idempotency_key, command.listing))
         except ServiceError as error:
             return SubmitFailed(type(error).__name__)
+
+
+def _where(error: BaseException) -> str:
+    """The last frames an error passed through, as file:line, without its message (which could quote her)."""
+    frames = traceback.extract_tb(error.__traceback__)[-5:]
+    return " > ".join(f"{os.path.basename(frame.filename)}:{frame.lineno}" for frame in frames)

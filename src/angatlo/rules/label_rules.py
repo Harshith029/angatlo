@@ -28,6 +28,11 @@ PHONE = re.compile(r"(?:\+?91[\s-]?)?\b[6-9]\d{9}\b|\b1800[\s-]?\d{3}[\s-]?\d{3,
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?)\b", re.IGNORECASE)
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
+# An additive written into the ingredient list: an INS or E number, or a class name (Reg 5(5)).
+ADDITIVE_HINT = re.compile(
+    r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b|\b(?:preservatives?|permitted (?:synthetic |natural )?(?:food )?colou?rs?|"
+    r"flavou?r enhancers?|acidity regulators?|antioxidants?|emulsifiers?|stabili[sz]ers?|thickeners?|"
+    r"anti-?caking agents?|raising agents?)\b", re.IGNORECASE)
 
 RETAKE_NOTE = "Couldn't read this part; please send a clearer photo."
 OUTER_PACK_NOTE = "Small pack: this may go on the outer multi-unit pack instead (Reg 8(1))."
@@ -38,6 +43,11 @@ class Verdict:
     status: Status
     note: str = ""
     fix_kind: FixKind | None = None  # overrides the item's usual fixer when set
+    settled: bool = False  # decided by the product's own facts, so no reading can change it
+
+
+# Items judged from other items' text: allergens are looked for in the ingredients and additives.
+DEPENDS_ON: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({"allergens": ("ingredients", "additives")})
 
 
 def _present_if(value: str, missing_note: str) -> Verdict:
@@ -56,7 +66,7 @@ def _name_front(reading: LabelReading, product: Product) -> Verdict:
 
 def _ingredients(reading: LabelReading, product: Product) -> Verdict:
     if product.single_ingredient:
-        return Verdict(Status.NOT_NEEDED, "Single-ingredient food.")
+        return Verdict(Status.NOT_NEEDED, "Single-ingredient food.", settled=True)
     return _present_if(", ".join(_ingredient_list(reading)), "No ingredient list seen.")
 
 
@@ -69,7 +79,7 @@ def _nutrition_exempt(product: Product) -> bool:
 
 def _nutrition(reading: LabelReading, product: Product) -> Verdict:
     if _nutrition_exempt(product):
-        return Verdict(Status.NOT_NEEDED, "Exempt under Reg 5(3)(c).")
+        return Verdict(Status.NOT_NEEDED, "Exempt under Reg 5(3)(c).", settled=True)
     if not reading.nutrition_text.strip() and not reading.nutrients:
         return Verdict(Status.MISSING, "No nutrition table seen.")
     listed = {NUTRIENT_ALIASES.get(n.strip().lower(), n.strip().lower()) for n in reading.nutrients}
@@ -91,6 +101,9 @@ def _describe_additive(functional_class: str, name: str, ins: str) -> str:
 
 def _additives(reading: LabelReading, product: Product) -> Verdict:
     if not reading.additives:
+        if any(ADDITIVE_HINT.search(text) for text in _ingredient_list(reading)):
+            return Verdict(Status.UNCLEAR, "The ingredients name an additive, but none is declared: write each one "
+                                           "by its class, with its name or INS number.")
         return Verdict(Status.NOT_NEEDED, "No additives listed.")
     incomplete = [a for a in reading.additives
                   if not a.functional_class.strip() or not (a.name.strip() or a.ins.strip())]
@@ -180,9 +193,10 @@ def _allergens(reading: LabelReading, product: Product) -> Verdict:
     additive_words = tuple(f"{a.name} INS {a.ins}" for a in reading.additives)
     found = detect_allergen_groups(_ingredient_list(reading) + additive_words)
     if not found:
-        return Verdict(Status.NOT_NEEDED, "None of FSSAI's eight allergen groups is in the ingredients.")
+        return Verdict(Status.NOT_NEEDED, "None of FSSAI's eight allergen groups is in the ingredients.",
+                       settled=product.single_ingredient)
     if product.single_ingredient:
-        return Verdict(Status.NOT_NEEDED, "The food itself is the allergen.")
+        return Verdict(Status.NOT_NEEDED, "The food itself is the allergen.", settled=True)
     undeclared = sorted(found - declared_groups(reading.allergen_statement))
     if not undeclared:
         return Verdict(Status.PRESENT)
@@ -235,7 +249,10 @@ def _join(first: str, second: str) -> str:
 
 def _finding(item: ItemSpec, reading: LabelReading, product: Product) -> Finding:
     verdict = CHECKS[item.key](reading, product)
-    retake = item.key in reading.unreadable and verdict.status in (Status.MISSING, Status.UNCLEAR)
+    # What the reader could not fully read cannot pass on the part it did read, and neither can an
+    # item judged from such a part (allergens, from the ingredients): both become a retake.
+    parts = (item.key, *DEPENDS_ON.get(item.key, ()))
+    retake = not verdict.settled and any(part in reading.unreadable for part in parts)
     if retake:
         verdict = Verdict(Status.UNCLEAR, RETAKE_NOTE)
     note = verdict.note

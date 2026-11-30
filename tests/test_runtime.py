@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+from label_photos import label_photo
 from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fixture)
     BUYER_SEARCH,
     ON_SEARCH_KEY,
@@ -16,6 +17,7 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
     post_to_validator,
 )
 
+from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Stage
@@ -23,7 +25,7 @@ from angatlo.catalogue import FoodMark, seller_code
 from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
 from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, catalogue_item, on_search_for
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, TemporaryError, Transcript
+from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, TemporaryError, Transcript
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 MAKER = "919800000001"
@@ -195,6 +197,37 @@ def test_an_unexpected_failure_frees_the_message_for_a_retry():
     world.store.save = real_save
     world.runtime.handle(message)  # the retry runs; it is not dropped as a duplicate
     assert world.case(MAKER).stage == Stage.CONSENT
+
+
+def test_the_real_photo_check_sends_a_blurry_photo_back_before_any_ai_sees_it():
+    world = FakeWorld(clock=lambda: NOW, photo_quality=PhotoCheck())
+    world.reader.will_return(SAMBAR)
+    world.messenger.media.update({"p1": Media("p1", "image/jpeg", label_photo(blur=3)),
+                                  "p2": Media("p2", "image/jpeg", label_photo()),
+                                  "p3": Media("p3", "image/jpeg", label_photo(1200, 1600, seed=2))})
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    for photo in ("p1", "p2", "p3"):
+        phone.photo(photo)
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    assert world.audit.said(world.case(MAKER).case_id)[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
+    assert world.messenger.texts(MAKER)[2].startswith("This photo is blurry.")
+    assert world.reader.calls == [("p2", "p3")]  # only the sharp photos reach the label reader
+
+
+def test_an_unexpected_failure_is_logged_by_type_and_place_never_with_her_words(caplog):
+    world = make_world()
+
+    def broken(case, expected_version):
+        raise ValueError("invalid literal for int(): 'my secret recipe'")
+
+    world.store.save = broken
+    with pytest.raises(ValueError):
+        world.runtime.handle(Inbound(message_id="wamid.L", maker_id=MAKER, kind=InboundKind.TEXT, text="hi"))
+    record = next(r for r in caplog.records if r.getMessage() == "message failed")
+    assert record.error == "ValueError" and "test_runtime.py" in record.where and record.exc_info is None
+    assert "secret recipe" not in caplog.text
 
 
 def test_a_voice_note_before_consent_is_never_transcribed():

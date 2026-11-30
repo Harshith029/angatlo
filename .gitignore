@@ -27,3 +27,9 @@ data/
 
 # Evaluation photos are private shop labels; only the graded JSON is committed
 eval/photos/
+
+# Bake-off outputs sit next to the label photos; never commit them if that folder lands here
+readings-*.json
+readings-*.json.bak
+readings-*.json.partial
+bakeoff-report.md

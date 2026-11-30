@@ -1,0 +1,187 @@
+"""Contract tests for the Sarvam Document AI label reader, using shapes from docs.sarvam.ai."""
+import io
+import json
+import re
+import zipfile
+
+import httpx
+import pytest
+from mock_http import Recorder
+from PIL import Image
+from test_label_reader import SAMBAR_REPLY
+
+from angatlo.adapters.label_reader import reading_schema
+from angatlo.adapters.label_reader_sarvam import SarvamLabelReader, SarvamReaderConfig, zip_pages
+from angatlo.runtime.ports import Media, PermanentError, TemporaryError
+
+CONFIG = SarvamReaderConfig(api_key="test-key")
+FRONT, BACK = Media("p1", "image/jpeg", b"\xff\xd8front"), Media("p2", "image/png", b"\x89PNGback")
+JOB = "20261202_6eb74174-e2c3-490d-afe5-d2e7e9e2b6c7"
+SUBMITTED = httpx.Response(200, json={"job_id": JOB, "status": "pending"})
+RUNNING = httpx.Response(200, json={"status": "running", "phase": "read"})
+DONE = httpx.Response(200, json={"status": "completed"})
+
+
+def results(result: object = SAMBAR_REPLY, confidence: dict | None = None) -> httpx.Response:
+    annotations = {name: {"confidence": value, "sources": []} for name, value in (confidence or {}).items()}
+    return httpx.Response(200, json={"type": "extract", "job_id": JOB, "status": "completed", "result": result,
+                                     "annotations": annotations})
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+def sarvam(*responses: httpx.Response,
+           config: SarvamReaderConfig = CONFIG) -> tuple[SarvamLabelReader, Recorder, Clock]:
+    recorder, clock = Recorder(*responses), Clock()
+    reader = SarvamLabelReader(config, http=recorder.client(), sleep=clock.sleep, clock=clock)
+    return reader, recorder, clock
+
+
+def field(request: httpx.Request, name: str) -> str:
+    found = re.search(rf'name="{name}"\r\n\r\n(.*?)\r\n--'.encode(), request.content, re.DOTALL)
+    return found.group(1).decode() if found else ""
+
+
+def test_the_photos_go_as_one_ordered_zip_with_the_shared_schema():
+    reader, recorder, _ = sarvam(SUBMITTED, DONE, results())
+    reader.read([FRONT, BACK])
+    submit = recorder.requests[0]
+    assert str(submit.url) == "https://api.sarvam.ai/doc-ai/v1/job/extract"
+    assert submit.headers["api-subscription-key"] == "test-key"
+    assert json.loads(field(submit, "schema")) == reading_schema()
+    sent = (field(submit, "language"), field(submit, "output_format"), field(submit, "mode"))
+    assert sent == ("en-IN", "json", "basic")
+    assert b'filename="label.zip"' in submit.content and b"Content-Type: application/zip" in submit.content
+
+
+def test_the_zip_keeps_her_photos_in_order_and_is_the_same_every_time():
+    pages = zip_pages([FRONT, BACK])
+    with zipfile.ZipFile(io.BytesIO(pages)) as archive:
+        assert archive.namelist() == ["01.jpg", "02.png"]
+        assert archive.read("01.jpg") == FRONT.data and archive.read("02.png") == BACK.data
+    assert zip_pages([FRONT, BACK]) == pages  # no timestamps, so the idempotency key is stable
+
+
+def test_a_webp_photo_is_turned_into_a_jpeg_because_sarvam_takes_no_webp():
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), "white").save(buffer, "WEBP")
+    with zipfile.ZipFile(io.BytesIO(zip_pages([Media("w", "image/webp", buffer.getvalue())]))) as archive:
+        assert archive.namelist() == ["01.jpg"] and archive.read("01.jpg").startswith(b"\xff\xd8")
+
+
+def test_a_retried_submission_reuses_its_key_so_sarvam_never_charges_twice():
+    first, first_recorder, _ = sarvam(SUBMITTED, DONE, results())
+    first.read([FRONT, BACK])
+    second, second_recorder, _ = sarvam(SUBMITTED, DONE, results())
+    second.read([FRONT, BACK])
+    key = first_recorder.requests[0].headers["idempotency-key"]
+    assert re.fullmatch(r"[0-9a-f]{64}", key) and second_recorder.requests[0].headers["idempotency-key"] == key
+
+
+def test_the_job_is_watched_with_growing_pauses_until_it_finishes():
+    reader, recorder, clock = sarvam(SUBMITTED, RUNNING, RUNNING, RUNNING, DONE, results())
+    assert reader.read([FRONT]).fssai_number == "20123456789012"
+    assert clock.waits == [1.0, 1.5, 2.25]
+    assert [r.url.path for r in recorder.requests[1:]] == [f"/doc-ai/v1/job/{JOB}/status"] * 4 + [
+        f"/doc-ai/v1/job/{JOB}/results"]
+
+
+def test_a_job_still_running_at_the_deadline_is_temporary():
+    reader, recorder, clock = sarvam(SUBMITTED, RUNNING, config=SarvamReaderConfig(api_key="k", deadline_seconds=10))
+    with pytest.raises(TemporaryError, match="still running"):
+        reader.read([FRONT])
+    assert clock.now <= 10 and all(r.url.path.endswith("/status") for r in recorder.requests[1:])
+
+
+@pytest.mark.parametrize("status, error", [("failed", TemporaryError), ("cancelled", TemporaryError),
+                                           ("rejected", PermanentError)])
+def test_a_job_that_ends_without_a_result(status, error):
+    reader, _, _ = sarvam(SUBMITTED, httpx.Response(200, json={"status": status}))
+    with pytest.raises(error):
+        reader.read([FRONT])
+
+
+def test_fields_sarvam_is_unsure_of_count_as_unreadable():
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(confidence={"fssai_number": 0.31, "mrp_text": 0.97}))
+    reading = reader.read([FRONT])
+    assert reading.fssai_number == "" and reading.unreadable == ("fssai",)
+    assert reading.mrp_text == "MRP Rs 90 (incl. of all taxes)"
+
+
+def test_a_confidence_sent_as_text_or_for_part_of_a_field_still_counts():
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(confidence={"fssai_number": "0.2", "additives[0].ins": 0.1,
+                                                               "batch": "high"}))
+    assert reader.read([FRONT]).unreadable == ("additives", "fssai")
+
+
+def test_a_reply_with_no_confidences_warns_that_the_check_did_not_run(caplog):
+    reader, _, _ = sarvam(SUBMITTED, DONE, results())
+    reader.read([FRONT])
+    assert "confidence check did not run" in caplog.text
+
+
+def test_the_submission_key_changes_with_the_mode_and_the_language():
+    keys = set()
+    for config in (CONFIG, SarvamReaderConfig(api_key="test-key", mode="advanced"),
+                   SarvamReaderConfig(api_key="test-key", language="hi-IN")):
+        reader, recorder, _ = sarvam(SUBMITTED, DONE, results(), config=config)
+        reader.read([FRONT])
+        keys.add(recorder.requests[0].headers["idempotency-key"])
+    assert len(keys) == 3
+
+
+def test_an_unusable_result_is_tried_once_more_as_a_new_job():
+    reader, recorder, _ = sarvam(SUBMITTED, DONE, results(result="oops"), SUBMITTED, DONE, results())
+    assert reader.read([FRONT]).batch == "B-12"
+    submits = [r for r in recorder.requests if r.url.path.endswith("/extract")]
+    assert len(submits) == 2 and submits[0].headers["idempotency-key"] != submits[1].headers["idempotency-key"]
+
+
+def test_two_unusable_results_hand_the_label_to_a_helper():
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(result=None))
+    with pytest.raises(PermanentError, match="no usable reading"):
+        reader.read([FRONT])
+
+
+@pytest.mark.parametrize("job_id", ["", "../job/other", "a" * 200, None])
+def test_a_job_id_that_could_change_the_url_is_refused(job_id):
+    reader, recorder, _ = sarvam(httpx.Response(200, json={"job_id": job_id}))
+    with pytest.raises(PermanentError):
+        reader.read([FRONT])
+    assert len(recorder.requests) == 1
+
+
+def test_photos_sarvam_cannot_read_are_refused_before_any_call():
+    reader, recorder, _ = sarvam(SUBMITTED)
+    with pytest.raises(PermanentError):
+        reader.read([Media("g", "image/gif", b"GIF89a")])
+    assert recorder.requests == []
+
+
+def test_a_webp_that_will_not_open_is_permanent_not_a_crash():
+    reader, recorder, _ = sarvam(SUBMITTED)
+    with pytest.raises(PermanentError):
+        reader.read([Media("w", "image/webp", b"RIFF-not-really")])
+    assert recorder.requests == []
+
+
+def test_the_key_never_shows_in_the_config_repr():
+    assert "test-key" not in repr(CONFIG)
+
+
+def test_closing_leaves_a_borrowed_http_client_open():
+    borrowed = Recorder(SUBMITTED).client()
+    SarvamLabelReader(CONFIG, http=borrowed).close()
+    assert not borrowed.is_closed
+    SarvamLabelReader(CONFIG).close()

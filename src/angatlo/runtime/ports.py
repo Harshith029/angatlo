@@ -3,11 +3,14 @@
 Each port has a fake (tests and the offline simulator) and a real adapter (WhatsApp, Sarvam,
 the label reader, the renderer, ONDC). Ports are synchronous; the webhook only queues work.
 Adapters raise only the errors defined here, never a library's own exceptions.
+
+Fields that say who a maker is or what she said are left out of repr(), so a stray log line or
+traceback cannot leak them.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 from typing import Protocol
@@ -44,9 +47,9 @@ class InboundKind(str, Enum):
 @dataclass(frozen=True)
 class Inbound:
     message_id: str  # WhatsApp's message id; the inbox drops repeats
-    maker_id: str  # wa_id, or user_id for makers who use a WhatsApp username
+    maker_id: str = field(repr=False)  # wa_id, or user_id for makers who use a WhatsApp username
     kind: InboundKind
-    text: str = ""
+    text: str = field(default="", repr=False)
     media_id: str = ""
     button_id: str = ""
 
@@ -55,14 +58,14 @@ class Inbound:
 class Media:
     media_id: str
     mime_type: str
-    data: bytes = b""
+    data: bytes = field(default=b"", repr=False)
 
 
 @dataclass(frozen=True)
 class Transcript:
-    text: str  # what she said, in her language
+    text: str = field(repr=False)  # what she said, in her language
     language: str  # BCP-47, for example "te-IN"
-    english: str = ""  # the same speech in English, which the answer parser reads
+    english: str = field(default="", repr=False)  # the same speech in English, which the answer parser reads
 
 
 @dataclass(frozen=True)
