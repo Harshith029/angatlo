@@ -336,13 +336,15 @@ def test_an_additive_named_without_its_class_cannot_pass(written, named):
     reading = replace(GOOD_LABEL, ingredients=("Black gram flour", "Asafoetida", written, "Edible vegetable oil"),
                       additives=())
     f = finding(reading, "additives")
-    assert f.status == Status.UNCLEAR
+    assert f.status == Status.MISSING
     assert named in f.note and "class" in f.note
 
 
 @pytest.mark.parametrize("entry", ["Sweetener (Sucralose)", "Colour (Caramel)", "Gelling agent (Pectin)",
                                    "Humectant (Glycerol)", "Firming agent (Calcium chloride)"])
 def test_any_additive_class_marks_an_additive_to_declare(entry):
+    """The ingredients declare an additive the reader left out of its list: the rules cannot tell which
+    is right, so the item is unclear and a person checks it."""
     reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", entry), additives=())
     assert finding(reading, "additives").status == Status.UNCLEAR
 
@@ -358,7 +360,7 @@ def test_a_named_additive_inside_a_compound_ingredient_cannot_pass():
     reading = replace(GOOD_LABEL, ingredients=("Mango", "Seasoning (Salt, Acidity regulator (INS 330), Citric acid)"),
                       additives=(Additive(functional_class="Acidity regulator", ins="330"),))
     f = finding(reading, "additives")
-    assert f.status == Status.UNCLEAR and "citric acid" in f.note
+    assert f.status == Status.MISSING and "citric acid" in f.note
 
 
 def test_a_class_before_a_bracketed_note_still_declares_the_additive():
@@ -377,7 +379,21 @@ def test_a_bare_class_beside_declared_additives_cannot_pass():
     reading = replace(GOOD_LABEL, ingredients=("Salt", "Preservative", "Acidity regulator (citric acid)"),
                       additives=(Additive(functional_class="Acidity regulator", name="citric acid", ins="330"),))
     f = finding(reading, "additives")
-    assert f.status == Status.UNCLEAR and "preservative" in f.note
+    assert f.status == Status.MISSING and "preservative" in f.note
+
+
+@pytest.mark.parametrize(("ingredients", "declared"), [
+    (("Salt", "Preservative"), (Additive(functional_class="Preservative"),)),
+    (("Salt", "Preservative"), ()),
+    (("Salt", "Sodium benzoate"), (Additive(name="Sodium benzoate"),)),
+    (("Salt", "Sodium benzoate"), ()),
+], ids=["bare-class-read-as-an-additive", "bare-class-only-in-the-ingredients", "unclassed-read-as-an-additive",
+        "unclassed-only-in-the-ingredients"])
+def test_an_incomplete_additive_is_missing_however_the_reader_reports_it(ingredients, declared):
+    """The grading guide: an additive without its class, or a class without the name or number, is
+    missing, even when it is written inside the ingredient list."""
+    reading = replace(GOOD_LABEL, ingredients=ingredients, additives=declared)
+    assert finding(reading, "additives").status == Status.MISSING
 
 
 @pytest.mark.parametrize(("entry", "declared"), [
@@ -407,7 +423,7 @@ def test_an_additive_named_beside_declared_ones_cannot_pass():
     reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", "Citric acid", "Preservative (INS 211)"),
                       additives=(Additive(functional_class="Preservative", ins="211"),))
     f = finding(reading, "additives")
-    assert f.status == Status.UNCLEAR and "citric acid" in f.note
+    assert f.status == Status.MISSING and "citric acid" in f.note
 
 
 def test_additives_declared_under_their_class_pass():

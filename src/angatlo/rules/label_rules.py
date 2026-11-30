@@ -191,12 +191,19 @@ def _describe_additive(functional_class: str, name: str, ins: str) -> str:
 
 
 def _additives(reading: LabelReading, product: Product) -> Verdict:
+    """Each additive by its class, with its name or INS number. As the grading guide says, an additive
+    the label's own words show without its class, or a class without the name or number, is missing,
+    whether the reader listed it or only the ingredients show it."""
     unclassed, unnamed = _unclassed_additives(reading), _unnamed_classes(reading)
     if not reading.additives:
-        if unclassed or unnamed or any(ADDITIVE_HINT.search(text) for text in _ingredient_list(reading)):
-            named = ", ".join(unclassed + unnamed) or "an additive"
-            return Verdict(Status.UNCLEAR, f"The ingredients name {named}, but no additive is declared: write each "
-                                           "one by its class, with its name or INS number.")
+        if unclassed or unnamed:
+            return Verdict(Status.MISSING, f"The ingredients name {', '.join(unclassed + unnamed)}, but no "
+                                           "additive is declared: write each one by its class, with its name or "
+                                           "INS number.")
+        if any(ADDITIVE_HINT.search(text) for text in _ingredient_list(reading)):
+            # The ingredients declare an additive the reader left out of its list: a person checks which is right.
+            return Verdict(Status.UNCLEAR, "The ingredients name an additive, but no additive is declared: write "
+                                           "each one by its class, with its name or INS number.")
         return Verdict(Status.NOT_NEEDED, "No additives listed.")
     incomplete = [a for a in reading.additives
                   if not a.functional_class.strip() or not (a.name.strip() or a.ins.strip())]
@@ -204,10 +211,10 @@ def _additives(reading: LabelReading, product: Product) -> Verdict:
         names = ", ".join(_describe_additive(a.functional_class, a.name, a.ins) for a in incomplete)
         return Verdict(Status.MISSING, f"Needs its class plus a name or INS number: {names}.")
     if unclassed:
-        return Verdict(Status.UNCLEAR, f"The ingredients name {', '.join(unclassed)} without a class: write each "
+        return Verdict(Status.MISSING, f"The ingredients name {', '.join(unclassed)} without a class: write each "
                                        "additive by its class, with its name or INS number.")
     if unnamed:  # judged from the ingredients themselves, whatever the reader declared
-        return Verdict(Status.UNCLEAR, f"The ingredients give {', '.join(unnamed)} without its name or INS "
+        return Verdict(Status.MISSING, f"The ingredients give {', '.join(unnamed)} without its name or INS "
                                        "number: write each additive by its class, with its name or INS number.")
     return Verdict(Status.PRESENT)
 
