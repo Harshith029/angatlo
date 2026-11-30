@@ -31,8 +31,9 @@ NOT_THE_TOTAL = MappingProxyType({
     "fat": frozenset({"saturated", "saturates", "trans", "unsaturated", "monounsaturated", "polyunsaturated",
                       "mono", "poly", "mufa", "pufa", "omega", "soluble", "free"}),
 })
-# The table's values must be per 100 g or 100 ml (Reg 5(3)), not only per serving.
-PER_100 = re.compile(r"(?<!\d)100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
+# The table's values must be per 100 g or 100 ml (Reg 5(3)), not only per serving: "per 100 g",
+# "Per (100g)" or "kcal/100 g". A pack size of 100 g says nothing about what the values are for.
+PER_100 = re.compile(r"(?:\bper|/)\s*[(\[]?\s*100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
 ALLOWED_LANGUAGES = frozenset({"english", "hindi"})
 VEG_MARKS = frozenset({"veg", "non-veg", "nonveg", "non veg"})
 
@@ -159,11 +160,14 @@ def _nutrient(row: str) -> str:
 
     Tables word their rows in many ways: "Energy Value (kcal)", "PROTEIN (g)", "Fat, Total",
     "Sugars / Sucres". Units, brackets and extra words do not matter. A part or a kind of a nutrient,
-    such as added sugars, sugar alcohols or saturated, trans or omega-3 fat, is not its total.
+    such as added sugars, sugar alcohols or saturated, trans or omega-3 fat, is not its total, even
+    when it is named in brackets, as in "Fat (saturated)".
     """
-    words = set(_NOT_LETTERS.sub(" ", _BRACKETS.sub(" ", row.lower())).split())
+    lowered = row.lower()
+    words = set(_NOT_LETTERS.sub(" ", _BRACKETS.sub(" ", lowered)).split())  # what the row is about
+    every_word = set(_NOT_LETTERS.sub(" ", lowered).split())  # with the bracketed words, which may name a part
     nutrient = next((key for key, names in NUTRIENT_WORDS.items() if words & names), "")
-    if not nutrient or words & NOT_THE_TOTAL.get(nutrient, frozenset()):
+    if not nutrient or every_word & NOT_THE_TOTAL.get(nutrient, frozenset()):
         return ""
     return nutrient
 

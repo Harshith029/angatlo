@@ -134,12 +134,13 @@ class Runtime:
 
     def give_up(self, inbound: Inbound) -> None:
         """Her message failed and will not run again: ask her to send it again, so it is never lost unseen.
-        If even that cannot reach her, a café helper is asked to contact her."""
+        If even that cannot reach her, a café helper is asked to contact her. The handoff carries her
+        WhatsApp id, because a maker whose first message failed has no saved case to find her by."""
         with self._lock(inbound.maker_id):
             case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
             if not self._say(case, Say("try_again"), audit=True):
-                self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, "message_lost",
-                                                                     {"kind": inbound.kind.value}))
+                detail = {"kind": inbound.kind.value, "maker_id": inbound.maker_id}
+                self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, "message_lost", detail))
 
     def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None:
         """A café helper finished a handoff, with any facts they checked or entered."""

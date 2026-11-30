@@ -218,6 +218,14 @@ def test_when_she_cannot_be_told_a_helper_is_asked_to_reach_her():
     assert [kind for opened, kind, _ in world.handoffs.opened if opened == case_id] == ["message_lost"]
 
 
+def test_a_first_message_that_is_lost_still_tells_the_helper_whom_to_reach():
+    world = FakeWorld(clock=lambda: NOW)
+    world.messenger.fail_sends_with = TemporaryError("WhatsApp: HTTP 503")
+    world.runtime.give_up(Inbound("wamid.T1", MAKER, InboundKind.TEXT, text="hi"))  # she has no case yet
+    [(_, kind, detail)] = world.handoffs.opened
+    assert kind == "message_lost" and detail["maker_id"] == MAKER
+
+
 def test_a_deferred_delivery_does_not_use_up_her_rate_limit_or_run_twice():
     world = FakeWorld(clock=lambda: NOW)
     client = TestClient(create_app(SETTINGS, world.runtime, worker=FullOnce(), limiter=RateLimit(limit=2)))

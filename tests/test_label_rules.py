@@ -113,9 +113,26 @@ def test_a_table_given_only_per_serving_cannot_pass():
 
 
 @pytest.mark.parametrize("text", ["NUTRITIONAL INFORMATION PER 100g", "Nutritional Information | Per (100g) |",
-                                  "Per 100 g: Energy 250 kcal", "Values per 100 ml"])
+                                  "Per 100 g: Energy 250 kcal", "Values per 100 ml", "As per 100gm",
+                                  "Energy kcal/100 g"])
 def test_a_table_per_100_g_or_ml_counts_however_it_is_written(text):
     assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT
+
+
+@pytest.mark.parametrize("text", ["Pack size 100 g. Serving size 25 g. Nutrition values per serving: Energy 120 kcal",
+                                  "Net weight: 100 g | Per serve (20 g): Energy 104 kcal"])
+def test_a_100_g_pack_size_is_not_a_per_100_g_table(text):
+    assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.UNCLEAR
+
+
+@pytest.mark.parametrize(("part", "lacks"), [("Fat (saturated)", "fat"), ("Fat (trans)", "fat"),
+                                             ("Sugars (added)", "sugars")])
+def test_a_part_named_in_brackets_does_not_stand_in_for_its_total(part, lacks):
+    rows = {"energy": "Energy (kcal)", "protein": "Protein (g)", "carbohydrate": "Carbohydrate (g)",
+            "sugars": "Total Sugars (g)", "fat": "Total Fat (g)"}
+    names = (*(row for nutrient, row in rows.items() if nutrient != lacks), part)
+    f = finding(replace(GOOD_LABEL, nutrients=names), "nutrition")
+    assert f.status == Status.MISSING and f.note == f"The table lacks: {lacks}."
 
 
 def test_a_table_whose_basis_cannot_be_seen_is_unclear():
