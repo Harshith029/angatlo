@@ -237,12 +237,12 @@ def test_photos_that_cannot_be_opened_fail_that_label_only(tmp_path, monkeypatch
 
 def test_readings_made_with_other_reader_settings_are_read_again(tmp_path):
     folder = ready(tmp_path, "label-01")
-    main(["run", str(folder)], factories={"gemini": lambda: Scripted({"label-01": SAMBAR})},
-         setups={"gemini": "gemini-3.6-flash"})
+    run = ["run", str(folder), "--readers", "gemini"]
+    main(run, factories={"gemini": lambda: Scripted({"label-01": SAMBAR})}, setups={"gemini": "gemini-3.6-flash"})
     again = Scripted({"label-01": SAMBAR})
-    main(["run", str(folder)], factories={"gemini": lambda: again}, setups={"gemini": "gemini-3.7-pro"})
+    main(run, factories={"gemini": lambda: again}, setups={"gemini": "gemini-3.7-pro"})
     assert again.labels_read() == ["label-01"]
-    main(["run", str(folder)], factories={"gemini": never}, setups={"gemini": "gemini-3.7-pro"})
+    main(run, factories={"gemini": never}, setups={"gemini": "gemini-3.7-pro"})
 
 
 def test_reader_settings_are_saved_without_their_keys():
@@ -304,8 +304,21 @@ def test_a_sheet_that_is_not_plain_csv_is_explained(tmp_path, capsys):
 
 def test_gemini_runs_come_with_a_warning_about_its_free_tier(tmp_path, capsys):
     folder = ready(tmp_path, "label-01")
-    main(["run", str(folder)], factories={"gemini": lambda: Scripted({"label-01": SAMBAR})})
+    main(["run", str(folder), "--readers", "gemini"], factories={"gemini": lambda: Scripted({"label-01": SAMBAR})})
     assert "test labels only" in capsys.readouterr().out
+
+
+def test_gemini_runs_only_when_named_even_with_its_key(tmp_path):
+    folder = ready(tmp_path, "label-01")
+    sarvam = Scripted({"label-01": SAMBAR})
+    assert main(["run", str(folder)], factories={"sarvam": lambda: sarvam, "gemini": never}) == 0
+    assert sarvam.labels_read() == ["label-01"] and "| gemini |" not in report(folder)
+
+
+def test_with_only_gemini_set_up_the_run_asks_to_name_it(tmp_path, capsys):
+    folder = ready(tmp_path, "label-01")
+    assert main(["run", str(folder)], factories={"gemini": never}) == 1
+    assert "--readers gemini" in capsys.readouterr().err
 
 
 def test_a_folder_inside_onedrive_is_flagged(capsys):

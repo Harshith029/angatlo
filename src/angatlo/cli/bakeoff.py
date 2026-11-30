@@ -7,7 +7,9 @@ FOLDER holds one subfolder of photos per label (its front, back and sides), name
 `template` writes labels.csv and grades.csv into FOLDER for the graders (see TEAM-SETUP.md).
 `run` reads every label with each reader that has a key in .env (SARVAM_API_KEY,
 GEMINI_TEST_API_KEY), checks each reading with the rules, compares the result with the grades,
-prints the report and writes it to FOLDER/bakeoff-report.md.
+prints the report and writes it to FOLDER/bakeoff-report.md. Gemini runs only when named
+(--readers gemini, or --readers sarvam gemini): its free tier may use what it is sent, so it must
+never pick up a folder of makers' photos just because its key is set.
 
 Readings are saved to readings-<reader>.json after every label, so a crash or Ctrl-C loses nothing
 that was paid for. A later run sends only the labels whose photos changed, or that failed, so fixing
@@ -59,6 +61,7 @@ from angatlo.settings import ConfigError
 PHOTO_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 UNSENT_IMAGE_TYPES = frozenset({".heic", ".heif", ".tif", ".tiff", ".bmp", ".gif"})  # photos no reader takes
 MAX_PHOTO_BYTES = 16 * 1024 * 1024  # the most WhatsApp lets her send
+OPT_IN = frozenset({"gemini"})  # readers that run only when named: Gemini's free tier may keep what it is sent
 UNSAFE_START = ("=", "+", "-", "@")  # a spreadsheet runs a cell starting with one of these as a formula
 LABELS_FILE, GRADES_FILE, REPORT_FILE = "labels.csv", "grades.csv", "bakeoff-report.md"
 CONTRACT = contract_version()
@@ -107,7 +110,11 @@ def main(argv: Sequence[str] | None = None, factories: Mapping[str, ReaderFactor
     except OSError as error:
         return _fail(f"the .env file could not be read ({type(error).__name__})")
     available = dict(factories)
-    chosen = args.readers or list(available)
+    chosen = args.readers or [name for name in available if name not in OPT_IN]
+    if not chosen and available:
+        named = " ".join(sorted(available))
+        return _fail(f"{named} runs only when you name it, because its free tier may use what it is sent: run "
+                     f"again with --readers {named}, on test labels only")
     if not chosen:
         return _fail("no reader has a key: set SARVAM_API_KEY or GEMINI_TEST_API_KEY in .env")
     unknown = [name for name in chosen if name not in available]
@@ -123,7 +130,8 @@ def _parser() -> argparse.ArgumentParser:
     template.add_argument("folder", type=Path)
     run = commands.add_parser("run", help="read every label with each reader and score them")
     run.add_argument("folder", type=Path)
-    run.add_argument("--readers", nargs="+", choices=("sarvam", "gemini"), help="default: every reader with a key")
+    run.add_argument("--readers", nargs="+", choices=("sarvam", "gemini"),
+                     help="default: every reader with a key, except Gemini, which runs only when named")
     run.add_argument("--fresh", action="store_true", help="set the saved readings aside and read every label again")
     return parser
 
