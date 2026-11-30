@@ -25,7 +25,7 @@ If you are unsure, pick the grade you think is right and write why in `notes`.
 | `batch` | A batch, lot or code number. | |
 | `dates` | A use-by or expiry date, and a packing or manufacture date. | "Best before" alone is **missing**. |
 | `storage` | Storage words, such as "Store in a cool, dry place". | No storage words at all: **unclear**. |
-| `allergens` | Either none of the allergen groups in the ingredients, or a "Contains: ..." line naming them. | The groups: wheat and other cereals with gluten, crustaceans, egg, fish, peanuts and tree nuts, milk, soy, and sulphite. Sulphite listed without a "Contains" line is **unclear** (it depends on the amount). Any other group without the line is **missing**. |
+| `allergens` | Either none of the allergen groups in the ingredients, or a "Contains: ..." line naming them. | The groups: wheat and other cereals with gluten, crustaceans, egg, fish, peanuts and tree nuts, milk, soy, and sulphite. Sulphite listed without a "Contains" line is **unclear** (it depends on the amount). Oils made from these foods, such as groundnut oil or soybean oil, need no "Contains" line (FSSAI Reg 5(14)). Any other group without the line is **missing**. |
 | `language` | The required details in English or Hindi. | Other languages may be added. Only another language, such as Telugu alone, is **missing**. |
 
 When both of you have graded a label, sit together. Wherever your two grades differ, look at the photos again, agree on one grade and write it in `agreed`.

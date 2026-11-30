@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+import pytest
 from conftest import GOOD_LABEL, PICKLE
 
 from angatlo.models import Additive, FixKind, Product, Status
@@ -76,6 +77,42 @@ def test_partial_nutrition_table_names_what_is_missing():
     assert "carbohydrate" in f.note and "fat" in f.note
 
 
+@pytest.mark.parametrize("names", [
+    ("ENERGY (kcal)", "PROTEIN (g)", "CARBOHYDRATE (g)", "TOTAL SUGAR (g)", "TOTAL FAT (g)"),
+    ("Energy Value (kcal)", "Protein (g)", "Carbohydrate (g)", "Total Sugars (g)", "Total Fat (g)"),
+    ("Energy, Kcal", "Protein, g", "Carbohydrate, g", "Sugars, g", "Fat, g"),
+    ("Calories", "Protein / Protéines", "Carbohydrate / Glucides", "Sugars / Sucres", "Fat / Lipides"),
+    ("*Energy", "Protein", "Total Carbohydrates", "of which Sugar", "Fat, Total"),
+    ("Energy", "Protein", "Carbs", "Sugars", "Fat"),
+], ids=["units", "energy-value", "units-after-a-comma", "two-languages", "other-wordings", "short-names"])
+def test_a_nutrient_counts_however_the_table_words_it(names):
+    assert finding(replace(GOOD_LABEL, nutrients=names), "nutrition").status == Status.PRESENT
+
+
+@pytest.mark.parametrize(("part", "lacks"), [
+    ("Sugar alcohols (polyols)", "sugars"),
+    ("Reducing sugars", "sugars"),
+    ("Omega-3 Fat", "fat"),
+    ("Fat soluble vitamins", "fat"),
+    ("Calories from fat", "energy"),
+])
+def test_a_part_or_kind_of_a_nutrient_does_not_stand_in_for_its_total(part, lacks):
+    rows = {"energy": "Energy (kcal)", "protein": "Protein (g)", "carbohydrate": "Carbohydrate (g)",
+            "sugars": "Total Sugars (g)", "fat": "Total Fat (g)"}
+    names = (*(row for nutrient, row in rows.items() if nutrient != lacks), part)
+    f = finding(replace(GOOD_LABEL, nutrients=names), "nutrition")
+    assert f.status == Status.MISSING
+    assert f.note == f"The table lacks: {lacks}."
+
+
+def test_added_sugars_and_saturated_fat_do_not_stand_in_for_sugars_and_fat():
+    names = ("Energy (kcal)", "Protein (g)", "Carbohydrate (g)", "Added Sugars (g)", "Saturated Fat (g)",
+             "Trans Fat (g)", "MUFA (g)")
+    f = finding(replace(GOOD_LABEL, nutrients=names), "nutrition")
+    assert f.status == Status.MISSING
+    assert f.note == "The table lacks: sugars, fat."
+
+
 def test_single_ingredient_food_needs_no_ingredient_list():
     flour = Product(name="Ragi flour", category="flour", single_ingredient=True)
     assert finding(replace(GOOD_LABEL, ingredients=()), "ingredients", flour).status == Status.NOT_NEEDED
@@ -113,6 +150,26 @@ def test_address_without_pin_code_is_unclear():
     f = finding(reading, "address")
     assert f.status == Status.UNCLEAR
     assert "PIN" in f.note
+
+
+@pytest.mark.parametrize("address", [
+    "Nestle India Ltd., World Trade Centre, Barakhamba Lane, New Delhi - 110 001",
+    "Empire Spices, Ghatkopar (E), Mumbai (MH)-400075.",
+    "Nestle India Ltd., Barakhamba Lane, New Delhi - 110 001, India.",
+], ids=["with-a-space", "after-a-hyphen", "space-then-country"])
+def test_a_pin_code_counts_with_or_without_a_space(address):
+    assert finding(replace(GOOD_LABEL, address_text=address), "address").status == Status.PRESENT
+
+
+@pytest.mark.parametrize("address", [
+    "Lakshmi Foods, Shop No. 101-102, Main Road, Guntur",
+    "Lakshmi Foods, Survey No. 052001, Main Road, Guntur",
+    "Lakshmi Foods, Shop 101 102, Main Road, Guntur",
+    "Lakshmi Foods, Main Road, Guntur. Toll free 1800 123 456",
+    "Lakshmi Foods, Main Road, Guntur. Ph 040 234567",
+], ids=["two-shop-numbers", "starts-with-zero", "two-numbers-and-a-space", "toll-free-number", "phone-number"])
+def test_numbers_that_cannot_be_a_pin_code_do_not_count(address):
+    assert finding(replace(GOOD_LABEL, address_text=address), "address").status == Status.UNCLEAR
 
 
 def test_address_without_manufactured_by_words_is_missing():
@@ -225,6 +282,81 @@ def test_an_additive_named_only_in_the_ingredients_cannot_pass():
 
 def test_plain_ingredients_need_no_additive_declaration():
     reading = replace(GOOD_LABEL, ingredients=("Mango", "Mustard", "Chilli", "Salt", "Sesame oil"), additives=())
+    assert finding(reading, "additives").status == Status.NOT_NEEDED
+
+
+@pytest.mark.parametrize(("written", "named"), [
+    ("Sodium Bicarbonate", "sodium bicarbonate"), ("Citric Acid", "citric acid"), ("Sodium Benzoate", "sodium benzoate"),
+    ("Monosodium Glutamate", "monosodium glutamate"), ("Guar Gum", "guar gum"),
+    ("Potassium Metabisulphite", "potassium metabisulphite"), ("Tartrazine", "tartrazine"),
+    ("Ascorbic Acid", "ascorbic acid"), ("Sodium Bi-carbonate", "sodium bi carbonate"),
+    ("Mono and Diglycerides", "diglycerides"), ("KMS", "kms"), ("Calcium Chloride", "calcium chloride"),
+])
+def test_an_additive_named_without_its_class_cannot_pass(written, named):
+    reading = replace(GOOD_LABEL, ingredients=("Black gram flour", "Asafoetida", written, "Edible vegetable oil"),
+                      additives=())
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR
+    assert named in f.note and "class" in f.note
+
+
+@pytest.mark.parametrize("entry", ["Sweetener (Sucralose)", "Colour (Caramel)", "Gelling agent (Pectin)",
+                                   "Humectant (Glycerol)", "Firming agent (Calcium chloride)"])
+def test_any_additive_class_marks_an_additive_to_declare(entry):
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", entry), additives=())
+    assert finding(reading, "additives").status == Status.UNCLEAR
+
+
+def test_additives_grouped_under_one_class_pass_when_declared_by_number():
+    reading = replace(GOOD_LABEL, ingredients=("Rice flour", "Thickener (Guar gum", "Xanthan gum)"),
+                      additives=(Additive(functional_class="Thickener", ins="412"),
+                                 Additive(functional_class="Thickener", ins="415")))
+    assert finding(reading, "additives").status == Status.PRESENT
+
+
+def test_a_named_additive_inside_a_compound_ingredient_cannot_pass():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Seasoning (Salt, Acidity regulator (INS 330), Citric acid)"),
+                      additives=(Additive(functional_class="Acidity regulator", ins="330"),))
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR and "citric acid" in f.note
+
+
+def test_a_class_before_a_bracketed_note_still_declares_the_additive():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", "Preservative (Class II) Sodium benzoate"),
+                      additives=(Additive(functional_class="Preservative", ins="211"),))
+    assert finding(reading, "additives").status == Status.PRESENT
+
+
+def test_lactic_acid_bacteria_are_not_an_additive():
+    reading = replace(GOOD_LABEL, ingredients=("Rice", "Black gram", "Lactic acid bacteria", "Salt"), additives=())
+    assert finding(reading, "additives").status == Status.NOT_NEEDED
+
+
+def test_a_declared_additive_covers_its_other_names():
+    reading = replace(GOOD_LABEL, ingredients=("Rice flour", "Baking soda", "Salt"),
+                      additives=(Additive(functional_class="Raising agent", name="Sodium bicarbonate"),))
+    assert finding(reading, "additives").status == Status.PRESENT
+
+
+def test_an_additive_named_beside_declared_ones_cannot_pass():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", "Citric acid", "Preservative (INS 211)"),
+                      additives=(Additive(functional_class="Preservative", ins="211"),))
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR and "citric acid" in f.note
+
+
+def test_additives_declared_under_their_class_pass():
+    reading = replace(GOOD_LABEL, ingredients=("Rice flour", "Thickener (Guar gum", "Xanthan gum)",
+                                               "Raising agent (Sodium bicarbonate)"),
+                      additives=(Additive(functional_class="Thickener", name="Guar gum"),
+                                 Additive(functional_class="Thickener", name="Xanthan gum"),
+                                 Additive(functional_class="Raising agent", name="Sodium bicarbonate")))
+    assert finding(reading, "additives").status == Status.PRESENT
+
+
+def test_salts_and_sour_ingredients_are_not_taken_for_additives():
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Iodised salt", "Black salt", "Rock salt", "Vinegar",
+                                               "Lemon juice", "Tamarind"), additives=())
     assert finding(reading, "additives").status == Status.NOT_NEEDED
 
 
