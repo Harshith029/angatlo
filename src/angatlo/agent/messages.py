@@ -48,6 +48,7 @@ MESSAGES = MappingProxyType({
     "ask_gst_registered": "Do you have GST registration?",
     "readback": "I heard: {value}. Is that correct?",
     "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
+    "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",
     # helpers and waiting
     "helper_takes_over": "A helper at your nearby JanAI Café will help with {topic}. I will message you when it is done.",
     "waiting": "A helper is still working on {topic}. I will message you as soon as it is done.",
@@ -113,6 +114,7 @@ HANDOFF_TOPICS = MappingProxyType({
     "listing_error": "your online listing",
     "render_failed": "making your label",
     "maker_asked": "your question",
+    "message_lost": "your last message",
 })
 
 

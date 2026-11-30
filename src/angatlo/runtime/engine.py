@@ -11,7 +11,9 @@ retried, then propagates. Logs carry ids and error types only, never what she sa
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -121,13 +123,24 @@ class Runtime:
         try:
             with self._lock(inbound.maker_id):
                 self._handle_claimed(inbound)
-        except Exception:
+        except Exception as error:
             self._s.inbox.release(inbound.message_id)  # let the retry run it again
-            LOG.exception("message failed", extra={"kind": inbound.kind.value})
+            LOG.error("message failed", extra={"kind": inbound.kind.value, "error": type(error).__name__,
+                                               "where": _where(error)})
             raise
 
     def fire_timer(self, maker_id: str, name: str) -> None:
         self._external(maker_id, TimerFired(name))
+
+    def give_up(self, inbound: Inbound) -> None:
+        """Her message failed and will not run again: ask her to send it again, so it is never lost unseen.
+        If even that cannot reach her, a café helper is asked to contact her. The handoff carries her
+        WhatsApp id, because a maker whose first message failed has no saved case to find her by."""
+        with self._lock(inbound.maker_id):
+            case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
+            if not self._say(case, Say("try_again"), audit=True):
+                detail = {"kind": inbound.kind.value, "maker_id": inbound.maker_id}
+                self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, "message_lost", detail))
 
     def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None:
         """A café helper finished a handoff, with any facts they checked or entered."""
@@ -241,7 +254,8 @@ class Runtime:
             return False
         return True
 
-    def _say(self, case: Case, say: Say, audit: bool) -> None:
+    def _say(self, case: Case, say: Say, audit: bool) -> bool:
+        """Send one message to her, as a voice note too in her language; True if the text went out."""
         composed = compose(say, case.language, self._s.translator)
         if composed.buttons:
             sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
@@ -253,6 +267,7 @@ class Runtime:
             self._quietly("voice", lambda: self._speak(case, composed.body))
         if audit:
             self._s.audit.record(case.case_id, "say" if sent else "say_failed", say.message)
+        return sent
 
     def _speak(self, case: Case, text: str) -> None:
         """Her language is known from a voice note, so the reply also goes out as a voice note."""
@@ -292,3 +307,9 @@ class Runtime:
             return Submitted(self._s.submitter.submit(command.idempotency_key, command.listing))
         except ServiceError as error:
             return SubmitFailed(type(error).__name__)
+
+
+def _where(error: BaseException) -> str:
+    """The last frames an error passed through, as file:line, without its message (which could quote her)."""
+    frames = traceback.extract_tb(error.__traceback__)[-5:]
+    return " > ".join(f"{os.path.basename(frame.filename)}:{frame.lineno}" for frame in frames)

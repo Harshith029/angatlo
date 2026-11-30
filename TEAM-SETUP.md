@@ -21,16 +21,26 @@ Claude is building the code. These are the things only you can do, because they 
 
 ## Keeping keys safe
 - Never paste keys into chat, WhatsApp groups or GitHub.
-- Put them in a file named `.env` on the laptop. I will give you a `.env.example` showing each name.
+- Put them in a file named `.env` in the `angatlo` folder on the laptop. Copy `.env.example`, which lists each name, and fill in the values. `.env` never goes to GitHub.
+- For `WHATSAPP_VERIFY_TOKEN`, make up any long random string. On the day of the first phone run you type the same string into the webhook settings of the Meta app.
+- To check the keys, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.check` in PowerShell from the `angatlo` folder. It says what is missing or wrong, tests each key with one free call, and never shows a key.
 
 ## 4. Label photos for the accuracy test (by 1 December)
 - Photograph **20 real packaged-food labels** from shops: pickles, masalas and snacks.
 - For each product, take the front, the back and every side with writing. Hold the phone steady, in good light.
+- On an iPhone, first set Settings > Camera > Formats to Most Compatible, so the photos save as JPEG. HEIC photos cannot be read.
 - Don't photograph people, bills or ID cards.
 - Keep the photos in a private shared folder, never on GitHub.
+- Also copy them into one folder on the laptop. The photo check is tuned on them. It can still send back a photo that is readable, so look at any photo it sends back before you take it again.
 
 ## 5. Blind grading (5 labels by 2 December, 15 by 8 December)
-- Two teammates grade each label's 15 items (fine / missing / unclear) **from the photos alone**, before seeing any AI result. Use the grading sheet Claude will prepare.
+- Two teammates grade each label's 15 items (fine / missing / unclear) **from the photos alone**, before seeing any AI result.
+- The sheets:
+  - Put each label's photos in a folder of its own inside one folder, for example `bakeoff\label-01\`, `bakeoff\label-02\`.
+  - Then, in PowerShell from the `angatlo` folder, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.bakeoff template C:\angatlo-labels\bakeoff`, giving the folder that holds the label folders. It writes two sheets there, which open in Excel or Google Sheets.
+  - `labels.csv`: write each label's product type (pickle, spice_mix, snack...) and whether it has a single ingredient.
+  - `grades.csv`: one row per item. The first grader fills `grader_a` and the second `grader_b`, each with fine, missing or unclear (f, m or u is enough). Where the two disagree, decide together and write it in `agreed`.
+  - What counts as fine, missing or unclear for each item is in [the grading guide](docs/grading-guide.md).
 - 5 labels pick the best label reader (2 December). The other 15 stay hidden until the final accuracy test.
 
 ## 6. Check the Telugu and Hindi messages (by 2 December)

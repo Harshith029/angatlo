@@ -1,10 +1,13 @@
 """A fake for every port, for the tests and the offline simulator.
 
 Each fake can be scripted to fail, so the failure paths are tested as carefully as the happy path.
+The in-memory stores (cases, inbox, handoffs, timers, audit, meter) lock around their state, so the
+real server can run several makers at once on them until the SQLite stores land.
 """
 from __future__ import annotations
 
 import itertools
+import threading
 from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -15,13 +18,22 @@ from angatlo.agent.state import Case
 from angatlo.models import LabelReading, Product
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
-from angatlo.runtime.ports import ConflictError, ListingChecker, Media, OutgoingButton, PermanentError, Transcript
+from angatlo.runtime.ports import (
+    ConflictError,
+    ListingChecker,
+    Media,
+    OutgoingButton,
+    PermanentError,
+    PhotoQuality,
+    Transcript,
+)
 
 
 class FakeMessenger:
     def __init__(self) -> None:
         self.outbox: list[tuple[str, str, str, tuple[str, ...]]] = []  # (to, kind, text or mime, button ids)
         self.fail_sends_with: Exception | None = None
+        self.media: dict[str, Media] = {}  # files she "sent", for tests that need real bytes (a real photo check)
 
     def _record(self, to: str, kind: str, content: str, buttons: tuple[str, ...] = ()) -> str:
         if self.fail_sends_with is not None:
@@ -39,7 +51,7 @@ class FakeMessenger:
         return self._record(to, "media", media.mime_type)
 
     def fetch_media(self, media_id: str) -> Media:
-        return Media(media_id, "application/octet-stream", media_id.encode())
+        return self.media.get(media_id) or Media(media_id, "application/octet-stream", media_id.encode())
 
     def last_buttons(self, to: str) -> list[str]:
         return list(next(b for t, kind, _, b in reversed(self.outbox) if t == to and kind == "buttons"))
@@ -148,45 +160,55 @@ class FakeSubmitter:
 class InMemoryCaseStore:
     def __init__(self) -> None:
         self._cases: dict[str, Case] = {}
+        self._guard = threading.Lock()
 
     def load(self, maker_id: str) -> Case | None:
-        return self._cases.get(maker_id)
+        with self._guard:
+            return self._cases.get(maker_id)
 
     def save(self, case: Case, expected_version: int) -> Case:
-        current = self._cases.get(case.maker_id)
-        if (current.version if current else 0) != expected_version:
-            raise ConflictError(case.case_id)
-        saved = replace(case, version=expected_version + 1)
-        self._cases[case.maker_id] = saved
-        return saved
+        with self._guard:
+            current = self._cases.get(case.maker_id)
+            if (current.version if current else 0) != expected_version:
+                raise ConflictError(case.case_id)
+            saved = replace(case, version=expected_version + 1)
+            self._cases[case.maker_id] = saved
+            return saved
 
     def purge(self, maker_id: str) -> None:
-        self._cases.pop(maker_id, None)
+        with self._guard:
+            self._cases.pop(maker_id, None)
 
 
 class InMemoryInbox:
     def __init__(self) -> None:
         self._seen: set[str] = set()
+        self._guard = threading.Lock()
 
     def accept(self, message_id: str) -> bool:
-        if message_id in self._seen:
-            return False
-        self._seen.add(message_id)
-        return True
+        with self._guard:
+            if message_id in self._seen:
+                return False
+            self._seen.add(message_id)
+            return True
 
     def release(self, message_id: str) -> None:
-        self._seen.discard(message_id)
+        with self._guard:
+            self._seen.discard(message_id)
 
 
 class RecordingHandoffs:
     def __init__(self) -> None:
         self.opened: list[tuple[str, str, dict[str, str]]] = []
+        self._guard = threading.Lock()
 
     def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
-        self.opened.append((case_id, kind, dict(detail)))
+        with self._guard:
+            self.opened.append((case_id, kind, dict(detail)))
 
     def purge(self, case_id: str) -> None:
-        self.opened = [entry for entry in self.opened if entry[0] != case_id]
+        with self._guard:
+            self.opened = [entry for entry in self.opened if entry[0] != case_id]
 
 
 class ManualTimers:
@@ -194,20 +216,25 @@ class ManualTimers:
 
     def __init__(self) -> None:
         self.scheduled: list[tuple[str, str, int]] = []
+        self._guard = threading.Lock()
 
     def schedule(self, maker_id: str, name: str, seconds: int) -> None:
-        self.scheduled.append((maker_id, name, seconds))
+        with self._guard:
+            self.scheduled.append((maker_id, name, seconds))
 
 
 class RecordingAudit:
     def __init__(self) -> None:
         self.rows: list[tuple[str, str, str]] = []
+        self._guard = threading.Lock()
 
     def record(self, case_id: str, kind: str, name: str) -> None:
-        self.rows.append((case_id, kind, name))
+        with self._guard:
+            self.rows.append((case_id, kind, name))
 
     def purge(self, case_id: str) -> None:
-        self.rows = [row for row in self.rows if row[0] != case_id]
+        with self._guard:
+            self.rows = [row for row in self.rows if row[0] != case_id]
 
     def said(self, case_id: str) -> list[str]:
         return [name for case, kind, name in self.rows if case == case_id and kind == "say"]
@@ -216,9 +243,11 @@ class RecordingAudit:
 class RecordingMeter:
     def __init__(self) -> None:
         self._totals: Counter[tuple[str, str]] = Counter()
+        self._guard = threading.Lock()
 
     def record(self, case_id: str, service: str, unit: str, quantity: float) -> None:
-        self._totals[(service, unit)] += quantity
+        with self._guard:
+            self._totals[(service, unit)] += quantity
 
     def total(self, service: str, unit: str) -> float:
         return self._totals[(service, unit)]
@@ -228,7 +257,7 @@ class FakeWorld:
     """Every fake wired into a Runtime, with handles for tests to script and inspect."""
 
     def __init__(self, clock: Callable[[], datetime], checker: ListingChecker | None = None,
-                 policy: Policy = DEFAULT_POLICY) -> None:
+                 policy: Policy = DEFAULT_POLICY, photo_quality: PhotoQuality | None = None) -> None:
         self.messenger, self.stt, self.tts = FakeMessenger(), FakeSpeechToText(), FakeTextToSpeech()
         self.photo_quality, self.reader, self.renderer = FakePhotoQuality(), ScriptedLabelReader(), FakeRenderer()
         self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
@@ -237,7 +266,8 @@ class FakeWorld:
         case_ids = itertools.count(1)
         services = Services(
             messenger=self.messenger, stt=self.stt, tts=self.tts, translator=IdentityTranslator(),
-            photo_quality=self.photo_quality, reader=self.reader, parser=RuleAnswerParser(), renderer=self.renderer,
+            photo_quality=photo_quality or self.photo_quality, reader=self.reader, parser=RuleAnswerParser(),
+            renderer=self.renderer,
             checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,
             handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter,
         )

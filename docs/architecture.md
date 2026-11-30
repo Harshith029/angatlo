@@ -204,7 +204,7 @@ Every AI provider sits behind a port. So another provider, such as Lyzr if its c
 
 - The same interface, over Sarvam Document AI Extract and Google Gemini's free tier.
 - The JSON they return is validated. If it fails: one retry, then a helper.
-- Readings are cached by photo hash.
+- The bake-off saves every reading (`readings-<reader>.json`), so scoring again costs nothing. The live system keeps no cache of readings, because a reading holds a maker's name and address.
 
 **`render.py`** ([ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md))
 
