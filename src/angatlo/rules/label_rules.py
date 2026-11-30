@@ -31,6 +31,8 @@ NOT_THE_TOTAL = MappingProxyType({
     "fat": frozenset({"saturated", "saturates", "trans", "unsaturated", "monounsaturated", "polyunsaturated",
                       "mono", "poly", "mufa", "pufa", "omega", "soluble", "free"}),
 })
+# The table's values must be per 100 g or 100 ml (Reg 5(3)), not only per serving.
+PER_100 = re.compile(r"(?<!\d)100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
 ALLOWED_LANGUAGES = frozenset({"english", "hindi"})
 VEG_MARKS = frozenset({"veg", "non-veg", "nonveg", "non veg"})
 
@@ -146,6 +148,9 @@ def _nutrition(reading: LabelReading, product: Product) -> Verdict:
     absent = [n for n in REQUIRED_NUTRIENTS if n not in listed]
     if absent:
         return Verdict(Status.MISSING, "The table lacks: " + ", ".join(absent) + ".")
+    if not PER_100.search(reading.nutrition_text):  # not seen: the table may lack it, or the reader its heading
+        return Verdict(Status.UNCLEAR, "Couldn't see values per 100 g or per 100 ml; values only per serving "
+                                       "are not enough.")
     return Verdict(Status.PRESENT)
 
 

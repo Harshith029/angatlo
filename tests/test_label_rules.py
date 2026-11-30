@@ -105,6 +105,23 @@ def test_a_part_or_kind_of_a_nutrient_does_not_stand_in_for_its_total(part, lack
     assert f.note == f"The table lacks: {lacks}."
 
 
+def test_a_table_given_only_per_serving_cannot_pass():
+    per_serving = ("Nutrition Facts. Serving size 2 pieces (24 g): Calories 75.8, Fat 0.52 g, Carbohydrate 11.7 g, "
+                   "Sugars 0.26 g, Protein 4.46 g")
+    f = finding(replace(GOOD_LABEL, nutrition_text=per_serving), "nutrition")
+    assert f.status == Status.UNCLEAR and "100 g" in f.note
+
+
+@pytest.mark.parametrize("text", ["NUTRITIONAL INFORMATION PER 100g", "Nutritional Information | Per (100g) |",
+                                  "Per 100 g: Energy 250 kcal", "Values per 100 ml"])
+def test_a_table_per_100_g_or_ml_counts_however_it_is_written(text):
+    assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT
+
+
+def test_a_table_whose_basis_cannot_be_seen_is_unclear():
+    assert finding(replace(GOOD_LABEL, nutrition_text=""), "nutrition").status == Status.UNCLEAR
+
+
 def test_added_sugars_and_saturated_fat_do_not_stand_in_for_sugars_and_fat():
     names = ("Energy (kcal)", "Protein (g)", "Carbohydrate (g)", "Added Sugars (g)", "Saturated Fat (g)",
              "Trans Fat (g)", "MUFA (g)")
