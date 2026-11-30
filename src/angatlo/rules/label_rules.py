@@ -48,11 +48,17 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?)\b", re.IGNORECASE)
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
 # An additive written into the ingredient list: an INS or E number, or a functional class (Reg 5(5)).
-ADDITIVE_HINT = re.compile(
-    r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b|\b(?:preservatives?|colou?rs?|flavou?r enhancers?|acidity regulators?|"
-    r"antioxidants?|emulsifi(?:ers?|ying salts?)|stabili[sz]ers?|thickeners?|anti-?caking agents?|"
-    r"raising agents?|sweeteners?|gelling agents?|humectants?|glazing agents?|firming agents?|bulking agents?|"
-    r"(?:anti-?)?foaming agents?|sequestrants?|flour treatment agents?)\b", re.IGNORECASE)
+_INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
+_CLASS_WORDS = (r"\b(?:preservatives?|colou?rs?|flavou?r enhancers?|acidity regulators?|antioxidants?|"
+                r"emulsifi(?:ers?|ying salts?)|stabili[sz]ers?|thickeners?|anti-?caking agents?|raising agents?|"
+                r"sweeteners?|gelling agents?|humectants?|glazing agents?|firming agents?|bulking agents?|"
+                r"(?:anti-?)?foaming agents?|sequestrants?|flour treatment agents?)\b")
+ADDITIVE_HINT = re.compile(f"{_INS_NUMBER}|{_CLASS_WORDS}", re.IGNORECASE)
+ADDITIVE_CLASS = re.compile(_CLASS_WORDS, re.IGNORECASE)
+# Words that can stand beside a class without naming the additive, as in "Contains permitted class II
+# preservative". Anything else beside it (a name, "(INS 211)", or a bare "(635)") names it.
+CLASS_FILLER = frozenset({"contains", "contain", "permitted", "class", "i", "ii", "iii", "added", "natural",
+                          "synthetic", "nature", "identical", "artificial", "food", "and", "of", "the", "a", "an"})
 # Additives often written by their own names. They still need their class beside them (Reg 5(5)).
 # Gum arabic is left out: it is part of compounded asafoetida's own standard. So is papad khar, a
 # traditional papad ingredient, until the team settles whether it counts.
@@ -167,7 +173,9 @@ def _nutrient(row: str) -> str:
     words = set(_NOT_LETTERS.sub(" ", _BRACKETS.sub(" ", lowered)).split())  # what the row is about
     every_word = set(_NOT_LETTERS.sub(" ", lowered).split())  # with the bracketed words, which may name a part
     nutrient = next((key for key, names in NUTRIENT_WORDS.items() if words & names), "")
-    if not nutrient or every_word & NOT_THE_TOTAL.get(nutrient, frozenset()):
+    # A row that calls itself the total stays the total, even when its brackets describe the parts.
+    checked = words if "total" in words else every_word
+    if not nutrient or checked & NOT_THE_TOTAL.get(nutrient, frozenset()):
         return ""
     return nutrient
 
@@ -183,10 +191,10 @@ def _describe_additive(functional_class: str, name: str, ins: str) -> str:
 
 
 def _additives(reading: LabelReading, product: Product) -> Verdict:
-    unclassed = _unclassed_additives(reading)
+    unclassed, unnamed = _unclassed_additives(reading), _unnamed_classes(reading)
     if not reading.additives:
-        if unclassed or any(ADDITIVE_HINT.search(text) for text in _ingredient_list(reading)):
-            named = ", ".join(unclassed) or "an additive"
+        if unclassed or unnamed or any(ADDITIVE_HINT.search(text) for text in _ingredient_list(reading)):
+            named = ", ".join(unclassed + unnamed) or "an additive"
             return Verdict(Status.UNCLEAR, f"The ingredients name {named}, but no additive is declared: write each "
                                            "one by its class, with its name or INS number.")
         return Verdict(Status.NOT_NEEDED, "No additives listed.")
@@ -198,7 +206,25 @@ def _additives(reading: LabelReading, product: Product) -> Verdict:
     if unclassed:
         return Verdict(Status.UNCLEAR, f"The ingredients name {', '.join(unclassed)} without a class: write each "
                                        "additive by its class, with its name or INS number.")
+    if unnamed:  # judged from the ingredients themselves, whatever the reader declared
+        return Verdict(Status.UNCLEAR, f"The ingredients give {', '.join(unnamed)} without its name or INS "
+                                       "number: write each additive by its class, with its name or INS number.")
     return Verdict(Status.PRESENT)
+
+
+def _unnamed_classes(reading: LabelReading) -> list[str]:
+    """Classes the ingredients give with nothing to name the additive, as a bare "preservative".
+    A name or a number anywhere in the class's own entry names it. Lower case, in order."""
+    text = ", ".join(_ingredient_list(reading))
+    found: list[str] = []
+    for match in ADDITIVE_CLASS.finditer(text):
+        start, end = _entry(text, match.start())
+        beside = f"{text[start:match.start()]} {text[match.end():end]}".lower()
+        naming = [word for word in re.findall(r"[a-z0-9]+", beside) if word not in CLASS_FILLER]
+        name = _plain(match.group(0))
+        if not naming and name not in found:
+            found.append(name)
+    return found
 
 
 def _unclassed_additives(reading: LabelReading) -> list[str]:

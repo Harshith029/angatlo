@@ -125,6 +125,12 @@ def test_a_100_g_pack_size_is_not_a_per_100_g_table(text):
     assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.UNCLEAR
 
 
+def test_a_total_row_that_describes_its_parts_still_counts():
+    names = ("Energy (kcal)", "Protein (g)", "Carbohydrate (g)", "Total Sugars (including added sugars)",
+             "Total Fat (of which saturated fat 1.4 g)")
+    assert finding(replace(GOOD_LABEL, nutrients=names), "nutrition").status == Status.PRESENT
+
+
 @pytest.mark.parametrize(("part", "lacks"), [("Fat (saturated)", "fat"), ("Fat (trans)", "fat"),
                                              ("Sugars (added)", "sugars")])
 def test_a_part_named_in_brackets_does_not_stand_in_for_its_total(part, lacks):
@@ -365,6 +371,25 @@ def test_additives_cannot_pass_when_the_ingredients_could_not_be_read():
     reading = replace(GOOD_LABEL, ingredients=("Salt", "Chilli"), additives=(), unreadable=("ingredients",))
     f = finding(reading, "additives")
     assert f.status == Status.UNCLEAR and f.retake
+
+
+def test_a_bare_class_beside_declared_additives_cannot_pass():
+    reading = replace(GOOD_LABEL, ingredients=("Salt", "Preservative", "Acidity regulator (citric acid)"),
+                      additives=(Additive(functional_class="Acidity regulator", name="citric acid", ins="330"),))
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR and "preservative" in f.note
+
+
+@pytest.mark.parametrize(("entry", "declared"), [
+    ("Flavour enhancer (635)", Additive(functional_class="Flavour enhancer", ins="635")),
+    ("Colour (150d)", Additive(functional_class="Colour", ins="150d")),
+    ("Contains permitted class II preservative (INS 211)", Additive(functional_class="Preservative", ins="211")),
+    ("Acidity regulator: citric acid", Additive(functional_class="Acidity regulator", name="citric acid")),
+    ("Colour (Beetroot red)", Additive(functional_class="Colour", name="Beetroot red")),
+], ids=["bare-number", "number-and-letter", "class-ii-statement", "after-a-colon", "a-name-we-do-not-list"])
+def test_a_class_with_its_name_or_number_beside_it_passes(entry, declared):
+    reading = replace(GOOD_LABEL, ingredients=("Mango", "Salt", entry), additives=(declared,))
+    assert finding(reading, "additives").status == Status.PRESENT
 
 
 def test_lactic_acid_bacteria_are_not_an_additive():
