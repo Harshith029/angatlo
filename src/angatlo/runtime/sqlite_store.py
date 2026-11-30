@@ -324,11 +324,20 @@ class SqliteHandoffs:
         found = self._db.rows(f"SELECT {_HANDOFF_COLUMNS} FROM handoffs WHERE id = ?", (handoff_id,))
         return _handoff(found[0]) if found else None
 
-    def resolve(self, case_id: str, kind: str) -> int:
-        """Close every open task of this kind for this case; the number closed, 0 when none was open."""
-        return self._db.change("UPDATE handoffs SET resolved_at = ? "
-                               "WHERE case_id = ? AND kind = ? AND resolved_at IS NULL",
-                               (_stamp(self._clock()), case_id, kind))
+    def open_ids(self, case_id: str, kind: str) -> list[int]:
+        """The open rows of one kind for one case. A helper's close covers exactly these: her case tracks
+        each kind once, and any row it opens while the close runs is a new task, left open."""
+        return [row_id for (row_id,) in self._db.rows(
+            "SELECT id FROM handoffs WHERE case_id = ? AND kind = ? AND resolved_at IS NULL ORDER BY id",
+            (case_id, kind))]
+
+    def close(self, ids: Sequence[int]) -> int:
+        """Close these rows, those still open; the number closed."""
+        if not ids:
+            return 0
+        marks = ", ".join("?" * len(ids))
+        return self._db.change(f"UPDATE handoffs SET resolved_at = ? WHERE id IN ({marks}) AND resolved_at IS NULL",
+                               (_stamp(self._clock()), *ids))
 
 
 class SqliteAudit:

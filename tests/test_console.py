@@ -12,6 +12,7 @@ from test_sqlite_store import sqlite_runtime
 
 from angatlo.agent.state import Case, Fact, Source, Stage
 from angatlo.console import Console, ConsoleServer, create_console
+from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.spend import SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
@@ -75,9 +76,9 @@ class Desk:
     def __init__(self, database: Database, queue=None, runtime=None, wait_seconds: float = 5.0) -> None:
         self.database, self.world, self.queue = database, make_world(), queue or RunNow()
         self.world.runtime = sqlite_runtime(self.world, database)
-        self.cases, self.handoffs = SqliteCaseStore(database), SqliteHandoffs(database)
+        self.cases, self.handoffs, self.audit = SqliteCaseStore(database), SqliteHandoffs(database), SqliteAudit(database)
         self.spend = SqliteSpend(database, clock=lambda: NOW)
-        console = Console(handoffs=self.handoffs, cases=self.cases, audit=SqliteAudit(database),
+        console = Console(handoffs=self.handoffs, cases=self.cases, audit=self.audit,
                           intake=SqliteIntake(database), timers=SqliteTimers(database),
                           guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
                           runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
@@ -88,11 +89,13 @@ class Desk:
         [task] = self.handoffs.waiting()
         return task.id
 
-    def secret(self, task_id: int) -> str:
-        return re.search(r'name="secret" value="([^"]+)"', self.client.get(f"/handoffs/{task_id}").text).group(1)
+    def form(self, task_id: int) -> dict:
+        """The hidden fields of a task's form: the secret, and the case and kind it was opened for."""
+        page = self.client.get(f"/handoffs/{task_id}").text
+        return dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page))
 
-    def close(self, task_id: int, fields: dict, secret: str | None = None, headers: dict | None = None):
-        form = fields | {"secret": self.secret(task_id) if secret is None else secret}
+    def close(self, task_id: int, fields: dict, hidden: dict | None = None, headers: dict | None = None):
+        form = (self.form(task_id) if hidden is None else hidden) | fields
         return self.client.post(f"/handoffs/{task_id}/resolve", data=form, headers=headers or {},
                                 follow_redirects=False)
 
@@ -139,10 +142,10 @@ def test_closing_the_fssai_check_moves_her_case_on_in_her_own_queue(waiting):
 
 def test_a_second_click_changes_nothing(waiting):
     task_id = waiting.open_task()
-    secret = waiting.secret(task_id)  # the page of a closed task has no form left to take it from
-    waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    hidden = waiting.form(task_id)  # the page of a closed task has no form left to take it from
+    waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     before = waiting.cases.load(MAKER)
-    again = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    again = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     assert again.status_code == 303 and "already=1" in again.headers["location"]
     assert waiting.cases.load(MAKER) == before
 
@@ -152,7 +155,8 @@ def test_a_second_click_changes_nothing(waiting):
 ], ids=["no-secret", "wrong-secret", "another-origin", "cross-site-fetch"])
 def test_a_form_that_did_not_come_from_the_console_is_refused(waiting, secret, headers):
     task_id = waiting.open_task()
-    refused = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret, headers=headers)
+    hidden = waiting.form(task_id) | ({} if secret is None else {"secret": secret})
+    refused = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden, headers=headers)
     assert refused.status_code == 403
     assert waiting.cases.load(MAKER).stage == Stage.WAITING and len(waiting.handoffs.waiting()) == 1
 
@@ -193,9 +197,9 @@ def test_a_lost_first_message_with_no_case_is_marked_done(desk):
 
 def test_when_her_queue_is_full_the_task_stays_open(waiting):
     task_id = waiting.open_task()
-    secret = waiting.secret(task_id)
+    hidden = waiting.form(task_id)
     waiting.queue.busy = True
-    busy = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    busy = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     assert busy.status_code == 503 and len(waiting.handoffs.waiting()) == 1
 
 
@@ -268,9 +272,9 @@ def test_two_quick_clicks_close_the_task_once(tmp_path):
         calls, original = [], desk.world.runtime.resolve_handoff
         desk.world.runtime.resolve_handoff = lambda *args: (calls.append(args), original(*args))
         task_id = desk.open_task()
-        secret = desk.secret(task_id)
-        desk.close(task_id, {"fssai_verified": "yes"}, secret=secret)
-        desk.close(task_id, {"fssai_verified": "yes"}, secret=secret)  # before the first has run
+        hidden = desk.form(task_id)
+        desk.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
+        desk.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)  # before the first has run
         later.run_all()
         assert len(calls) == 1
         assert [name for kind, name in SqliteAudit(database).rows(desk.cases.load(MAKER).case_id)
@@ -301,3 +305,60 @@ def test_the_bot_will_not_run_without_its_console(desk):
         with pytest.raises(RuntimeError, match="could not start"):
             server.start()
         assert not server.running
+
+
+class Reopening:
+    """A runtime whose case fails its listing check again while the helper's close runs, as with no shop
+    profile yet: the case opens a new listing_error task before the old one is marked closed."""
+
+    def __init__(self, handoffs: SqliteHandoffs) -> None:
+        self.handoffs = handoffs
+
+    def resolve_handoff(self, maker_id, kind, facts):
+        self.handoffs.open("c1", kind, {"errors": "seller_profile"})
+
+
+def test_closing_a_task_leaves_open_the_new_one_her_case_opened_meanwhile(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        desk = Desk(database, runtime=Reopening(SqliteHandoffs(database)))
+        desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"listing_error"})), 0)
+        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
+        old = desk.open_task()
+        assert desk.close(old, {}).status_code == 303
+        [new] = desk.handoffs.waiting()
+        assert new.id != old and new.kind == "listing_error"  # the helper still sees the new failure
+    finally:
+        database.close()
+
+
+def test_a_close_whose_audit_note_fails_is_still_reported_closed(waiting, monkeypatch):
+    def broken(case_id, kind, name):
+        raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    monkeypatch.setattr(waiting.audit, "record", broken)
+    task_id = waiting.open_task()
+    closed = waiting.close(task_id, {"fssai_verified": "yes"})
+    assert closed.status_code == 303 and closed.headers["location"] == f"/?closed={task_id}"
+    assert waiting.handoffs.waiting() == []
+
+
+def test_when_her_case_moved_on_but_the_task_was_not_marked_closed_the_page_says_so(waiting, monkeypatch):
+    def broken(ids):
+        raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    monkeypatch.setattr(waiting.handoffs, "close", broken)
+    task_id = waiting.open_task()
+    page = waiting.close(task_id, {"fssai_verified": "yes"})
+    assert page.status_code == 502 and "Her case was updated" in page.text and "Nothing was saved" not in page.text
+    assert waiting.cases.load(MAKER).stage == Stage.LABEL_REVIEW
+    monkeypatch.undo()
+    retried = waiting.close(task_id, {"fssai_verified": "yes"})  # trying again only closes the task
+    assert retried.status_code == 303 and waiting.handoffs.waiting() == []
+
+
+def test_a_form_for_a_task_that_changed_is_refused(waiting):
+    task_id = waiting.open_task()
+    hidden = waiting.form(task_id) | {"case": "another-case"}
+    page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
+    assert page.status_code == 409 and len(waiting.handoffs.waiting()) == 1

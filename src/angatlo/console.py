@@ -89,6 +89,7 @@ class _Outcome:
 
     done: threading.Event = field(default_factory=threading.Event)
     error: str = ""  # the error type when it failed
+    case_updated: bool = False  # her case took the helper's answer, even if the task was not then marked closed
 
 
 def create_console(console: Console, port: int) -> FastAPI:
@@ -142,6 +143,9 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task.", status_code=404)
         if found.resolved_at:
             return RedirectResponse(f"/?closed={handoff_id}&already=1", status_code=303)
+        if (submitted.get("case"), submitted.get("kind")) != (found.case_id, found.kind):  # not the task on her page
+            return page(request, "task.html", 409, **_task_context(
+                console, found, ["This task changed after the page was opened. Check it again, then save."]))
         form = form_for(found.kind, found.detail)
         facts, problems = read_form(form, submitted, console.clock().astimezone(INDIA).date())
         if problems:
@@ -158,9 +162,10 @@ def create_console(console: Console, port: int) -> FastAPI:
         if not outcome.done.wait(console.close_wait_seconds):
             return RedirectResponse(f"/?sent={handoff_id}", status_code=303)
         if outcome.error:
-            return page(request, "task.html", 502, **_task_context(
-                console, found, [f"It could not be closed ({outcome.error}). Nothing was saved: try again."],
-                submitted))
+            problem = (f"Her case was updated, but the task could not be marked closed ({outcome.error}). Try again: "
+                       "her case will not take the answer twice." if outcome.case_updated else
+                       f"It could not be closed ({outcome.error}). Nothing was saved: try again.")
+            return page(request, "task.html", 502, **_task_context(console, found, [problem], submitted))
         return RedirectResponse(f"/?closed={handoff_id}", status_code=303)
 
     return app
@@ -224,20 +229,32 @@ class ConsoleServer:
 
 
 def _apply(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, str], outcome: _Outcome) -> None:
-    """In her queue: tell her case, then close the task. A task closed meanwhile (a second click) is left
-    alone; a failure leaves it open, to try again. Rows of one kind for one case are one task to her case,
-    which tracks each kind once (agent/core.py), so they close together."""
+    """In her queue: tell her case, then close the task.
+
+    The rows closed are the ones of this kind open before her case took the answer: her case tracks each
+    kind once (agent/core.py), and a row it opens meanwhile, say a listing check that fails again, is a new
+    task the helper must still see. A task closed meanwhile (a second click) is left alone. A failure leaves
+    it open, to try again; her case ignores an answer it already took, so trying again only closes it."""
     try:
         current = console.handoffs.get(task.id)
-        if current is None or current.resolved_at:
+        if current is None or current.resolved_at or (current.case_id, current.kind) != (task.case_id, task.kind):
             return
+        covered = console.handoffs.open_ids(task.case_id, task.kind)
         if maker_id:
             console.runtime.resolve_handoff(maker_id, task.kind, facts)
-        if console.handoffs.resolve(task.case_id, task.kind):
-            console.audit.record(task.case_id, "helper", f"closed:{task.kind}")
+            outcome.case_updated = True
+        closed = console.handoffs.close(covered)
     except Exception as error:  # logged here with its kind; the page shows the error type
         outcome.error = type(error).__name__
         LOG.error("a helper task could not be closed", extra={"kind": task.kind, "error": outcome.error})
+        outcome.done.set()
+        return
+    try:
+        if closed:
+            console.audit.record(task.case_id, "helper", f"closed:{task.kind}")
+    except ServiceError as error:  # the task is closed; only its line in her timeline is missing
+        LOG.warning("a closed helper task was not written to the timeline", extra={"kind": task.kind,
+                                                                                  "error": type(error).__name__})
     finally:
         outcome.done.set()
 

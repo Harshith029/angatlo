@@ -307,16 +307,19 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     again.close()
 
 
-def test_a_helper_closes_every_open_task_of_one_kind_for_one_case(database):
+def test_a_helper_closes_the_rows_that_were_open_and_never_one_opened_later(database):
     handoffs = SqliteHandoffs(database, clock=lambda: T0)
-    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
-    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})  # opened again before anyone closed it
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # opened again before anyone closed it
     handoffs.open("c1", "maker_asked", {})
-    handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
-    assert handoffs.resolve("c1", "verify_fssai") == 2
-    assert handoffs.resolve("c1", "verify_fssai") == 0  # a second click changes nothing
-    assert sorted((task.case_id, task.kind) for task in handoffs.waiting()) == [("c1", "maker_asked"),
-                                                                              ("c2", "verify_fssai")]
+    handoffs.open("c2", "listing_error", {"errors": "seller_profile"})
+    covered = handoffs.open_ids("c1", "listing_error")
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # the check failed again meanwhile
+    assert handoffs.close(covered) == 2
+    assert handoffs.close(covered) == 0  # a second click changes nothing
+    assert handoffs.close([]) == 0
+    assert sorted((task.case_id, task.kind) for task in handoffs.waiting()) == [
+        ("c1", "listing_error"), ("c1", "maker_asked"), ("c2", "listing_error")]
 
 
 def test_a_task_is_found_by_its_number_open_or_closed(database):
@@ -324,7 +327,7 @@ def test_a_task_is_found_by_its_number_open_or_closed(database):
     handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
     [task] = handoffs.waiting()
     assert handoffs.get(task.id) == task and task.resolved_at == ""
-    handoffs.resolve("c1", "verify_fssai")
+    handoffs.close([task.id])
     assert handoffs.get(task.id).resolved_at.startswith("2026-12-03T05:00")
     assert handoffs.get(task.id + 100) is None
 

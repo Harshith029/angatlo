@@ -415,3 +415,24 @@ def test_the_helper_console_gets_its_own_port_never_the_bots():
     assert Settings.from_env(FULL_ENV | {"ANGATLO_CONSOLE_PORT": "8101"}).console_port == 8101
     with pytest.raises(ConfigError, match="ANGATLO_CONSOLE_PORT"):
         Settings.from_env(FULL_ENV | {"ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8100"})
+
+
+def test_when_a_background_job_cannot_start_the_ones_already_started_are_stopped():
+    events = []
+
+    class Job:
+        def __init__(self, name: str, fails: bool = False) -> None:
+            self.name, self.fails = name, fails
+
+        def start(self):
+            events.append(f"{self.name} started")
+            if self.fails:
+                raise RuntimeError("the port is in use")
+
+        def stop(self):
+            events.append(f"{self.name} stopped")
+
+    app = create_app(SETTINGS, Flaky(failures=0), worker=RunNow(), background=(Job("timers"), Job("console", True)))
+    with pytest.raises(RuntimeError, match="port"), TestClient(app):
+        pass
+    assert events == ["timers started", "console started", "timers stopped"]

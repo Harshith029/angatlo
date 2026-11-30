@@ -95,10 +95,17 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         resume()
-        for job in background:
-            job.start()
+        started: list[Background] = []
+        try:
+            for job in background:
+                job.start()
+                started.append(job)
+        except BaseException:  # a job that could not start: stop the ones that did, so none outlives the server
+            for job in reversed(started):
+                await asyncio.to_thread(job.stop)
+            raise
         yield
-        for job in reversed(background):
+        for job in reversed(started):
             await asyncio.to_thread(job.stop)
         if own_worker is not None:
             await asyncio.to_thread(own_worker.close)  # finish the queued messages before exiting
