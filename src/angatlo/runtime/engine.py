@@ -132,6 +132,12 @@ class Runtime:
     def fire_timer(self, maker_id: str, name: str) -> None:
         self._external(maker_id, TimerFired(name))
 
+    def give_up(self, inbound: Inbound) -> None:
+        """Her message failed and will not run again: ask her to send it again, so it is never lost unseen."""
+        with self._lock(inbound.maker_id):
+            case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
+            self._say(case, Say("try_again"), audit=True)
+
     def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None:
         """A café helper finished a handoff, with any facts they checked or entered."""
         self._external(maker_id, HelperResolved(kind, MappingProxyType(dict(facts))))

@@ -2,6 +2,8 @@
 import runpy
 import sys
 
+from pathlib import Path
+
 import pytest
 from label_photos import label_photo
 
@@ -17,6 +19,24 @@ def test_it_measures_every_photo_in_a_folder_and_says_what_the_maker_would_hear(
     assert set(lines) == {"blurry.JPG", "sharp.jpg"}
     assert lines["sharp.jpg"].endswith("ok") and "1600x1200" in lines["sharp.jpg"]
     assert lines["blurry.JPG"].endswith("blurry")
+
+
+def test_a_folder_that_cannot_be_listed_is_named_and_the_others_still_measured(tmp_path, capsys, monkeypatch):
+    locked, good = tmp_path / "locked", tmp_path / "good"
+    locked.mkdir()
+    good.mkdir()
+    (good / "front.jpg").write_bytes(label_photo())
+    listed = Path.iterdir
+
+    def iterdir(self):
+        if self == locked:
+            raise PermissionError("access is denied")
+        return listed(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    main([str(locked), str(good)])
+    out = capsys.readouterr().out
+    assert "could not be listed (PermissionError)" in out and "front.jpg" in out
 
 
 def test_it_runs_as_a_module(tmp_path, capsys, monkeypatch):

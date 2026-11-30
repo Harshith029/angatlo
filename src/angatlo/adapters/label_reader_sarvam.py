@@ -3,11 +3,15 @@
 Shapes follow docs.sarvam.ai (checked 29 Nov 2026):
 - POST /doc-ai/v1/job/extract (multipart): her photos as one flat ZIP of pages (01.jpg, 02.png...,
   read in name order), the shared schema as a JSON string, language, output_format=json and
-  mode=basic (Rs 1 a page; advanced costs Rs 2.50). An Idempotency-Key makes a resubmitted job, after
-  a timeout say, return the same job instead of charging again.
-- GET /doc-ai/v1/job/{id}/status, until completed, partially_completed, failed, rejected or cancelled;
-- GET /doc-ai/v1/job/{id}/results: `result` holds the fields, `annotations` a confidence for each.
-A field read with a confidence under 0.6 counts as unreadable, so a shaky reading cannot pass.
+  mode=basic (Rs 1 a page; advanced costs Rs 2.50). Extract takes no instructions of its own, so the
+  shared reading rules travel as the schema's description. An Idempotency-Key makes a resubmitted
+  job, after a timeout say, return the same job instead of charging again.
+- GET /doc-ai/v1/job/{id}/status, until completed, partially_completed, failed, rejected or cancelled.
+  Only completed gives a reading: partially_completed means some photos failed, and their fields would
+  look missing rather than unread.
+- GET /doc-ai/v1/job/{id}/results: `result` holds the fields, and `annotations` mirrors it with a
+  confidence at every leaf. A field read with a confidence under 0.6, in any of its parts, counts as
+  unreadable, so a shaky reading cannot pass.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
@@ -29,6 +34,7 @@ from PIL import Image
 from angatlo.adapters.http import Sleep, base_type, call, json_body
 from angatlo.adapters.label_reader import (
     FIELDS,
+    INSTRUCTIONS,
     REPLY_LIMIT,
     ReadingError,
     check_photos,
@@ -44,8 +50,9 @@ DOC_AI = "https://api.sarvam.ai/doc-ai/v1"
 TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 ACCEPTED = ("image/jpeg", "image/png", "image/webp")  # WebP is turned into JPEG: Sarvam does not take it
 ATTEMPTS = 2  # an unusable result is tried once more as a new job, then a helper takes over (ADR 0001)
-FINISHED = frozenset({"completed", "partially_completed"})
-ENDED = FINISHED | {"failed", "rejected", "cancelled"}
+FINISHED = frozenset({"completed"})
+ENDED = FINISHED | {"partially_completed", "failed", "rejected", "cancelled"}
+MAX_NESTING = 8  # levels of an annotation searched for confidences; the schema nests at most 4
 FIRST_PAUSE, PAUSE_GROWTH, LONGEST_PAUSE = 1.0, 1.5, 5.0  # seconds between status checks
 SCHEMA_VERSION = "angatlo-label-1"  # in the idempotency key: a changed schema must be a new job
 _JOB_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -64,7 +71,8 @@ class SarvamReaderConfig:
 
 
 class SarvamLabelReader:
-    """The LabelReader port. Safe to share between threads; it holds no state between reads."""
+    """The LabelReader port. Safe to share between threads. Its only state is the keys of jobs that
+    ended without a reading, so that reading the same photos again starts a new job."""
 
     def __init__(self, config: SarvamReaderConfig, http: httpx.Client | None = None, sleep: Sleep = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -74,6 +82,9 @@ class SarvamLabelReader:
         self._sleep = sleep
         self._clock = clock
         self._auth = {"api-subscription-key": config.api_key}
+        self._schema = sarvam_schema()
+        self._retired: set[str] = set()
+        self._guard = threading.Lock()
 
     def close(self) -> None:
         if self._owns_http:
@@ -83,18 +94,27 @@ class SarvamLabelReader:
         check_photos(photos, ACCEPTED)
         pages = zip_pages(photos)
         for attempt in range(1, ATTEMPTS + 1):
-            found = self._finished_job(self._submit(pages, attempt))
+            key = self._key(pages, attempt)
+            found = self._finished_job(self._submit(pages, key), key)
             try:
                 return reading_from_reply(found.get("result"), doubtful=self._doubtful(found.get("annotations")))
             except ReadingError as error:
                 LOG.warning("unusable label reading", extra={"error": type(error).__name__, "attempt": attempt})
         raise PermanentError(f"{SERVICE}: no usable reading after {ATTEMPTS} tries")
 
-    def _submit(self, pages: bytes, attempt: int) -> str:
-        schema = json.dumps(reading_schema())
+    def _key(self, pages: bytes, attempt: int) -> str:
+        """The Idempotency-Key. The same photos and request give the same key, so a resubmission whose
+        outcome is unknown (a timeout, say) brings back its job instead of paying for a second one. A key
+        whose job ended without a reading is retired: it would only bring that job back."""
         job = f"{SCHEMA_VERSION}:{self._config.language}:{self._config.mode}:{attempt}"
-        key = hashlib.sha256(pages + schema.encode() + job.encode()).hexdigest()
-        form = {"schema": schema, "language": self._config.language, "output_format": "json",
+        key = hashlib.sha256(pages + self._schema.encode() + job.encode()).hexdigest()
+        with self._guard:
+            while key in self._retired:
+                key = hashlib.sha256(f"{key}:again".encode()).hexdigest()
+        return key
+
+    def _submit(self, pages: bytes, key: str) -> str:
+        form = {"schema": self._schema, "language": self._config.language, "output_format": "json",
                 "mode": self._config.mode}
         reply = json_body(self._call("POST", "/job/extract", data=form, files={"file": ("label.zip", pages,
                                                                                          "application/zip")},
@@ -104,9 +124,11 @@ class SarvamLabelReader:
             raise PermanentError(f"{SERVICE}: the job was not given a usable id")
         return job_id
 
-    def _finished_job(self, job_id: str) -> dict[str, Any]:
+    def _finished_job(self, job_id: str, key: str) -> dict[str, Any]:
         status = self._wait(job_id)
         if status not in FINISHED:
+            with self._guard:
+                self._retired.add(key)
             error = PermanentError if status == "rejected" else TemporaryError
             raise error(f"{SERVICE}: the job ended {status}")
         return json_body(self._call("GET", f"/job/{job_id}/results"), SERVICE)
@@ -129,14 +151,15 @@ class SarvamLabelReader:
     def _doubtful(self, annotations: object) -> set[str]:
         """The fields Sarvam read with less confidence than we accept.
 
-        A key may name a field ("fssai_number") or a part of one ("additives[0].ins"), and a confidence
+        A key may name a field ("fssai_number") or a part of one ("additives[0].ins"). A list or an
+        object field carries a confidence for each of its parts, and the lowest one counts. A confidence
         may come as a number or as text. If no field has a confidence the check cannot run, and that is
         logged as a warning, so a change on Sarvam's side shows in the bake-off instead of passing quietly.
         """
         names, rated = {item.name for item in FIELDS}, {}
         for key, note in annotations.items() if isinstance(annotations, Mapping) else ():
             field_name = _FIELD_NAME.match(str(key))
-            confidence = _confidence(note.get("confidence")) if isinstance(note, Mapping) else None
+            confidence = _lowest_confidence(note)
             if field_name and field_name.group(0) in names and confidence is not None:
                 name = field_name.group(0)
                 rated[name] = min(confidence, rated.get(name, 1.0))  # a field is as sure as its least sure part
@@ -147,6 +170,35 @@ class SarvamLabelReader:
     def _call(self, method: str, path: str, **request: Any) -> httpx.Response:
         options = {"timeout": TIMEOUT, "headers": self._auth, "max_bytes": REPLY_LIMIT} | request
         return call(self._http, method, f"{DOC_AI}{path}", service=SERVICE, sleep=self._sleep, **options)
+
+
+def sarvam_schema() -> str:
+    """The schema as Sarvam gets it: the shared one, with the shared reading rules as its description."""
+    return json.dumps(reading_schema() | {"description": INSTRUCTIONS})
+
+
+def request_setup(config: SarvamReaderConfig) -> str:
+    """What a reading was asked with, without the key. A saved reading made with other settings is
+    read again in the bake-off."""
+    schema = hashlib.sha256(sarvam_schema().encode()).hexdigest()[:12]
+    return f"{config.language} {config.mode} min-confidence {config.min_confidence} schema {schema}"
+
+
+def _lowest_confidence(note: object, depth: int = 0) -> float | None:
+    """The lowest confidence in a field's annotation: its own, or its parts' when the field is a list
+    or an object, such as the additives. Sources are skipped: their numbers are places on the page."""
+    if depth > MAX_NESTING:
+        return None
+    if isinstance(note, Mapping):
+        found = [_confidence(note.get("confidence"))]
+        found += [_lowest_confidence(value, depth + 1) for key, value in note.items()
+                  if key not in ("confidence", "sources")]
+    elif isinstance(note, list):
+        found = [_lowest_confidence(item, depth + 1) for item in note]
+    else:
+        return None
+    numbers = [number for number in found if number is not None]
+    return min(numbers) if numbers else None
 
 
 def zip_pages(photos: Sequence[Media]) -> bytes:

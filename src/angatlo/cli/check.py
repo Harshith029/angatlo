@@ -4,8 +4,9 @@
 
 It never prints a key. First it says, for each one, whether it is filled in and well formed. Then it
 asks each service one free question with it:
-- WhatsApp: the test number's details, which proves the token and the phone number ID; then the same
-  with a proof made from the app secret, which Meta accepts only if the secret belongs to the token's app;
+- WhatsApp: the test number's details, with a proof made from the app secret. That one call proves the
+  token, the phone number ID and the secret, and works for an app set to require the proof. If Meta
+  refuses it with code 100, the call is made again without the proof to tell which one is wrong;
 - Sarvam: its Document AI capabilities, which only a valid key may see;
 - Gemini: the model's details, which proves the key and the model name.
 --offline skips those calls.
@@ -119,24 +120,39 @@ def _whatsapp(values: Mapping[str, str], http: httpx.Client) -> list[Result]:
         return [Result(False, "WhatsApp", "not tried: fill in the token and the phone number ID first")]
     version = _usable(values, "WHATSAPP_GRAPH_VERSION") or "v26.0"
     url, auth = f"{GRAPH}/{version}/{number_id}", {"Authorization": f"Bearer {token}"}
-    try:
-        reply = json_body(_ask(http, url, "WhatsApp", auth, {"fields": "display_phone_number,verified_name"}),
-                          "WhatsApp")
-    except ServiceError as error:
-        return [Result(False, "WhatsApp token and phone number ID", _advice(error, WHATSAPP_ADVICE, "WhatsApp"))]
-    number = reply.get("display_phone_number") if isinstance(reply.get("display_phone_number"), str) else "a number"
-    results = [Result(True, "WhatsApp token and phone number ID", f"they work: Meta knows the test number {number}")]
+    asked = {"fields": "display_phone_number,verified_name"}
     secret = _usable(values, "WHATSAPP_APP_SECRET")
-    if secret:
-        proof = hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()
-        try:
-            _ask(http, url, "WhatsApp", auth, {"fields": "id", "appsecret_proof": proof})
-            results.append(Result(True, "WhatsApp app secret", "it belongs to the app that made the token"))
-        except ServiceError as error:
-            wrong = {"100": "Meta did not accept it for this token: copy it again from App settings > Basic "
-                            "(WhatsApp point 8)"}
-            results.append(Result(False, "WhatsApp app secret", _advice(error, wrong, "WhatsApp")))
+    # An app set to "Require App Secret" refuses any call without the proof, so the first call carries it.
+    proof = {"appsecret_proof": hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()} if secret else {}
+    try:
+        reply = json_body(_ask(http, url, "WhatsApp", auth, asked | proof), "WhatsApp")
+    except ServiceError as error:
+        if proof and _code(error) == "100":  # the number, the token's reach, or the secret: ask without the proof
+            return _whatsapp_without_proof(http, url, auth, asked)
+        return [Result(False, "WhatsApp token and phone number ID", _advice(error, WHATSAPP_ADVICE, "WhatsApp"))]
+    results = [_number_known(reply)]
+    if proof:
+        results.append(Result(True, "WhatsApp app secret", "it belongs to the app that made the token"))
     return results
+
+
+def _whatsapp_without_proof(http: httpx.Client, url: str, auth: Mapping[str, str],
+                            asked: Mapping[str, str]) -> list[Result]:
+    """Meta refused the call with the secret's proof. If the same call works without it, the secret is wrong."""
+    try:
+        reply = json_body(_ask(http, url, "WhatsApp", auth, asked), "WhatsApp")
+    except ServiceError as error:
+        advice = {"100": WHATSAPP_ADVICE["100"] + ", and the app secret (WhatsApp point 8)"}
+        return [Result(False, "WhatsApp token and phone number ID", _advice(error, WHATSAPP_ADVICE | advice,
+                                                                           "WhatsApp"))]
+    return [_number_known(reply), Result(False, "WhatsApp app secret", "Meta did not accept it for this token: copy "
+                                                                     "it again from App settings > Basic "
+                                                                     "(WhatsApp point 8)")]
+
+
+def _number_known(reply: Mapping[str, object]) -> Result:
+    number = reply.get("display_phone_number") if isinstance(reply.get("display_phone_number"), str) else "a number"
+    return Result(True, "WhatsApp token and phone number ID", f"they work: Meta knows the test number {number}")
 
 
 def _sarvam(values: Mapping[str, str], http: httpx.Client) -> list[Result]:
@@ -176,6 +192,12 @@ def _usable(values: Mapping[str, str], name: str) -> str:
     """The value, if it is filled in and well formed; only those are ever sent anywhere."""
     value = values.get(name, "").strip()
     return value if value and ALL_FORMATS[name].fullmatch(value) else ""
+
+
+def _code(error: ServiceError) -> str:
+    """The service's own error code, as the HTTP helper puts it in the message ("(code 190)")."""
+    found = _CODE.search(str(error))
+    return found.group(1) if found else ""
 
 
 def _advice(error: ServiceError, by_code: Mapping[str, str], service: str) -> str:

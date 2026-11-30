@@ -31,13 +31,13 @@ Claude is building the code. These are the things only you can do, because they 
 - On an iPhone, first set Settings > Camera > Formats to Most Compatible, so the photos save as JPEG. HEIC photos cannot be read.
 - Don't photograph people, bills or ID cards.
 - Keep the photos in a private shared folder, never on GitHub.
-- Also copy them into one folder on the laptop. The photo check is tuned on them, so that it never sends a good photo back.
+- Also copy them into one folder on the laptop. The photo check is tuned on them. It can still send back a photo that is readable, so look at any photo it sends back before you take it again.
 
 ## 5. Blind grading (5 labels by 2 December, 15 by 8 December)
 - Two teammates grade each label's 15 items (fine / missing / unclear) **from the photos alone**, before seeing any AI result.
 - The sheets:
   - Put each label's photos in a folder of its own inside one folder, for example `bakeoff\label-01\`, `bakeoff\label-02\`.
-  - Then `python -m angatlo.cli.bakeoff template bakeoff` writes two sheets there. They open in Excel or Google Sheets.
+  - Then, in PowerShell from the `angatlo` folder, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.bakeoff template C:\angatlo-labels\bakeoff`, giving the folder that holds the label folders. It writes two sheets there, which open in Excel or Google Sheets.
   - `labels.csv`: write each label's product type (pickle, spice_mix, snack...) and whether it has a single ingredient.
   - `grades.csv`: one row per item. The first grader fills `grader_a` and the second `grader_b`, each with fine, missing or unclear (f, m or u is enough). Where the two disagree, decide together and write it in `agreed`.
   - What counts as fine, missing or unclear for each item is in [the grading guide](docs/grading-guide.md).

@@ -10,6 +10,7 @@ from test_whatsapp import MAKER, TEXT, signed, webhook
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.intake import RateLimit
 from angatlo.runtime.fakes import FakeWorld
+from angatlo.runtime.ports import Inbound, InboundKind, TemporaryError
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
 
@@ -36,9 +37,39 @@ class Full:
         return False
 
 
-class Broken:
+class Flaky:
+    """A runtime that fails `failures` times with `error`, then works; it notes the messages given up."""
+
+    def __init__(self, failures: int, error: Exception | None = None) -> None:
+        self.failures, self.error = failures, error or TemporaryError("Sarvam: HTTP 503")
+        self.calls, self.given_up = 0, []
+
     def handle(self, inbound):
-        raise RuntimeError("boom")
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise self.error
+
+    def give_up(self, inbound):
+        self.given_up.append(inbound.message_id)
+
+
+class Broken(Flaky):
+    def __init__(self) -> None:
+        super().__init__(failures=10**6, error=RuntimeError("boom"))
+
+
+class FullOnce:
+    """Has no room for the second message it is given, then room for everything."""
+
+    def __init__(self) -> None:
+        self.offered = 0
+
+    def submit(self, key, task):
+        self.offered += 1
+        if self.offered == 2:
+            return False
+        task()
+        return True
 
 
 def server(limiter=None) -> tuple[TestClient, FakeWorld]:
@@ -136,10 +167,64 @@ def test_when_too_much_is_waiting_meta_is_asked_to_deliver_again():
 
 
 def test_a_message_that_fails_in_the_background_is_logged_and_meta_still_gets_200(caplog):
-    client = TestClient(create_app(SETTINGS, Broken(), worker=RunNow()))
+    runtime = Broken()
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), sleep=lambda _: None))
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 200
     assert "background message failed" in caplog.text
+    assert runtime.calls == 1 and runtime.given_up == [TEXT["id"]]  # a bug fails the same way again: no retry
+
+
+def test_a_message_that_fails_for_a_moment_is_run_again():
+    runtime, pauses = Flaky(failures=2), []
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), sleep=pauses.append))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert runtime.calls == 3 and pauses == [2.0, 8.0] and runtime.given_up == []
+
+
+def test_a_message_that_keeps_failing_is_given_up_so_she_is_asked_to_send_it_again():
+    runtime = Flaky(failures=10)
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), sleep=lambda _: None))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert runtime.calls == 3 and runtime.given_up == [TEXT["id"]]
+
+
+def test_when_even_telling_her_fails_the_failure_is_logged(caplog):
+    class Mute(Broken):
+        def give_up(self, inbound):
+            raise TemporaryError("WhatsApp: HTTP 503")
+
+    client = TestClient(create_app(SETTINGS, Mute(), worker=RunNow(), sleep=lambda _: None))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert "could not ask her to send it again" in caplog.text
+
+
+def test_giving_up_tells_her_to_send_her_message_again():
+    world = FakeWorld(clock=lambda: NOW)
+    world.runtime.handle(Inbound("wamid.T1", MAKER, InboundKind.TEXT, text="hi"))
+    world.runtime.give_up(Inbound("wamid.T2", MAKER, InboundKind.TEXT, text="hello"))
+    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent", "try_again"]
+
+
+def test_a_deferred_delivery_does_not_use_up_her_rate_limit_or_run_twice():
+    world = FakeWorld(clock=lambda: NOW)
+    client = TestClient(create_app(SETTINGS, world.runtime, worker=FullOnce(), limiter=RateLimit(limit=2)))
+    body = json.dumps(webhook(TEXT, TEXT | {"id": "wamid.T2"})).encode()
+    assert post(client, body, signed(body)).status_code == 503  # the second message found no room
+    assert post(client, body, signed(body)).status_code == 200  # Meta's second delivery of the same batch
+    assert events(world) == ["TextIn", "TextIn"]
+
+
+def test_messages_for_another_business_number_are_ignored():
+    client, world = server()
+    payload = webhook(TEXT)
+    payload["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "9999999999"
+    body = json.dumps(payload).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert events(world) == []
 
 
 def test_the_real_worker_handles_the_message_before_the_server_stops():

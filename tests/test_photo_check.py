@@ -85,6 +85,15 @@ def test_a_big_jpeg_is_counted_after_its_cheap_reduced_decode(monkeypatch):
     assert problem(label_photo(4000, 3000)) == ""  # draft() decodes it at 2000x1500, 3 MP, which fits
 
 
+def test_a_phone_photo_with_depth_data_is_judged_by_its_main_picture():
+    main = Image.open(io.BytesIO(label_photo())).convert("RGB")
+    depth = main.convert("L").resize((main.width // 4, main.height // 4)).convert("RGB")
+    buffer = io.BytesIO()
+    main.save(buffer, "MPO", save_all=True, append_images=[depth])
+    assert Image.open(io.BytesIO(buffer.getvalue())).format == "MPO"  # two pictures in one JPEG file
+    assert problem(buffer.getvalue()) == ""  # a sharp photo, not "unreadable"
+
+
 def test_an_animation_is_not_a_photo():
     frames = [Image.open(io.BytesIO(label_photo(blur=blur))) for blur in (0, 3)]
     buffer = io.BytesIO()

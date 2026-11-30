@@ -79,8 +79,9 @@ def valid_signature(body: bytes, header: str | None, app_secret: str) -> bool:
     return hmac.compare_digest(header.removeprefix("sha256=").encode(), expected.encode())
 
 
-def parse_webhook(payload: object) -> tuple[Inbound, ...]:
-    """The makers' messages in one webhook call; delivery receipts and other events give none."""
+def parse_webhook(payload: object, phone_number_id: str = "") -> tuple[Inbound, ...]:
+    """The makers' messages in one webhook call; delivery receipts and other events give none. Given
+    our phone number ID, messages sent to any other number of the same business account are left out."""
     if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
         return ()
     found: list[Inbound] = []
@@ -88,7 +89,10 @@ def parse_webhook(payload: object) -> tuple[Inbound, ...]:
         for change in _objects(entry.get("changes")):
             if change.get("field") != "messages":
                 continue
-            for message in _objects(_part(change, "value").get("messages")):
+            value = _part(change, "value")
+            if phone_number_id and _text(_part(value, "metadata").get("phone_number_id")) != phone_number_id:
+                continue
+            for message in _objects(value.get("messages")):
                 inbound = _inbound(message)
                 if inbound is not None:
                     found.append(inbound)

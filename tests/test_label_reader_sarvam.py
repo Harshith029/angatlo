@@ -10,7 +10,7 @@ from mock_http import Recorder
 from PIL import Image
 from test_label_reader import SAMBAR_REPLY
 
-from angatlo.adapters.label_reader import reading_schema
+from angatlo.adapters.label_reader import INSTRUCTIONS, reading_schema
 from angatlo.adapters.label_reader_sarvam import SarvamLabelReader, SarvamReaderConfig, zip_pages
 from angatlo.runtime.ports import Media, PermanentError, TemporaryError
 
@@ -59,7 +59,7 @@ def test_the_photos_go_as_one_ordered_zip_with_the_shared_schema():
     submit = recorder.requests[0]
     assert str(submit.url) == "https://api.sarvam.ai/doc-ai/v1/job/extract"
     assert submit.headers["api-subscription-key"] == "test-key"
-    assert json.loads(field(submit, "schema")) == reading_schema()
+    assert json.loads(field(submit, "schema")) == reading_schema() | {"description": INSTRUCTIONS}
     sent = (field(submit, "language"), field(submit, "output_format"), field(submit, "mode"))
     assert sent == ("en-IN", "json", "basic")
     assert b'filename="label.zip"' in submit.content and b"Content-Type: application/zip" in submit.content
@@ -105,7 +105,7 @@ def test_a_job_still_running_at_the_deadline_is_temporary():
 
 
 @pytest.mark.parametrize("status, error", [("failed", TemporaryError), ("cancelled", TemporaryError),
-                                           ("rejected", PermanentError)])
+                                           ("partially_completed", TemporaryError), ("rejected", PermanentError)])
 def test_a_job_that_ends_without_a_result(status, error):
     reader, _, _ = sarvam(SUBMITTED, httpx.Response(200, json={"status": status}))
     with pytest.raises(error):
@@ -129,6 +129,56 @@ def test_a_reply_with_no_confidences_warns_that_the_check_did_not_run(caplog):
     reader, _, _ = sarvam(SUBMITTED, DONE, results())
     reader.read([FRONT])
     assert "confidence check did not run" in caplog.text
+
+
+def test_a_doubtful_part_inside_a_list_field_makes_the_field_unreadable():
+    box = {"page_num": 1, "bbox_norm": [0.01, 0.02, 0.3, 0.4]}  # small numbers, but places on the page
+    annotations = {"fssai_number": {"confidence": 0.95, "sources": [box]},
+                   "additives": [{"functional_class": {"confidence": 0.9, "sources": [box]},
+                                  "ins": {"confidence": 0.2, "sources": [box]}}]}
+    reply = httpx.Response(200, json={"type": "extract", "job_id": JOB, "status": "completed",
+                                      "result": SAMBAR_REPLY, "annotations": annotations})
+    reader, _, _ = sarvam(SUBMITTED, DONE, reply)
+    assert reader.read([FRONT]).unreadable == ("additives",)
+
+
+def test_only_confidence_fields_count_and_nesting_past_the_schema_is_ignored(caplog):
+    too_deep: object = {"confidence": 0.1}
+    for _ in range(12):
+        too_deep = [too_deep]
+    annotations = {"fssai_number": 0.1, "batch": too_deep}  # a bare number is not a {confidence} leaf
+    reply = httpx.Response(200, json={"type": "extract", "job_id": JOB, "status": "completed",
+                                      "result": SAMBAR_REPLY, "annotations": annotations})
+    reader, _, _ = sarvam(SUBMITTED, DONE, reply)
+    assert reader.read([FRONT]).unreadable == ()
+    assert "confidence check did not run" in caplog.text
+
+
+def test_a_job_that_read_only_some_pages_gives_no_reading():
+    reader, recorder, _ = sarvam(SUBMITTED, httpx.Response(200, json={"status": "partially_completed"}))
+    with pytest.raises(TemporaryError, match="partially_completed"):
+        reader.read([FRONT, BACK])
+    assert not any(request.url.path.endswith("/results") for request in recorder.requests)
+
+
+def test_after_a_job_fails_the_next_read_starts_a_new_job():
+    reader, recorder, _ = sarvam(SUBMITTED, httpx.Response(200, json={"status": "failed"}), SUBMITTED, DONE,
+                                 results())
+    with pytest.raises(TemporaryError):
+        reader.read([FRONT])
+    assert reader.read([FRONT]).fssai_number == "20123456789012"
+    first, second = (request.headers["idempotency-key"] for request in recorder.requests if request.method == "POST")
+    assert first != second  # the same key would only bring back the failed job
+
+
+def test_a_job_whose_outcome_is_unknown_is_asked_for_again_under_the_same_key():
+    config = SarvamReaderConfig(api_key="k", deadline_seconds=0.5)
+    reader, recorder, _ = sarvam(SUBMITTED, RUNNING, SUBMITTED, DONE, results(), config=config)
+    with pytest.raises(TemporaryError, match="still running"):
+        reader.read([FRONT])
+    reader.read([FRONT])
+    first, second = (request.headers["idempotency-key"] for request in recorder.requests if request.method == "POST")
+    assert first == second  # it may still finish, so Sarvam must not start and charge a second job
 
 
 def test_the_submission_key_changes_with_the_mode_and_the_language():

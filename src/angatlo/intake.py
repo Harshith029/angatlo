@@ -41,10 +41,41 @@ class RateLimit:
                 self._forget_idle(now)
             return True
 
+    def refund(self, maker_id: str) -> None:
+        """Give back the last message counted for her, when it was not taken after all."""
+        with self._guard:
+            recent = self._recent.get(maker_id)
+            if recent:
+                recent.pop()
+
     def _forget_idle(self, now: float) -> None:
         idle = [maker for maker, times in self._recent.items() if now - times[-1] >= self._window]
         for maker in idle:
             del self._recent[maker]
+
+
+class RecentIds:
+    """The ids of the messages already taken, so a batch Meta delivers again after a 503 is neither run
+    nor counted twice. It keeps the newest `limit` ids."""
+
+    def __init__(self, limit: int = 50_000) -> None:
+        self._limit = limit
+        self._order: deque[str] = deque()
+        self._ids: set[str] = set()
+        self._guard = threading.Lock()
+
+    def seen(self, message_id: str) -> bool:
+        with self._guard:
+            return message_id in self._ids
+
+    def add(self, message_id: str) -> None:
+        with self._guard:
+            if message_id in self._ids:
+                return
+            self._ids.add(message_id)
+            self._order.append(message_id)
+            if len(self._order) > self._limit:
+                self._ids.discard(self._order.popleft())
 
 
 class KeyedWorker:

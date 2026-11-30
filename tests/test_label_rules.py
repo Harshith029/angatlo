@@ -327,6 +327,12 @@ def test_a_class_before_a_bracketed_note_still_declares_the_additive():
     assert finding(reading, "additives").status == Status.PRESENT
 
 
+def test_additives_cannot_pass_when_the_ingredients_could_not_be_read():
+    reading = replace(GOOD_LABEL, ingredients=("Salt", "Chilli"), additives=(), unreadable=("ingredients",))
+    f = finding(reading, "additives")
+    assert f.status == Status.UNCLEAR and f.retake
+
+
 def test_lactic_acid_bacteria_are_not_an_additive():
     reading = replace(GOOD_LABEL, ingredients=("Rice", "Black gram", "Lactic acid bacteria", "Salt"), additives=())
     assert finding(reading, "additives").status == Status.NOT_NEEDED

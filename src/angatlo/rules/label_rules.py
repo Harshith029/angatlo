@@ -104,8 +104,10 @@ class Verdict:
     settled: bool = False  # decided by the product's own facts, so no reading can change it
 
 
-# Items judged from other items' text: allergens are looked for in the ingredients and additives.
-DEPENDS_ON: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({"allergens": ("ingredients", "additives")})
+# Items judged from other items' text: allergens are looked for in the ingredients and the additives,
+# and additives named on their own in the ingredients too.
+DEPENDS_ON: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({
+    "allergens": ("ingredients", "additives"), "additives": ("ingredients",)})
 
 
 def _present_if(value: str, missing_note: str) -> Verdict:

@@ -1,7 +1,7 @@
 """Admitting and running incoming messages: the per-maker rate limit and the per-maker worker queues."""
 import threading
 
-from angatlo.intake import KeyedWorker, RateLimit
+from angatlo.intake import KeyedWorker, RateLimit, RecentIds
 
 WAIT = 5.0  # seconds; generous so a slow CI machine never fails these, while a real hang still ends
 
@@ -40,6 +40,21 @@ def test_idle_makers_are_forgotten_once_many_are_tracked(monkeypatch):
     clock.now = 120.0
     limit.allow("c")  # three tracked: a and b have been idle for a whole window
     assert limit.allow("a")  # a was forgotten, so she starts afresh
+
+
+def test_a_refund_gives_back_the_last_message_counted():
+    limit = RateLimit(limit=1, clock=lambda: 0.0)
+    assert limit.allow("m1")
+    limit.refund("m1")
+    assert limit.allow("m1") and not limit.allow("m1")
+    limit.refund("someone never seen")  # nothing to give back, and no error
+
+
+def test_recent_ids_remember_the_newest_and_forget_the_oldest():
+    recent = RecentIds(limit=2)
+    for message_id in ("a", "b", "b", "c"):
+        recent.add(message_id)
+    assert [recent.seen(message_id) for message_id in ("a", "b", "c")] == [False, True, True]
 
 
 def test_one_makers_messages_run_in_the_order_they_came():

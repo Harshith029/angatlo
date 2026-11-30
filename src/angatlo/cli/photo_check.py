@@ -55,10 +55,13 @@ def _photos(paths: Iterable[Path]) -> list[Path]:
     """The given files, and the photos inside the given folders, in name order."""
     found: list[Path] = []
     for path in paths:
-        if path.is_dir():
-            found.extend(sorted(p for p in path.iterdir() if p.suffix.lower() in PHOTO_SUFFIXES))
-        else:
+        if not path.is_dir():
             found.append(path)
+            continue
+        try:
+            found.extend(sorted(p for p in path.iterdir() if p.suffix.lower() in PHOTO_SUFFIXES))
+        except OSError as error:  # a locked folder, say: name it and measure the rest
+            print(f"{_printable(str(path))}: the folder could not be listed ({type(error).__name__})")
     return found
 
 

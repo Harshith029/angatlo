@@ -12,7 +12,8 @@ prints the report and writes it to FOLDER/bakeoff-report.md.
 Readings are saved to readings-<reader>.json after every label, so a crash or Ctrl-C loses nothing
 that was paid for. A later run sends only the labels whose photos changed, or that failed, so fixing
 a grade and running again costs nothing. `--fresh` sets the saved readings aside (as .bak) and reads
-everything again, and so does any change to the readers' shared instructions.
+everything again, and so does any change to the readers' shared instructions or to a reader's own
+settings, such as GEMINI_MODEL.
 
 The winner wrongly passes the fewest items, then raises the fewest false alarms. A reader that did
 not read every label cannot win: failing is not reading. Everything stays in FOLDER, on this
@@ -35,7 +36,9 @@ from typing import Any
 
 from angatlo.adapters.label_reader import MAX_PHOTOS, contract_version, reading_from_reply
 from angatlo.adapters.label_reader_gemini import GeminiLabelReader
+from angatlo.adapters.label_reader_gemini import request_setup as gemini_setup
 from angatlo.adapters.label_reader_sarvam import SarvamLabelReader
+from angatlo.adapters.label_reader_sarvam import request_setup as sarvam_setup
 from angatlo.cli.reader_keys import ReaderKeys
 from angatlo.evaluation import (
     GradeSheet,
@@ -48,7 +51,7 @@ from angatlo.evaluation import (
     read_label_sheet,
 )
 from angatlo.models import Finding, LabelReading, Product
-from angatlo.rules.items import ITEMS_BY_KEY
+from angatlo.rules.items import ITEM_KEYS, ITEMS_BY_KEY
 from angatlo.rules.label_rules import check_label
 from angatlo.runtime.ports import LabelReader, Media, ServiceError
 from angatlo.settings import ConfigError
@@ -88,7 +91,7 @@ class Outcome:
 
 
 def main(argv: Sequence[str] | None = None, factories: Mapping[str, ReaderFactory] | None = None,
-         env: Mapping[str, str] | None = None) -> int:
+         env: Mapping[str, str] | None = None, setups: Mapping[str, str] | None = None) -> int:
     args = _parser().parse_args(argv)
     folder: Path = args.folder
     if not folder.is_dir():
@@ -96,18 +99,21 @@ def main(argv: Sequence[str] | None = None, factories: Mapping[str, ReaderFactor
     if args.command == "template":
         return _template(folder)
     try:
-        available = dict(factories) if factories is not None else _factories(ReaderKeys.from_env(env))
+        if factories is None:
+            keys = ReaderKeys.from_env(env)
+            factories, setups = _factories(keys), _setups(keys)
     except ConfigError as error:
         return _fail(str(error))
     except OSError as error:
         return _fail(f"the .env file could not be read ({type(error).__name__})")
+    available = dict(factories)
     chosen = args.readers or list(available)
     if not chosen:
         return _fail("no reader has a key: set SARVAM_API_KEY or GEMINI_TEST_API_KEY in .env")
     unknown = [name for name in chosen if name not in available]
     if unknown:
         return _fail(f"no key or no such reader: {', '.join(unknown)}")
-    return _run(folder, {name: available[name] for name in chosen}, fresh=args.fresh)
+    return _run(folder, {name: available[name] for name in chosen}, fresh=args.fresh, setups=setups or {})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -132,6 +138,17 @@ def _factories(keys: ReaderKeys) -> dict[str, ReaderFactory]:
     return found
 
 
+def _setups(keys: ReaderKeys) -> dict[str, str]:
+    """Each reader's settings without its key, saved with its readings so a change reads them again."""
+    found: dict[str, str] = {}
+    sarvam, gemini = keys.sarvam(), keys.gemini()
+    if sarvam is not None:
+        found["sarvam"] = sarvam_setup(sarvam)
+    if gemini is not None:
+        found["gemini"] = gemini_setup(gemini)
+    return found
+
+
 def _template(folder: Path) -> int:
     labels, refused = _label_folders(folder)
     for name in refused:
@@ -150,7 +167,7 @@ def _template(folder: Path) -> int:
     return 0
 
 
-def _run(folder: Path, factories: Mapping[str, ReaderFactory], fresh: bool) -> int:
+def _run(folder: Path, factories: Mapping[str, ReaderFactory], fresh: bool, setups: Mapping[str, str]) -> int:
     try:
         products = read_label_sheet(_text(folder / LABELS_FILE))
         graded = read_grade_sheet(_text(folder / GRADES_FILE))
@@ -161,7 +178,7 @@ def _run(folder: Path, factories: Mapping[str, ReaderFactory], fresh: bool) -> i
     folders, refused = _label_folders(folder)
     labels = [label for label in folders if label in products.products]
     _warn(folder, factories)
-    outcomes = [_read_all(name, factory, folder, labels, products.products, graded, fresh)
+    outcomes = [_read_all(name, factory, folder, labels, products.products, graded, fresh, setups.get(name, ""))
                 for name, factory in factories.items()]
     report = _report(outcomes, labels, graded, _mismatches(folders, refused, products, graded))
     (folder / REPORT_FILE).write_text(report, encoding="utf-8")
@@ -177,9 +194,9 @@ def _warn(folder: Path, factories: Mapping[str, ReaderFactory]) -> None:
 
 
 def _read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[str],
-              products: Mapping[str, Product], graded: GradeSheet, fresh: bool) -> Outcome:
+              products: Mapping[str, Product], graded: GradeSheet, fresh: bool, setup: str) -> Outcome:
     path = folder / f"readings-{name}.json"
-    saved = _saved(path, fresh)
+    saved = _saved(path, fresh, setup)
     started = time.perf_counter()
     readings: dict[str, LabelReading] = {}
     failures: dict[str, str] = {}
@@ -206,7 +223,7 @@ def _read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[
                 continue
             sent += len(pack.photos)
             saved[label] = {"photos": fingerprint, "read_at": _now(), "reading": readings[label]}
-            _write(path, name, saved)  # after every label, so a crash or Ctrl-C loses nothing paid for
+            _write(path, name, setup, saved)  # after every label, so a crash or Ctrl-C loses nothing paid for
     finally:
         _close(reader)
     findings = {label: check_label(reading, products[label]) for label, reading in readings.items()}
@@ -250,7 +267,7 @@ def _fingerprint(photos: Sequence[Media]) -> str:
     return digest.hexdigest()
 
 
-def _saved(path: Path, fresh: bool) -> dict[str, dict[str, Any]]:
+def _saved(path: Path, fresh: bool, setup: str) -> dict[str, dict[str, Any]]:
     """The readings saved by earlier runs, by label; set aside when asked, unreadable or out of date."""
     if not path.exists():
         return {}
@@ -260,6 +277,8 @@ def _saved(path: Path, fresh: bool) -> dict[str, dict[str, Any]]:
         record = json.loads(path.read_text(encoding="utf-8"))
         if record.get("contract") != CONTRACT:
             return _set_aside(path, "the readers' instructions have changed since")
+        if record.get("setup", "") != setup:
+            return _set_aside(path, "the reader's settings have changed since")
         return {label: {"photos": str(entry["photos"]), "read_at": str(entry.get("read_at", "")),
                         "reading": reading_from_reply(entry["reading"])}
                 for label, entry in record["labels"].items()}
@@ -274,9 +293,9 @@ def _set_aside(path: Path, why: str) -> dict[str, dict[str, Any]]:
     return {}
 
 
-def _write(path: Path, reader: str, saved: Mapping[str, Mapping[str, Any]]) -> None:
+def _write(path: Path, reader: str, setup: str, saved: Mapping[str, Mapping[str, Any]]) -> None:
     """Replace the file in one step, so a crash mid-write never leaves half a file."""
-    record = {"reader": reader, "contract": CONTRACT,
+    record = {"reader": reader, "contract": CONTRACT, "setup": setup,
               "labels": {label: {"photos": entry["photos"], "read_at": entry["read_at"],
                                  "reading": asdict(entry["reading"])} for label, entry in saved.items()}}
     partial = path.with_name(path.name + ".partial")
@@ -360,8 +379,12 @@ def _not_scored(graded: GradeSheet, notes: Sequence[str]) -> list[str]:
 def _mismatches(folders: Sequence[str], refused: Sequence[str], products: LabelSheet, graded: GradeSheet) -> list[str]:
     """Everything that keeps a label or a row out of the score, so nothing vanishes silently."""
     in_sheet = set(products.products)
-    graded_labels = {label for label, _ in (*graded.grades, *graded.unsettled, *graded.ungraded)}
-    lines = [f"The folder {name} was left out: {_REFUSED_WHY}" for name in refused]
+    graded_keys = {*graded.grades, *graded.unsettled, *graded.ungraded}
+    graded_labels = {label for label, _ in graded_keys}
+    expected = {(label, item) for label in folders if label in in_sheet for item in ITEM_KEYS}
+    lines = [f"Not graded: {label} {item} (its row is missing from {GRADES_FILE})"
+             for label, item in sorted(expected - graded_keys)]
+    lines += [f"The folder {name} was left out: {_REFUSED_WHY}" for name in refused]
     lines += [f"{label} has photos but no usable row in {LABELS_FILE}" for label in folders if label not in in_sheet]
     lines += [f"{label} is in {LABELS_FILE} but has no photo folder" for label in sorted(in_sheet - set(folders))]
     lines += [f"{label} is graded in {GRADES_FILE} but has no photo folder"

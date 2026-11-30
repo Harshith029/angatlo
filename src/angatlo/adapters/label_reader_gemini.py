@@ -86,6 +86,12 @@ class GeminiLabelReader:
         raise PermanentError(f"{SERVICE}: no usable reading after {ATTEMPTS} tries")
 
 
+def request_setup(config: GeminiConfig) -> str:
+    """What a reading was asked with, without the key. A saved reading made with another model is read
+    again in the bake-off."""
+    return config.model
+
+
 def _request(photos: Sequence[Media]) -> dict[str, Any]:
     parts: list[dict[str, Any]] = [
         {"inlineData": {"mimeType": base_type(photo.mime_type), "data": base64.b64encode(photo.data).decode("ascii")},

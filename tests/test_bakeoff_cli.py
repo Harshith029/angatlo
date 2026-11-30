@@ -235,6 +235,36 @@ def test_photos_that_cannot_be_opened_fail_that_label_only(tmp_path, monkeypatch
     assert "| sarvam | 1 of 2 | 1 |" in text
 
 
+def test_readings_made_with_other_reader_settings_are_read_again(tmp_path):
+    folder = ready(tmp_path, "label-01")
+    main(["run", str(folder)], factories={"gemini": lambda: Scripted({"label-01": SAMBAR})},
+         setups={"gemini": "gemini-3.6-flash"})
+    again = Scripted({"label-01": SAMBAR})
+    main(["run", str(folder)], factories={"gemini": lambda: again}, setups={"gemini": "gemini-3.7-pro"})
+    assert again.labels_read() == ["label-01"]
+    main(["run", str(folder)], factories={"gemini": never}, setups={"gemini": "gemini-3.7-pro"})
+
+
+def test_reader_settings_are_saved_without_their_keys():
+    keys = ReaderKeys.from_env({"SARVAM_API_KEY": "sk-secret-1", "GEMINI_TEST_API_KEY": "AIza-secret-2",
+                                "GEMINI_MODEL": "gemini-3.7-pro"})
+    setups = bakeoff._setups(keys)
+    assert set(setups) == {"sarvam", "gemini"} and "gemini-3.7-pro" in setups["gemini"]
+    assert not any("secret" in setup for setup in setups.values())
+
+
+def test_grade_rows_deleted_from_the_sheet_are_listed_as_not_graded(tmp_path):
+    folder = ready(tmp_path, "label-01")
+    rows = [row for row in csv.DictReader(io.StringIO((folder / "grades.csv").read_text())) if row["item"] != "batch"]
+    with (folder / "grades.csv").open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    main(["run", str(folder)], factories={"sarvam": lambda: Scripted({"label-01": SAMBAR})})
+    text = report(folder)
+    assert "Not graded: label-01 batch" in text and "every item was graded" not in text
+
+
 def test_labels_missing_from_the_sheets_or_the_folders_are_listed(tmp_path):
     folder = ready(tmp_path, "label-01")
     folder_with_labels(folder, "label-03")

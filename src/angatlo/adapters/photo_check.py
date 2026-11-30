@@ -113,8 +113,8 @@ def _open_grey(data: bytes) -> tuple[Image.Image, tuple[int, int]] | None:
     try:
         with _DECODES, Image.open(io.BytesIO(data), formats=FORMATS) as image:
             sent_size = image.size
-            if getattr(image, "n_frames", 1) > 1:
-                return None  # an animation, not a photo
+            if image.format != "MPO" and getattr(image, "n_frames", 1) > 1:
+                return None  # an animated WebP or PNG; a phone's MPO photo is judged by its main picture
             image.draft("L", (WORKING_SIZE, WORKING_SIZE))  # a JPEG decodes straight at 1/2, 1/4 or 1/8 size
             if image.width * image.height > MAX_DECODED_PIXELS:
                 return None
