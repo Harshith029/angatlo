@@ -77,7 +77,7 @@ flowchart TB
     pStore --> aStore --> sDb
 ```
 
-`Timers` has no lane because the plan does not name its adapter (see [open point 3](#13-open-points)).
+`Timers` has no lane in the diagram. Its adapter, settled on 30 Nov, is SQLite rows and a scheduler thread (see [open point 3](#13-open-points)).
 
 ## 3. How one message moves through the system
 
@@ -176,7 +176,7 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 | `CaseStore` | Load and save a case: a snapshot plus a `version`, with optimistic locking and an append-only `audit` table | `sqlite_store.py` |
 | `Inbox` / `Outbox` | Make sure each incoming message, and each send or action, happens once | SQLite tables `inbox` and `outbox` |
 | `HandoffQueue` | Pass an item to a café helper, and bring the answer back | SQLite table `handoffs`, shown in `/helper` |
-| `Timers` | Fire an event later, such as the end of the 8 s photo window | Not named in the plan (see [Open points](#13-open-points)) |
+| `Timers` | Fire an event later, such as the end of the 8 s photo window | `runtime/timers.py`: SQLite rows and a scheduler thread (see [Open points](#13-open-points)) |
 | `Meter` | Record each paid API call and its cost | SQLite table `usage` |
 
 Every AI provider sits behind a port. So another provider, such as Lyzr if its credits arrive, can plug in without touching the core.
@@ -465,7 +465,7 @@ The plan leaves these for the code to settle:
 
 1. The names of the 4 error classes.
 2. Which port carries runtime translation (`mayura:v1`). The plan puts translation in `sarvam.py` but names no port for it.
-3. The real adapter behind `Timers`, and whether a pending timer survives a restart.
+3. **`Timers`: settled on 30 Nov.** Each timer is a row in the SQLite file (`runtime/timers.py`), so a pending timer survives a restart and fires at the next start. A scheduler thread sends due timers into the maker's own queue, behind her messages, and the core drops a timer that fires after she has moved on.
 4. Where the batch record from the batch-number question is kept. None of the six tables is named for it.
 5. What `/p/{token}` shows, if it is built.
 6. How to drop an Aadhaar, PAN or bank number she sends by mistake, so that it is never stored.

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 
@@ -27,7 +28,11 @@ REQUIRED = {
 OPTIONAL = {
     "graph_version": "WHATSAPP_GRAPH_VERSION",
     "sarvam_speaker": "SARVAM_SPEAKER",
+    "port": "ANGATLO_PORT",
+    "sarvam_daily_rupees": "SARVAM_DAILY_RUPEES",
 }
+NUMBERS: dict[str, Callable[[str], object]] = {"port": int, "sarvam_daily_rupees": Decimal}
+PORTS = range(1024, 65536)  # not a port only an administrator may open
 HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII with no spaces: safe in an HTTP header
 FORMATS = {
     "WHATSAPP_TOKEN": HEADER_SAFE,
@@ -37,6 +42,8 @@ FORMATS = {
     "SARVAM_API_KEY": HEADER_SAFE,
     "WHATSAPP_GRAPH_VERSION": re.compile(r"v\d{1,3}\.\d{1,2}"),
     "SARVAM_SPEAKER": re.compile(r"[a-z]{1,32}"),
+    "ANGATLO_PORT": re.compile(r"[1-9]\d{3,4}"),
+    "SARVAM_DAILY_RUPEES": re.compile(r"\d{1,5}(?:\.\d{1,2})?"),
 }
 ENV_FILE = ".env"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # the folder that holds pyproject.toml and .env.example
@@ -56,6 +63,8 @@ class Settings:
     sarvam_api_key: str = field(repr=False)
     graph_version: str = "v26.0"
     sarvam_speaker: str = "priya"
+    port: int = 8000  # on 127.0.0.1 only: the tunnel is the one way in
+    sarvam_daily_rupees: Decimal = Decimal("25")  # the spend guard refuses Sarvam calls past this each day
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -64,7 +73,10 @@ class Settings:
         missing = [variable for variable in REQUIRED.values() if not values[variable]]
         if missing:
             raise ConfigError(f"missing settings: {', '.join(missing)} (see .env.example and TEAM-SETUP.md)")
-        return cls(**{name: values[variable] for name, variable in names.items() if values[variable]})
+        if values["ANGATLO_PORT"] and int(values["ANGATLO_PORT"]) not in PORTS:
+            raise ConfigError("settings in the wrong form: ANGATLO_PORT (see .env.example)")
+        given = {name: values[variable] for name, variable in names.items() if values[variable]}
+        return cls(**{name: NUMBERS.get(name, str)(value) for name, value in given.items()})  # type: ignore[arg-type]
 
     def whatsapp(self) -> WhatsAppConfig:
         return WhatsAppConfig(self.phone_number_id, self.whatsapp_token, self.graph_version)

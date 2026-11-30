@@ -59,6 +59,7 @@ from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 
 PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
+TIMER_STAGES = MappingProxyType({PHOTOS_SETTLED: Stage.PHOTOS, VALIDATE_RETRY: Stage.VALIDATING})  # where each is wanted
 BATCH_CODES = MappingProxyType({"spice_mix": "SP", "pickle": "PK", "snack": "SN"})
 
 # Validator error fields -> the facts to ask for again.
@@ -129,6 +130,8 @@ def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepR
 def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
     if isinstance(event, HelperResolved):
         return _helper_resolved(case, event, policy)
+    if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
+        return StepResult(case, ())  # set in an earlier stage and she has moved on: nothing to say
     if case.stage == Stage.CLOSED:
         return None
     if isinstance(event, TextIn) and event.intent == Intent.DELETE:

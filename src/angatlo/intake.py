@@ -13,6 +13,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from typing import Protocol
 
 LOG = logging.getLogger(__name__)
 MAX_TRACKED_MAKERS = 10_000  # past this, makers idle for a whole window are forgotten
@@ -78,6 +79,10 @@ class RecentIds:
             self._order.append(message_id)
             if len(self._order) > self._limit:
                 self._ids.discard(self._order.popleft())
+
+
+class Worker(Protocol):
+    def submit(self, key: str, task: Callable[[], None]) -> bool: ...  # False when the task was not taken
 
 
 class KeyedWorker:

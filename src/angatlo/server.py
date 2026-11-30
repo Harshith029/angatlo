@@ -10,14 +10,15 @@ to the internet. The webhook answers Meta at once:
 - when too much is waiting, the webhook answers 503 and Meta delivers the batch again later. The
   message that found no room is not counted against her limit, and the ones already taken are
   skipped when the batch comes again, so they are neither run nor counted twice;
+- with a journal (the SQLite intake), each message is stored before Meta gets its 200 and cleared
+  once handled, so a crash in between does not lose it: the next start runs it first, before the
+  background work (the timers) starts. A message that cannot be stored gets a 503, so Meta delivers
+  it again;
 - a message that fails for a passing reason (a service briefly down) runs again, twice at most; if
   it still fails, or fails for any other reason, she is asked to send it again, so it is never lost
   unseen. Until the outbox lands, a message that failed after a reply went out may repeat that reply.
 
 Run uvicorn with --no-access-log: Meta's handshake puts the verify token in the query string.
-
-Known gap until the SQLite inbox lands: queued messages live in memory, so a crash or restart
-after Meta's 200 and before a worker runs them loses them.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Protocol
@@ -35,8 +36,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from angatlo.adapters.whatsapp import parse_webhook, valid_signature, verify_subscription
-from angatlo.intake import KeyedWorker, RateLimit, RecentIds
-from angatlo.runtime.ports import Inbound, TemporaryError
+from angatlo.intake import KeyedWorker, RateLimit, RecentIds, Worker
+from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
 
 LOG = logging.getLogger(__name__)
@@ -51,26 +52,84 @@ class MessageHandler(Protocol):
     def give_up(self, inbound: Inbound) -> None: ...
 
 
-class Worker(Protocol):
-    def submit(self, key: str, task: Callable[[], None]) -> bool: ...
+class Journal(Protocol):
+    """Where each message is kept from the webhook's "ok" until it has been handled (runtime/sqlite_store.SqliteIntake)."""
+
+    def add(self, inbound: Inbound) -> bool: ...  # False when it is kept already (an earlier run kept it)
+
+    def done(self, message_id: str) -> None: ...
+
+    def unfinished(self) -> list[Inbound]: ...  # what the last run left; only called at startup
+
+
+class Background(Protocol):
+    """Work that runs beside the webhook, such as the timer scheduler."""
+
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+class _Forgetful:
+    """No journal: messages live only in memory (the tests, and the server before the SQLite store)."""
+
+    def add(self, inbound: Inbound) -> bool:
+        return True
+
+    def done(self, message_id: str) -> None:
+        return None
+
+    def unfinished(self) -> list[Inbound]:
+        return []
 
 
 def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | None = None,
-               limiter: RateLimit | None = None, sleep: Callable[[float], None] = time.sleep) -> FastAPI:
+               limiter: RateLimit | None = None, sleep: Callable[[float], None] = time.sleep,
+               journal: Journal | None = None, background: Sequence[Background] = ()) -> FastAPI:
     own_worker = KeyedWorker() if worker is None else None
     queue: Worker = own_worker if own_worker is not None else worker  # type: ignore[assignment]
     admit = limiter if limiter is not None else RateLimit()
+    keep: Journal = journal if journal is not None else _Forgetful()
     taken = RecentIds()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        resume()
+        for job in background:
+            job.start()
         yield
+        for job in reversed(background):
+            await asyncio.to_thread(job.stop)
         if own_worker is not None:
             await asyncio.to_thread(own_worker.close)  # finish the queued messages before exiting
 
     app = FastAPI(title="Angatlo", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
+    def resume() -> None:
+        """Queue again the messages the last run took but did not finish, before anything new. Any that
+        find no room stay kept: they run if Meta delivers them again, or else at the next start."""
+        left = keep.unfinished()
+        for inbound in left:
+            if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
+                LOG.warning("unfinished messages wait: too much work is waiting")
+                break
+            taken.add(inbound.message_id)
+        if left:
+            LOG.info("unfinished messages queued again", extra={"count": len(left)})
+
     def handle_safely(inbound: Inbound) -> None:
+        try:
+            run_or_give_up(inbound)
+        finally:
+            forget(inbound.message_id)
+
+    def forget(message_id: str) -> None:
+        try:
+            keep.done(message_id)
+        except Exception as error:  # it stays kept, so it runs at the next start
+            LOG.error("a message could not be cleared from the journal", extra={"error": type(error).__name__})
+
+    def run_or_give_up(inbound: Inbound) -> None:
         """Run her message, again after a passing failure, and tell her if it cannot be done.
 
         The runtime releases its inbox claim on any failure, so a message can run again. Only a
@@ -122,7 +181,15 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             if not admit.allow(inbound.maker_id):
                 LOG.warning("message dropped: its sender is over the rate limit", extra={"kind": inbound.kind.value})
                 continue
+            try:  # in a thread: the write waits for the disk, and the server must keep answering meanwhile
+                await asyncio.to_thread(keep.add, inbound)  # False only for a message an earlier run kept
+            except ServiceError as error:
+                admit.refund(inbound.maker_id)
+                LOG.error("webhook deferred: the message could not be stored", extra={"error": type(error).__name__})
+                return PlainTextResponse("busy", status_code=503)
+            # Kept or not, it is not queued in this run (`taken` would have said so), so queue it now.
             if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
+                await asyncio.to_thread(forget, inbound.message_id)  # not taken after all: Meta delivers it again
                 admit.refund(inbound.maker_id)  # it was not taken, so it must not count against her
                 LOG.warning("webhook deferred: too much work is waiting")
                 return PlainTextResponse("busy", status_code=503)  # Meta delivers the batch again later

@@ -1,6 +1,8 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
 from datetime import datetime
 
+import pytest
+
 from angatlo.agent.core import step
 from angatlo.agent.events import (
     ButtonIn,
@@ -307,3 +309,16 @@ def test_delete_asks_first_then_purges():
     assert case.stage == Stage.CLOSED
     assert Purge() in commands
     assert case.facts == {}
+
+
+@pytest.mark.parametrize("timer", ["photos_settled", "validate_retry", "something_else"])
+def test_a_timer_from_an_earlier_stage_is_dropped_without_a_word(timer):
+    """A real timer can fire after she has moved on (a photo came in as it fired); it must not repeat a message."""
+    case, _ = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(SAMBAR))
+    after, commands = run(case, TimerFired(timer))
+    assert (after, commands) == (case, [])
+
+
+def test_a_timer_on_a_closed_case_is_dropped_without_a_word():
+    closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    assert run(closed, TimerFired("photos_settled")) == (closed, [])

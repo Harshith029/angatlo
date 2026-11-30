@@ -1,0 +1,125 @@
+"""The spend guard: each paid Sarvam call is priced and charged before it is made, and refused past the day's cap."""
+import threading
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from angatlo.runtime.ports import Media, PermanentError, Transcript
+from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard, start_of_indian_day
+from angatlo.runtime.sqlite_store import Database, SqliteSpend
+
+NOON_IST = datetime(2026, 12, 3, 6, 30, tzinfo=UTC)
+PHOTO = Media("p1", "image/jpeg", b"\xff\xd8photo")
+VOICE = Media("v1", "audio/ogg", b"OggS")
+
+
+class Clock:
+    def __init__(self, now: datetime = NOON_IST) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class FakeSarvam:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def transcribe(self, audio: Media) -> Transcript:
+        self.calls.append("stt")
+        return Transcript(text="", language="te-IN", english="yes")
+
+    def speak(self, text: str, language: str) -> Media:
+        self.calls.append("tts")
+        return Media("", "audio/ogg", b"OggS")
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        self.calls.append("translate")
+        return text
+
+
+class FakeReader:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def read(self, photos):
+        self.calls += 1
+        return None
+
+
+@pytest.fixture
+def database(tmp_path):
+    opened = Database(tmp_path / "angatlo.db")
+    yield opened
+    opened.close()
+
+
+def guard_for(database: Database, rupees: str, clock: Clock | None = None) -> SpendGuard:
+    clock = clock or Clock()
+    return SpendGuard(SqliteSpend(database, clock=clock), Decimal(rupees), clock=clock)
+
+
+def test_each_call_is_charged_at_sarvams_price_before_it_is_made(database):
+    guard = guard_for(database, "25")
+    voice = GuardedVoice(FakeSarvam(), guard)
+    voice.transcribe(VOICE)  # at most 30 s at Rs 0.49 a minute: 25 paise
+    voice.translate("x" * 300, "en-IN", "te-IN")  # Rs 2 per 1,000 characters: 60 paise
+    voice.speak("x" * 301, "te-IN")  # Rs 3 per 1,000 characters, rounded up: 91 paise
+    GuardedReader(FakeReader(), guard, jobs_per_read=2).read([PHOTO] * 3)  # Rs 1 a page, two jobs at most
+    assert guard.spent_today() == 25 + 60 + 91 + 600
+
+
+def test_a_translation_into_the_same_language_costs_nothing(database):
+    guard, sarvam = guard_for(database, "25"), FakeSarvam()
+    assert GuardedVoice(sarvam, guard).translate("Hello", "en-IN", "en-IN") == "Hello"
+    assert guard.spent_today() == 0
+
+
+def test_a_call_that_would_pass_the_cap_is_refused_and_never_made(database):
+    guard, sarvam, reader = guard_for(database, "1.50"), FakeSarvam(), FakeReader()
+    with pytest.raises(PermanentError, match="daily Sarvam spend cap"):
+        GuardedReader(reader, guard, jobs_per_read=2).read([PHOTO])  # 200 paise is over 150
+    assert reader.calls == 0
+    GuardedVoice(sarvam, guard).transcribe(VOICE)  # a cheaper call still fits
+    assert guard.spent_today() == 25
+    for _ in range(5):
+        GuardedVoice(sarvam, guard).transcribe(VOICE)
+    with pytest.raises(PermanentError):
+        GuardedVoice(sarvam, guard).transcribe(VOICE)  # 7 x 25 = 175 paise would pass 150
+    assert sarvam.calls == ["stt"] * 6
+
+
+def test_the_cap_starts_again_at_midnight_in_india(database):
+    clock = Clock(datetime(2026, 12, 3, 18, 29, tzinfo=UTC))  # 11:59 pm in India
+    guard, sarvam = guard_for(database, "0.25", clock), FakeSarvam()
+    GuardedVoice(sarvam, guard).transcribe(VOICE)
+    with pytest.raises(PermanentError):
+        GuardedVoice(sarvam, guard).transcribe(VOICE)
+    clock.now += timedelta(minutes=1)  # midnight in India, still 3 Dec in UTC
+    GuardedVoice(sarvam, guard).transcribe(VOICE)
+    assert sarvam.calls == ["stt", "stt"]
+
+
+def test_the_indian_day_starts_at_midnight_ist():
+    assert start_of_indian_day(datetime(2026, 12, 3, 18, 29, tzinfo=UTC)) == datetime(2026, 12, 2, 18, 30, tzinfo=UTC)
+    assert start_of_indian_day(datetime(2026, 12, 3, 18, 30, tzinfo=UTC)) == datetime(2026, 12, 3, 18, 30, tzinfo=UTC)
+
+
+def test_workers_spending_at_once_cannot_pass_the_cap_together(database):
+    guard, start, allowed = guard_for(database, "1"), threading.Barrier(10), []
+
+    def spend() -> None:
+        start.wait()
+        try:
+            guard.charge("sarvam_tts", 30)
+            allowed.append(True)
+        except PermanentError:
+            pass
+
+    workers = [threading.Thread(target=spend) for _ in range(10)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert len(allowed) == 3 and guard.spent_today() == 90

@@ -24,9 +24,9 @@ import re
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 from PIL import Image
@@ -42,7 +42,7 @@ from angatlo.adapters.label_reader import (
     reading_schema,
 )
 from angatlo.models import LabelReading
-from angatlo.runtime.ports import Media, PermanentError, TemporaryError
+from angatlo.runtime.ports import Media, PermanentError, ServiceError, TemporaryError
 
 LOG = logging.getLogger(__name__)
 SERVICE = "Sarvam Doc AI"
@@ -70,15 +70,25 @@ class SarvamReaderConfig:
     deadline_seconds: float = 120.0
 
 
+class SavedKeys(Protocol):
+    """Where retired keys are kept across restarts (the SQLite store)."""
+
+    def load(self) -> Iterable[str]: ...
+
+    def add(self, key: str) -> None: ...
+
+
 class RetiredKeys:
     """Idempotency keys whose jobs ended without a reading, which would only bring those jobs back.
 
-    Every reader in this process shares one (RETIRED), so a fresh reader starts a new job too. After
-    a restart, the first retry fetches the failed job once more (that starts no new job, so costs
-    nothing) and retires its key then."""
+    Every reader in this process shares one (RETIRED), so a fresh reader starts a new job too. With
+    `saved`, the keys outlive a restart as well, so the reader goes straight to a new job. Without
+    it, each failed job is fetched once more after a restart (that starts no job, so costs nothing)
+    and its key retired then."""
 
-    def __init__(self) -> None:
-        self._keys: set[str] = set()
+    def __init__(self, saved: SavedKeys | None = None) -> None:
+        self._saved = saved
+        self._keys: set[str] = set(saved.load()) if saved is not None else set()
         self._guard = threading.Lock()
 
     def usable(self, key: str) -> str:
@@ -91,6 +101,12 @@ class RetiredKeys:
     def retire(self, key: str) -> None:
         with self._guard:
             self._keys.add(key)
+        if self._saved is None:
+            return
+        try:
+            self._saved.add(key)
+        except ServiceError as error:  # still retired for this run; only a restart would forget it
+            LOG.warning("a retired job key could not be saved", extra={"error": type(error).__name__})
 
 
 RETIRED = RetiredKeys()
