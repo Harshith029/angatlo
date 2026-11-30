@@ -1,0 +1,277 @@
+"""The bot as it runs live: every real adapter, store and timer, with Meta and Sarvam answered by a
+stand-in that follows their documented shapes. No network."""
+import json
+import logging
+import sys
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from label_photos import label_photo
+from test_label_reader import SAMBAR_REPLY
+from test_whatsapp import MAKER, signed, webhook
+
+from angatlo.agent.policy import DEFAULT_POLICY
+from angatlo.agent.state import Stage
+from angatlo.app import (
+    AlreadyRunning,
+    Bot,
+    InstanceLock,
+    JsonLines,
+    NoProfilesYet,
+    NotYetRenderer,
+    NotYetSubmitter,
+    build,
+    main,
+)
+from angatlo.models import LabelReading
+from angatlo.runtime.ports import Inbound, InboundKind, PermanentError
+from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
+from angatlo.runtime.timers import TimerScheduler
+from angatlo.server import create_app
+from angatlo.settings import Settings
+
+SETTINGS = Settings(whatsapp_token="test-token", phone_number_id="1234567890", app_secret="app-secret",
+                    verify_token="verify-me", sarvam_api_key="test-key")
+ENV = {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890", "WHATSAPP_APP_SECRET": "s",
+       "WHATSAPP_VERIFY_TOKEN": "v", "SARVAM_API_KEY": "k"}
+PHOTO = label_photo()
+CONSENT = f"G0:yes:{DEFAULT_POLICY.consent_version}"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 3, 6, 30, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class RunNow:
+    def submit(self, key, task):
+        task()
+        return True
+
+
+class Outside:
+    """Meta's Graph API, its media host and Sarvam's Document AI, answering as their docs describe."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.sent: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        host, path = request.url.host, request.url.path
+        if host == "graph.facebook.com" and path.endswith("/messages"):
+            self.sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"messaging_product": "whatsapp",
+                                             "messages": [{"id": f"wamid.OUT{len(self.sent)}"}]})
+        if host == "graph.facebook.com":
+            return httpx.Response(200, json={"url": "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1",
+                                             "mime_type": "image/jpeg", "file_size": len(PHOTO), "id": "MEDIA1"})
+        if host == "lookaside.fbsbx.com":
+            return httpx.Response(200, content=PHOTO, headers={"content-type": "image/jpeg"})
+        if host == "api.sarvam.ai" and path.endswith("/job/extract"):
+            return httpx.Response(200, json={"job_id": "job-1", "status": "pending"})
+        if host == "api.sarvam.ai" and path.endswith("/status"):
+            return httpx.Response(200, json={"status": "completed"})
+        if host == "api.sarvam.ai" and path.endswith("/results"):
+            sure = {name: {"confidence": 0.95, "sources": []} for name in SAMBAR_REPLY if name != "unreadable"}
+            return httpx.Response(200, json={"result": SAMBAR_REPLY, "annotations": sure})
+        return httpx.Response(404, json={"error": "not scripted"})
+
+    def to(self, host: str) -> list[httpx.Request]:
+        return [request for request in self.requests if request.url.host == host]
+
+
+class Live:
+    """One run of the bot on a database file; `restart` stops it and starts a new run on the same file."""
+
+    def __init__(self, tmp_path, settings: Settings = SETTINGS) -> None:
+        self.path, self.settings, self.clock, self.outside = tmp_path / "angatlo.db", settings, Clock(), Outside()
+        self.messages = 0
+        self._start()
+
+    def _start(self) -> None:
+        self.database = Database(self.path)
+        self.bot: Bot = build(self.settings, self.database, http=httpx.Client(transport=httpx.MockTransport(self.outside)),
+                              clock=self.clock)
+        self.app = create_app(self.settings, self.bot.runtime, worker=RunNow(), journal=self.bot.journal)
+        self.client = TestClient(self.app)
+        self.timers = TimerScheduler(self.bot.timers, RunNow(), fire=self.bot.runtime.fire_timer)
+
+    def restart(self) -> None:
+        self.bot.close()
+        self.database.close()
+        self._start()
+
+    def send(self, kind: str, **content) -> None:
+        self.messages += 1
+        message = {"from": MAKER, "id": f"wamid.E{self.messages}", "timestamp": str(1764400000 + self.messages),
+                   "type": kind} | content
+        body = json.dumps(webhook(message)).encode()
+        reply = self.client.post("/webhook", content=body,
+                                 headers={"Content-Type": "application/json", "X-Hub-Signature-256": signed(body)})
+        assert reply.status_code == 200
+
+    def text(self, words: str) -> None:
+        self.send("text", text={"body": words})
+
+    def tap(self, button_id: str) -> None:
+        self.send("interactive", interactive={"type": "button_reply", "button_reply": {"id": button_id, "title": "x"}})
+
+    def photo(self) -> None:
+        self.send("image", image={"id": "MEDIA1", "mime_type": "image/jpeg", "sha256": "x"})
+
+    def wait(self, seconds: float) -> int:
+        self.clock.now += timedelta(seconds=seconds)
+        return self.timers.tick()
+
+    def case(self):
+        return SqliteCaseStore(self.database).load(MAKER)
+
+    def said(self) -> list[str]:
+        return [name for kind, name in SqliteAudit(self.database).rows(self.case().case_id) if kind == "say"]
+
+    def close(self) -> None:
+        self.bot.close()
+        self.database.close()
+
+
+@pytest.fixture
+def live(tmp_path):
+    running = Live(tmp_path)
+    yield running
+    running.close()
+
+
+def test_a_maker_goes_from_hi_to_her_label_summary_on_every_real_part(live):
+    live.text("hi")
+    assert live.outside.sent[-1]["type"] == "interactive"  # the consent question, with its buttons
+    live.tap(CONSENT)
+    live.photo()  # fetched from Meta and passed by the real photo check
+    assert live.case().stage == Stage.PHOTOS
+    assert live.wait(7.5) == 0  # she may still be sending photos
+    assert live.wait(0.5) == 1
+    assert live.case().stage == Stage.ASKING
+    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+    assert [request.url.path.rsplit("/", 1)[-1] for request in live.outside.to("api.sarvam.ai")] == [
+        "extract", "status", "results"]
+    assert live.bot.guard.spent_today() == 200  # one page, charged for the two jobs a read may take
+    assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]  # every message cleared once handled
+
+
+def test_a_restart_before_the_photos_are_read_keeps_her_case_and_her_timer(live):
+    live.text("hi")
+    live.tap(CONSENT)
+    live.photo()
+    live.restart()
+    assert live.wait(8) == 1
+    assert live.case().stage == Stage.ASKING
+    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+
+
+def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
+    stranded = Inbound("wamid.CRASH", MAKER, InboundKind.TEXT, text="hi")
+    SqliteIntake(live.database).add(stranded)  # taken from Meta...
+    SqliteInbox(live.database).accept(stranded.message_id)  # ...and claimed when the power went
+    live.restart()
+    with TestClient(live.app):  # the server starts
+        pass
+    assert live.said() == ["welcome_consent"]
+    assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]
+
+
+def test_past_the_daily_cap_her_photos_go_to_a_helper_and_no_ai_is_called(tmp_path):
+    live = Live(tmp_path, settings=replace(SETTINGS, sarvam_daily_rupees=Decimal("1")))
+    try:
+        live.text("hi")
+        live.tap(CONSENT)
+        live.photo()
+        live.wait(8)
+        assert live.case().stage == Stage.WAITING
+        assert [handoff.kind for handoff in SqliteHandoffs(live.database).waiting()] == ["unreadable_label"]
+        assert live.outside.to("api.sarvam.ai") == []
+        assert live.bot.guard.spent_today() == 0
+    finally:
+        live.close()
+
+
+def test_the_steps_not_built_yet_hand_over_to_a_helper_instead_of_faking_it():
+    with pytest.raises(PermanentError):
+        NotYetRenderer().render(LabelReading(), None, "abc")
+    with pytest.raises(PermanentError):
+        NotYetSubmitter().submit("key", {})
+    assert NoProfilesYet().check(MAKER, {}) == ("seller_profile",)
+
+
+def test_log_lines_are_json_with_ids_and_error_types_never_message_text():
+    try:
+        raise ValueError("her words: my FSSAI number is 20123456789012")
+    except ValueError:
+        record = logging.makeLogRecord({"name": "angatlo.test", "levelno": logging.ERROR, "levelname": "ERROR",
+                                        "msg": "message failed", "exc_info": sys.exc_info(), "kind": "text"})
+    line = json.loads(JsonLines().format(record))
+    assert (line["level"], line["message"], line["kind"], line["error"]) == ("ERROR", "message failed", "text",
+                                                                             "ValueError")
+    assert "test_app.py" in line["where"]
+    assert "20123456789012" not in json.dumps(line)
+
+
+def test_the_bot_will_not_start_without_its_settings(capsys):
+    assert main(env={"WHATSAPP_TOKEN": "t"}) == 2
+    error = capsys.readouterr().err
+    assert "WHATSAPP_APP_SECRET" in error and "Angatlo cannot start" in error
+
+
+def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    served: dict = {}
+
+    def run(app, **options):
+        served.update(options)
+        with TestClient(app):  # the server starts and stops: unfinished messages, then the timers
+            pass
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env=ENV | {"ANGATLO_PORT": "8100"}) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8100, False)
+    log = (tmp_path / "Angatlo" / "logs" / "angatlo.log").read_text(encoding="utf-8").splitlines()
+    assert json.loads(log[0])["message"] == "Angatlo is starting"
+    assert "Angatlo is starting" in capsys.readouterr().err
+    assert (tmp_path / "Angatlo" / "angatlo.db").exists()
+    InstanceLock(tmp_path / "Angatlo" / "angatlo.lock").close()  # the stopped bot let go of its lock
+
+
+def test_only_one_bot_can_hold_the_lock_at_a_time(tmp_path):
+    first = InstanceLock(tmp_path / "angatlo.lock")
+    with pytest.raises(AlreadyRunning):
+        InstanceLock(tmp_path / "angatlo.lock")
+    first.close()
+    InstanceLock(tmp_path / "angatlo.lock").close()
+
+
+def test_a_second_bot_on_this_laptop_refuses_to_start(monkeypatch, tmp_path, capsys):
+    """A starting bot runs again the messages the last run left unfinished, which would include the
+    first bot's messages in flight: she would be answered twice."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    started = []
+    monkeypatch.setattr("angatlo.app.uvicorn.run", lambda app, **options: started.append(options))
+    holder = InstanceLock(tmp_path / "Angatlo" / "angatlo.lock")
+    try:
+        assert main(env=ENV) == 2
+    finally:
+        holder.close()
+    assert started == [] and "already running" in capsys.readouterr().err
+    assert not (tmp_path / "Angatlo" / "angatlo.db").exists()  # it stopped before touching the database

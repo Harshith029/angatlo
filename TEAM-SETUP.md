@@ -52,3 +52,19 @@ Claude is building the code. These are the things only you can do, because they 
 
 ## 8. GitHub (when you are ready)
 - Tell Claude, and it will create a **private** repository and push the code. Nothing is published without your OK.
+
+## 9. Run the bot for a phone test (the first one with Claude, 2 December)
+1. Install the tunnel once: `winget install --id Cloudflare.cloudflared -e`.
+2. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. It listens only on this laptop (127.0.0.1, port 8000). Leave the window open; Ctrl+C stops it.
+3. In a second PowerShell window, open the tunnel: `cloudflared tunnel --url http://127.0.0.1:8000`. Copy the `https://….trycloudflare.com` address it prints.
+4. In the Meta app, open **WhatsApp**, then **Configuration**:
+   - Callback URL: that address followed by `/webhook`;
+   - Verify token: your `WHATSAPP_VERIFY_TOKEN`;
+   - click **Verify and save**, then subscribe to the `messages` field.
+5. The tunnel's address changes each time it starts, so repeat step 4 whenever you restart the tunnel.
+
+Good to know:
+- The bot keeps cases, waiting messages, timers and spending in `%LOCALAPPDATA%\Angatlo\angatlo.db`, and its log in `%LOCALAPPDATA%\Angatlo\logs\angatlo.log`. Neither is in OneDrive or on GitHub. The log never holds what a maker said.
+- If the bot stops, start it again: it carries on where each maker was.
+- Sarvam spending stops at ₹25 a day (`SARVAM_DAILY_RUPEES` in `.env`). Past that, replies are English text only, and label photos go to a café helper.
+- Not built yet: the corrected label image, seller profiles and the ONDC submission. When a conversation reaches one of them, the bot hands it to a café helper instead.

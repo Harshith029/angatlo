@@ -1,0 +1,307 @@
+"""The SQLite stores: each keeps its port's promise, across threads and across a restart."""
+import gc
+import sqlite3
+import threading
+import warnings
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
+
+from angatlo.agent.state import Case, Stage
+from angatlo.runtime.answers import RuleAnswerParser
+from angatlo.runtime.engine import Runtime, Services
+from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
+from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+from angatlo.runtime.sqlite_store import (
+    Database,
+    SqliteAudit,
+    SqliteCaseStore,
+    SqliteHandoffs,
+    SqliteInbox,
+    SqliteIntake,
+    SqliteMeter,
+    SqliteRetiredKeys,
+    SqliteSpend,
+    default_path,
+)
+
+T0 = datetime(2026, 12, 3, 4, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "angatlo.db"
+
+
+@pytest.fixture
+def database(path):
+    opened = Database(path)
+    yield opened
+    opened.close()
+
+
+def raw_sql(path, sql: str) -> None:
+    """Change the file behind the stores' backs, as damage or another program would."""
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(sql)
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def no_resource_warnings(caught) -> bool:
+    return not [warning for warning in caught if issubclass(warning.category, ResourceWarning)]
+
+
+def ticking(*moments: datetime):
+    times = iter(moments)
+    return lambda: next(times)
+
+
+def test_a_saved_case_loads_back_with_its_version_counted_up(database):
+    store = SqliteCaseStore(database)
+    saved = store.save(Case("c1", MAKER, stage=Stage.CONSENT), expected_version=0)
+    assert saved.version == 1
+    assert store.load(MAKER) == saved
+    assert store.load("919800000002") is None
+
+
+def test_a_save_over_newer_work_is_refused_and_changes_nothing(database):
+    store = SqliteCaseStore(database)
+    first = store.save(Case("c1", MAKER), 0)
+    newer = store.save(replace(first, stage=Stage.CONSENT), first.version)
+    with pytest.raises(ConflictError):
+        store.save(replace(first, stage=Stage.PHOTOS), first.version)
+    with pytest.raises(ConflictError):
+        store.save(Case("c2", MAKER), 0)  # a second new case for her would hide the first
+    assert store.load(MAKER) == newer
+
+
+def test_two_workers_saving_the_same_case_cannot_both_win(database):
+    store = SqliteCaseStore(database)
+    first = store.save(Case("c1", MAKER), 0)
+    start, outcomes = threading.Barrier(2), []
+
+    def save(stage: Stage) -> None:
+        start.wait()
+        try:
+            store.save(replace(first, stage=stage), first.version)
+            outcomes.append("saved")
+        except ConflictError:
+            outcomes.append("conflict")
+
+    workers = [threading.Thread(target=save, args=(stage,)) for stage in (Stage.CONSENT, Stage.PHOTOS)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert sorted(outcomes) == ["conflict", "saved"]
+    assert store.load(MAKER).version == 2
+
+
+def test_purging_her_case_leaves_other_makers_alone(database):
+    store = SqliteCaseStore(database)
+    store.save(Case("c1", MAKER), 0)
+    other = store.save(Case("c2", "919800000002"), 0)
+    store.purge(MAKER)
+    assert store.load(MAKER) is None
+    assert store.load("919800000002") == other
+    assert store.save(Case("c3", MAKER), 0).version == 1  # she can start again
+
+
+def test_a_damaged_case_is_a_permanent_error_not_a_crash(database, path):
+    SqliteCaseStore(database).save(Case("c1", MAKER), 0)
+    raw_sql(path, "UPDATE cases SET body = '{}'")
+    with pytest.raises(PermanentError, match="does not read back"):
+        SqliteCaseStore(database).load(MAKER)
+
+
+def test_a_message_is_claimed_once_until_released_and_claims_survive_a_restart(path):
+    first = Database(path)
+    inbox = SqliteInbox(first)
+    assert inbox.accept("wamid.1")
+    assert not inbox.accept("wamid.1")
+    inbox.release("wamid.1")
+    assert inbox.accept("wamid.1")
+    first.close()
+    again = Database(path)
+    assert not SqliteInbox(again).accept("wamid.1")
+    again.close()
+
+
+def test_a_message_taken_but_not_finished_runs_again_after_a_restart(path):
+    first = Database(path)
+    intake, inbox = SqliteIntake(first), SqliteInbox(first)
+    hi = Inbound("wamid.1", MAKER, InboundKind.TEXT, text="హాయ్ hi")
+    tap = Inbound("wamid.2", MAKER, InboundKind.BUTTON, button_id="G0:yes:v1")
+    finished = Inbound("wamid.3", MAKER, InboundKind.IMAGE, media_id="m3")
+    assert all(intake.add(inbound) for inbound in (hi, tap, finished))
+    assert not intake.add(hi)  # Meta delivered it again: it is already queued
+    assert inbox.accept("wamid.1") and inbox.accept("wamid.3")  # wamid.1 was running when the power went
+    intake.done("wamid.3")
+    first.close()
+    again = Database(path)
+    assert SqliteIntake(again).unfinished() == [hi, tap]
+    assert SqliteInbox(again).accept("wamid.1")  # its claim was released, so it runs again
+    assert not SqliteInbox(again).accept("wamid.3")  # finished, so still a repeat
+    again.close()
+
+
+def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(database, path):
+    intake = SqliteIntake(database)
+    intake.add(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi"))
+    intake.add(Inbound("wamid.2", MAKER, InboundKind.TEXT, text="ok"))
+    raw_sql(path, "UPDATE intake SET body = '{\"kind\": \"dance\"}' WHERE message_id = 'wamid.1'")
+    assert [inbound.message_id for inbound in intake.unfinished()] == ["wamid.2"]
+    assert [inbound.message_id for inbound in intake.unfinished()] == ["wamid.2"]
+
+
+def test_handoffs_wait_for_a_helper_and_purging_a_case_removes_only_its_own(database):
+    handoffs = SqliteHandoffs(database, clock=lambda: T0)
+    handoffs.open("c1", "verify_fssai", {"fssai_number": "20123456789012"})
+    handoffs.open("c2", "message_lost", {"kind": "text", "maker_id": MAKER})
+    handoffs.purge("c1")
+    [left] = handoffs.waiting()
+    assert (left.case_id, left.kind, dict(left.detail)) == ("c2", "message_lost", {"kind": "text", "maker_id": MAKER})
+    assert left.opened_at.startswith("2026-12-03T04:00")
+    assert MAKER not in repr(left)
+
+
+def test_the_audit_keeps_names_per_case_and_purging_one_case_keeps_the_others(database):
+    audit = SqliteAudit(database)
+    audit.record("c1", "event", "TextIn")
+    audit.record("c1", "say", "welcome_consent")
+    audit.record("c2", "say", "ask_photos")
+    assert audit.rows("c1") == [("event", "TextIn"), ("say", "welcome_consent")]
+    audit.purge("c1")
+    assert audit.rows("c1") == []
+    assert audit.rows("c2") == [("say", "ask_photos")]
+
+
+def test_usage_adds_up_by_service_and_unit_from_a_given_time(database):
+    meter = SqliteMeter(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    meter.record("c1", "label_reader", "photos", 2)
+    assert meter.totals(since=T0 + timedelta(minutes=30)) == {("sarvam_stt", "calls"): 1.0,
+                                                               ("label_reader", "photos"): 2.0}
+
+
+def test_the_spend_ledger_adds_up_paise_from_a_given_time(database):
+    spend = SqliteSpend(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    spend.charge("sarvam_stt", 25)
+    spend.charge("sarvam_tts", 90)
+    spend.charge("sarvam_doc_ai", 600)
+    assert spend.spent_since(T0 + timedelta(minutes=30)) == 690
+    assert spend.spent_since(T0 + timedelta(hours=3)) == 0
+
+
+def test_retired_keys_survive_a_restart(path):
+    first = Database(path)
+    keys = SqliteRetiredKeys(first)
+    keys.add("k1")
+    keys.add("k1")
+    keys.add("k2")
+    first.close()
+    again = Database(path)
+    assert sorted(SqliteRetiredKeys(again).load()) == ["k1", "k2"]
+    again.close()
+
+
+def test_a_database_from_another_version_is_refused_and_left_unlocked(path):
+    Database(path).close()
+    raw_sql(path, "UPDATE schema_version SET version = 2")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(PermanentError, match="another version"):
+            Database(path)
+        gc.collect()
+    assert no_resource_warnings(caught)
+    path.unlink()  # on Windows, a connection left open would hold the file
+
+
+def test_a_missing_table_is_a_bug_to_fix_not_a_failure_to_retry(database, path):
+    raw_sql(path, "DROP TABLE audit")
+    with pytest.raises(PermanentError, match="SQLITE_ERROR"):
+        SqliteAudit(database).record("c1", "event", "TextIn")
+
+
+def test_connections_of_finished_threads_are_closed_not_left_open(database):
+    def use() -> None:
+        SqliteAudit(database).record("c1", "event", "TextIn")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            worker = threading.Thread(target=use)
+            worker.start()
+            worker.join()
+        assert database.open_connections() == 1  # only this thread's
+        gc.collect()
+    assert no_resource_warnings(caught)
+
+
+def test_a_thread_that_comes_after_close_gets_no_connection(database):
+    database.close()
+    errors = []
+
+    def use() -> None:
+        try:
+            SqliteAudit(database).record("c1", "event", "TextIn")
+        except PermanentError as error:
+            errors.append(str(error))
+
+    worker = threading.Thread(target=use)
+    worker.start()
+    worker.join()
+    assert errors == ["SQLite: the database is closed"] and database.open_connections() == 0
+
+
+def test_a_locked_database_is_a_passing_failure_and_a_closed_one_is_not(path):
+    database = Database(path, busy_seconds=0.05)
+    blocker = sqlite3.connect(path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    with pytest.raises(TemporaryError, match="SQLITE_BUSY"):
+        SqliteAudit(database).record("c1", "event", "TextIn")
+    blocker.execute("ROLLBACK")
+    blocker.close()
+    SqliteAudit(database).record("c1", "event", "TextIn")
+    database.close()
+    with pytest.raises(PermanentError, match="closed"):
+        SqliteAudit(database).record("c1", "event", "TextIn")
+
+
+def test_the_database_lives_outside_onedrive(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert default_path() == tmp_path / "Angatlo" / "angatlo.db"
+
+
+def sqlite_runtime(world: FakeWorld, database: Database) -> Runtime:
+    """The fake outside world, with every store on SQLite."""
+    services = Services(messenger=world.messenger, stt=world.stt, tts=world.tts, translator=IdentityTranslator(),
+                        photo_quality=world.photo_quality, reader=world.reader, parser=RuleAnswerParser(),
+                        renderer=world.renderer, checker=world.checker, submitter=world.submitter,
+                        store=SqliteCaseStore(database), inbox=SqliteInbox(database),
+                        handoffs=SqliteHandoffs(database), timers=world.timers, audit=SqliteAudit(database),
+                        meter=SqliteMeter(database))
+    return Runtime(services, clock=lambda: NOW)
+
+
+def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(path):
+    world, first = make_world(), Database(path)
+    world.runtime = sqlite_runtime(world, first)
+    phone = run_demo(world)
+    first.close()
+    again = Database(path)
+    world.runtime = sqlite_runtime(world, again)
+    finish_demo(world, phone)
+    case = SqliteCaseStore(again).load(MAKER)
+    said = [name for kind, name in SqliteAudit(again).rows(case.case_id) if kind == "say"]
+    assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
+    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"] and said[-1] == "submitted"
+    assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
+    assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
+    again.close()

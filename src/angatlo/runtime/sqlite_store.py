@@ -1,0 +1,411 @@
+"""Angatlo's storage: one SQLite file for cases, the inbox, the intake journal, the audit log, usage,
+the spend ledger, handoffs, timers and the label reader's retired job keys.
+
+- The file lives outside OneDrive, whose syncing locks a busy file: %LOCALAPPDATA%\\Angatlo\\angatlo.db.
+- WAL mode, so reading never blocks writing. Every thread has its own connection, and a write waits
+  up to 5 s for another to finish.
+- synchronous=FULL: Meta is told "ok" only once a message is on disk, so even a power cut after that
+  does not lose it.
+- Each store keeps its port's promise (runtime/ports.py) and raises only the ports' errors: a locked or
+  failing database is a TemporaryError, anything else a PermanentError.
+- Her messages themselves are kept only in the intake journal, until each has been handled. Her case
+  keeps the facts drawn from them.
+
+Close the database only after the workers have stopped: a connection is closed under any thread still
+using it.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from angatlo.agent.state import Case
+from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
+from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+
+LOG = logging.getLogger(__name__)
+SCHEMA_VERSION = 1
+BUSY_SECONDS = 5.0
+SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
+    "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS cases (
+        maker_id TEXT PRIMARY KEY, case_id TEXT NOT NULL UNIQUE, version INTEGER NOT NULL, body TEXT NOT NULL,
+        updated_at TEXT NOT NULL)""",
+    "CREATE TABLE IF NOT EXISTS inbox (message_id TEXT PRIMARY KEY, claimed_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS intake (message_id TEXT PRIMARY KEY, body TEXT NOT NULL, received_at TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS audit (
+        id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS audit_by_case ON audit (case_id)",
+    """CREATE TABLE IF NOT EXISTS usage (
+        id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, service TEXT NOT NULL, unit TEXT NOT NULL,
+        quantity REAL NOT NULL, at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS usage_by_time ON usage (at)",
+    """CREATE TABLE IF NOT EXISTS spend (
+        id INTEGER PRIMARY KEY, service TEXT NOT NULL, paise INTEGER NOT NULL, at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS spend_by_time ON spend (at)",
+    """CREATE TABLE IF NOT EXISTS handoffs (
+        id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL,
+        opened_at TEXT NOT NULL, resolved_at TEXT)""",
+    "CREATE INDEX IF NOT EXISTS handoffs_by_case ON handoffs (case_id)",
+    """CREATE TABLE IF NOT EXISTS timers (
+        maker_id TEXT NOT NULL, name TEXT NOT NULL, due_at REAL NOT NULL, PRIMARY KEY (maker_id, name))""",
+    "CREATE TABLE IF NOT EXISTS retired_keys (key TEXT PRIMARY KEY)",
+)
+_INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
+_PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+                      sqlite3.SQLITE_PROTOCOL})
+
+Clock = Callable[[], datetime]
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def default_path() -> Path:
+    """%LOCALAPPDATA%\\Angatlo\\angatlo.db on Windows; ~/.local/share/Angatlo/angatlo.db elsewhere."""
+    base = os.environ.get("LOCALAPPDATA")
+    return (Path(base) if base else Path.home() / ".local" / "share") / "Angatlo" / "angatlo.db"
+
+
+class Database:
+    """The SQLite file every store shares, with one connection for each thread that uses it.
+
+    Every connection is closed explicitly: a thread's when the next connection opens after that thread
+    has ended, and the rest at close(). None is left to the garbage collector, which would keep the
+    file locked on Windows until it ran, and which Python 3.13+ warns about."""
+
+    def __init__(self, path: Path, busy_seconds: float = BUSY_SECONDS) -> None:
+        self.path = path
+        self._busy_seconds = busy_seconds
+        self._local = threading.local()
+        self._open: list[tuple[threading.Thread, sqlite3.Connection]] = []
+        self._guard = threading.Lock()
+        self._closed = False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise PermanentError(f"SQLite: cannot make the folder {path.parent} ({type(error).__name__})") from error
+        try:
+            with _sql_errors():
+                self.connection().execute("PRAGMA journal_mode=WAL")  # stays set in the file
+            self._create_schema()
+        except BaseException:
+            self.close()  # a refused start must not leave the file locked
+            raise
+
+    def connection(self) -> sqlite3.Connection:
+        if self._closed:
+            raise PermanentError("SQLite: the database is closed")
+        connection = getattr(self._local, "connection", None)
+        if connection is not None:
+            return connection
+        connection = sqlite3.connect(self.path, timeout=self._busy_seconds, isolation_level=None,
+                                     check_same_thread=False)
+        try:
+            connection.execute("PRAGMA synchronous=FULL")
+            with self._guard:
+                if self._closed:  # closed while this connection was opening
+                    raise PermanentError("SQLite: the database is closed")
+                self._close_finished()
+                self._open.append((threading.current_thread(), connection))
+        except BaseException:
+            connection.close()
+            raise
+        self._local.connection = connection
+        return connection
+
+    def open_connections(self) -> int:
+        with self._guard:
+            self._close_finished()
+            return len(self._open)
+
+    def rows(self, sql: str, parameters: Sequence[object] = ()) -> list[tuple[Any, ...]]:
+        with _sql_errors():
+            return self.connection().execute(sql, parameters).fetchall()
+
+    def change(self, sql: str, parameters: Sequence[object] = ()) -> int:
+        """Run one INSERT, UPDATE or DELETE; the number of rows it changed."""
+        with _sql_errors():
+            return self.connection().execute(sql, parameters).rowcount
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Statements that happen together or not at all. It takes the write lock at once (IMMEDIATE),
+        so two writers wait their turn instead of failing halfway."""
+        with _sql_errors():
+            connection = self.connection()
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+                connection.execute("COMMIT")
+            except BaseException:
+                if connection.in_transaction:
+                    try:
+                        connection.execute("ROLLBACK")
+                    except sqlite3.Error as error:  # keep the first error: it says what went wrong
+                        LOG.warning("SQLite rollback failed", extra={"error": _code(error)})
+                raise
+
+    def close(self) -> None:
+        with self._guard:
+            self._closed = True
+            connections = [connection for _, connection in self._open]
+            self._open = []
+        for connection in connections:
+            connection.close()
+
+    def _close_finished(self) -> None:
+        """Close the connections of threads that have ended. Call it holding the guard."""
+        alive = []
+        for thread, connection in self._open:
+            if thread.is_alive():
+                alive.append((thread, connection))
+            else:
+                connection.close()
+        self._open = alive
+
+    def _create_schema(self) -> None:
+        with self.transaction() as connection:
+            for statement in SCHEMA:
+                connection.execute(statement)
+            found = connection.execute("SELECT version FROM schema_version").fetchall()
+            if not found:
+                connection.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+            elif found != [(SCHEMA_VERSION,)]:
+                raise PermanentError(f"SQLite: {self.path.name} was made by another version of Angatlo")
+
+
+class SqliteCaseStore:
+    """The CaseStore port. The version check and the write are one statement, so of two workers saving
+    the same case only one can win; the other gets ConflictError."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def load(self, maker_id: str) -> Case | None:
+        found = self._db.rows("SELECT body FROM cases WHERE maker_id = ?", (maker_id,))
+        if not found:
+            return None
+        try:
+            return decode_case(found[0][0])
+        except CodecError as error:
+            raise PermanentError(f"SQLite: a stored case does not read back ({error})") from error
+
+    def save(self, case: Case, expected_version: int) -> Case:
+        saved = replace(case, version=expected_version + 1)
+        values = (encode_case(saved), saved.version, _stamp(self._clock()))
+        if expected_version == 0:
+            changed = self._db.change("INSERT INTO cases (body, version, updated_at, maker_id, case_id) "
+                                      "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                                      (*values, case.maker_id, case.case_id))
+        else:
+            changed = self._db.change("UPDATE cases SET body = ?, version = ?, updated_at = ?, case_id = ? "
+                                      "WHERE maker_id = ? AND version = ?",
+                                      (*values, case.case_id, case.maker_id, expected_version))
+        if changed != 1:
+            raise ConflictError(case.case_id)
+        return saved
+
+    def purge(self, maker_id: str) -> None:
+        """Her case goes, and her waiting timers with it."""
+        with self._db.transaction() as connection:
+            connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
+
+
+class SqliteInbox:
+    """The Inbox port: a message is claimed once, until a failure releases it."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def accept(self, message_id: str) -> bool:
+        return self._db.change("INSERT INTO inbox (message_id, claimed_at) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                               (message_id, _stamp(self._clock()))) == 1
+
+    def release(self, message_id: str) -> None:
+        self._db.change("DELETE FROM inbox WHERE message_id = ?", (message_id,))
+
+
+class SqliteIntake:
+    """The webhook's journal. Each message is stored before Meta is told "ok", and removed once it has
+    been handled (or she has been asked to send it again), so a crash in between cannot lose it."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def add(self, inbound: Inbound) -> bool:
+        """False when the message is here already, kept by an earlier delivery or an earlier run."""
+        return self._db.change("INSERT INTO intake (message_id, body, received_at) VALUES (?, ?, ?) "
+                               "ON CONFLICT DO NOTHING",
+                               (inbound.message_id, _encode_inbound(inbound), _stamp(self._clock()))) == 1
+
+    def done(self, message_id: str) -> None:
+        self._db.change("DELETE FROM intake WHERE message_id = ?", (message_id,))
+
+    def unfinished(self) -> list[Inbound]:
+        """The messages taken but not finished before the last stop, oldest first.
+
+        Their inbox claims are released, so the runtime runs them again instead of dropping them as
+        repeats. Call it only at startup, before any worker runs: a message running now would run twice.
+        A row that cannot be read is dropped with a warning, or it would block every start."""
+        with self._db.transaction() as connection:
+            rows = connection.execute("SELECT message_id, body FROM intake ORDER BY rowid").fetchall()
+            connection.execute("DELETE FROM inbox WHERE message_id IN (SELECT message_id FROM intake)")
+            found, damaged = [], []
+            for message_id, body in rows:
+                try:
+                    found.append(_decode_inbound(body))
+                except (ValueError, KeyError, TypeError):
+                    damaged.append((message_id,))
+            connection.executemany("DELETE FROM intake WHERE message_id = ?", damaged)
+        if damaged:
+            LOG.warning("unreadable intake rows dropped", extra={"message_ids": [row[0] for row in damaged]})
+        return found
+
+
+@dataclass(frozen=True)
+class Handoff:
+    id: int
+    case_id: str
+    kind: str
+    detail: Mapping[str, str] = field(repr=False)  # may name her
+    opened_at: str = ""
+
+
+class SqliteHandoffs:
+    """The HandoffQueue port: work waiting for a café helper."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
+        self._db.change("INSERT INTO handoffs (case_id, kind, detail, opened_at) VALUES (?, ?, ?, ?)",
+                        (case_id, kind, json.dumps(dict(detail), ensure_ascii=False, sort_keys=True),
+                         _stamp(self._clock())))
+
+    def purge(self, case_id: str) -> None:
+        self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
+
+    def waiting(self) -> list[Handoff]:
+        rows = self._db.rows("SELECT id, case_id, kind, detail, opened_at FROM handoffs "
+                             "WHERE resolved_at IS NULL ORDER BY id")
+        return [Handoff(row_id, case_id, kind, MappingProxyType(json.loads(detail)), opened_at)
+                for row_id, case_id, kind, detail, opened_at in rows]
+
+
+class SqliteAudit:
+    """The AuditLog port: what happened to each case, by name only, never what she said."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def record(self, case_id: str, kind: str, name: str) -> None:
+        self._db.change("INSERT INTO audit (case_id, kind, name, at) VALUES (?, ?, ?, ?)",
+                        (case_id, kind, name, _stamp(self._clock())))
+
+    def purge(self, case_id: str) -> None:
+        self._db.change("DELETE FROM audit WHERE case_id = ?", (case_id,))
+
+    def rows(self, case_id: str) -> list[tuple[str, str]]:
+        return [(kind, name) for kind, name in
+                self._db.rows("SELECT kind, name FROM audit WHERE case_id = ? ORDER BY id", (case_id,))]
+
+
+class SqliteMeter:
+    """The Meter port: how much of each outside service each case used. Purging her case leaves these
+    rows, which name nothing but a case id that no longer leads anywhere."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def record(self, case_id: str, service: str, unit: str, quantity: float) -> None:
+        self._db.change("INSERT INTO usage (case_id, service, unit, quantity, at) VALUES (?, ?, ?, ?, ?)",
+                        (case_id, service, unit, quantity, _stamp(self._clock())))
+
+    def totals(self, since: datetime) -> dict[tuple[str, str], float]:
+        rows = self._db.rows("SELECT service, unit, SUM(quantity) FROM usage WHERE at >= ? GROUP BY service, unit",
+                             (_stamp(since),))
+        return {(service, unit): total for service, unit, total in rows}
+
+
+class SqliteSpend:
+    """The spend guard's ledger: what each paid call it let through was estimated to cost, in paise."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def charge(self, service: str, paise: int) -> None:
+        self._db.change("INSERT INTO spend (service, paise, at) VALUES (?, ?, ?)",
+                        (service, paise, _stamp(self._clock())))
+
+    def spent_since(self, since: datetime) -> int:
+        [(total,)] = self._db.rows("SELECT COALESCE(SUM(paise), 0) FROM spend WHERE at >= ?", (_stamp(since),))
+        return int(total)
+
+
+class SqliteRetiredKeys:
+    """The Sarvam label reader's retired job keys, kept across restarts (label_reader_sarvam.SavedKeys)."""
+
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    def load(self) -> list[str]:
+        return [key for (key,) in self._db.rows("SELECT key FROM retired_keys")]
+
+    def add(self, key: str) -> None:
+        self._db.change("INSERT INTO retired_keys (key) VALUES (?) ON CONFLICT DO NOTHING", (key,))
+
+
+@contextmanager
+def _sql_errors() -> Iterator[None]:
+    """SQLite's own errors as the ports' errors, named by SQLite's error code and never by any value.
+
+    Only a busy, locked, full or failing disk may pass, so only those are worth retrying. Anything else
+    (a missing table, a read-only file, a closed database) is a fault to fix, and retrying it would
+    only loop."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", None)
+        passing = code is not None and code & 0xFF in _PASSING  # an extended code keeps its primary code low
+        raise (TemporaryError if passing else PermanentError)(f"SQLite: {_code(error)}") from error
+
+
+def _code(error: sqlite3.Error) -> str:
+    return getattr(error, "sqlite_errorname", "") or type(error).__name__
+
+
+def _stamp(moment: datetime) -> str:
+    """A time as fixed-width UTC text, so times compare correctly as text."""
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _encode_inbound(inbound: Inbound) -> str:
+    body: dict[str, str] = {name: getattr(inbound, name) for name in _INBOUND_TEXTS}
+    return json.dumps(body | {"kind": inbound.kind.value}, ensure_ascii=False)
+
+
+def _decode_inbound(text: str) -> Inbound:
+    body = json.loads(text)
+    if not isinstance(body, dict) or not all(isinstance(body.get(name), str) for name in _INBOUND_TEXTS):
+        raise TypeError("not a stored message")
+    return Inbound(kind=InboundKind(body["kind"]), **{name: body[name] for name in _INBOUND_TEXTS})

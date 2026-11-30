@@ -13,6 +13,7 @@ from test_label_reader import SAMBAR_REPLY
 from angatlo.adapters.label_reader import INSTRUCTIONS, reading_schema
 from angatlo.adapters.label_reader_sarvam import RetiredKeys, SarvamLabelReader, SarvamReaderConfig, zip_pages
 from angatlo.runtime.ports import Media, PermanentError, TemporaryError
+from angatlo.runtime.sqlite_store import Database, SqliteRetiredKeys
 
 CONFIG = SarvamReaderConfig(api_key="test-key")
 FRONT, BACK = Media("p1", "image/jpeg", b"\xff\xd8front"), Media("p2", "image/png", b"\x89PNGback")
@@ -250,3 +251,40 @@ def test_closing_leaves_a_borrowed_http_client_open():
     SarvamLabelReader(CONFIG, http=borrowed).close()
     assert not borrowed.is_closed
     SarvamLabelReader(CONFIG).close()
+
+
+def test_after_a_restart_the_reader_goes_straight_to_a_new_job(tmp_path):
+    """Retired keys are kept in the database, so a restart does not fetch each failed job once more."""
+    failed = httpx.Response(200, json={"status": "failed"})
+    first_db = Database(tmp_path / "angatlo.db")
+    first, first_calls, _ = sarvam(SUBMITTED, failed, SUBMITTED, failed,
+                                   retired=RetiredKeys(SqliteRetiredKeys(first_db)))
+    for _ in range(2):
+        with pytest.raises(TemporaryError):
+            first.read([FRONT])
+    first_db.close()
+    again = Database(tmp_path / "angatlo.db")
+    fresh, fresh_calls, _ = sarvam(SUBMITTED, DONE, results(), retired=RetiredKeys(SqliteRetiredKeys(again)))
+    assert fresh.read([FRONT]).fssai_number == "20123456789012"
+    failed_keys = {request.headers["idempotency-key"] for request in first_calls.requests if request.method == "POST"}
+    [new_key] = [request.headers["idempotency-key"] for request in fresh_calls.requests if request.method == "POST"]
+    assert len(failed_keys) == 2 and new_key not in failed_keys
+    again.close()
+
+
+def test_a_key_that_cannot_be_saved_is_still_retired_for_this_run(caplog):
+    class Broken:
+        def load(self):
+            return []
+
+        def add(self, key):
+            raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    reader, recorder, _ = sarvam(SUBMITTED, httpx.Response(200, json={"status": "failed"}), SUBMITTED, DONE,
+                                 results(), retired=RetiredKeys(Broken()))
+    with pytest.raises(TemporaryError, match="ended failed"):
+        reader.read([FRONT])
+    reader.read([FRONT])
+    first, second = (request.headers["idempotency-key"] for request in recorder.requests if request.method == "POST")
+    assert first != second
+    assert "could not be saved" in caplog.text

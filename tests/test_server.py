@@ -2,6 +2,7 @@
 runtime; and the settings it starts from."""
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -274,8 +275,135 @@ def test_settings_build_the_adapter_configs_and_take_optional_overrides():
 @pytest.mark.parametrize("variable, value", [
     ("WHATSAPP_TOKEN", "tokén"), ("WHATSAPP_TOKEN", "two words"), ("SARVAM_API_KEY", "key”"),
     ("WHATSAPP_PHONE_NUMBER_ID", "12ab"), ("WHATSAPP_GRAPH_VERSION", "26"), ("SARVAM_SPEAKER", "Priya!"),
+    ("ANGATLO_PORT", "80"), ("ANGATLO_PORT", "70000"), ("SARVAM_DAILY_RUPEES", "-5"), ("SARVAM_DAILY_RUPEES", "lots"),
 ])
 def test_settings_in_the_wrong_form_are_named_without_their_values(variable, value):
     with pytest.raises(ConfigError) as caught:
         Settings.from_env(FULL_ENV | {variable: value})
     assert variable in str(caught.value) and value not in str(caught.value)
+
+
+class MemoryJournal:
+    """Keeps messages like the SQLite intake journal does; can fail, or start with leftovers."""
+
+    def __init__(self, unfinished=(), fail_with: Exception | None = None) -> None:
+        self.kept: dict[str, Inbound] = {inbound.message_id: inbound for inbound in unfinished}
+        self.fail_with = fail_with
+        self.added: list[str] = []
+
+    def add(self, inbound):
+        if self.fail_with is not None:
+            raise self.fail_with
+        if inbound.message_id in self.kept:
+            return False
+        self.kept[inbound.message_id] = inbound
+        self.added.append(inbound.message_id)
+        return True
+
+    def done(self, message_id):
+        self.kept.pop(message_id, None)
+
+    def unfinished(self):
+        return list(self.kept.values())
+
+
+class Watching(Flaky):
+    """A runtime that notes which messages the journal held while each one ran."""
+
+    def __init__(self, journal: MemoryJournal, failures: int = 0) -> None:
+        super().__init__(failures=failures)
+        self.journal, self.kept_while_running = journal, []
+
+    def handle(self, inbound):
+        self.kept_while_running.append(sorted(self.journal.kept))
+        super().handle(inbound)
+
+
+def test_a_message_is_kept_on_disk_until_it_has_been_handled():
+    journal = MemoryJournal()
+    runtime = Watching(journal)
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), journal=journal))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert runtime.kept_while_running == [[TEXT["id"]]] and journal.kept == {}
+
+
+def test_a_message_given_up_on_is_removed_too():
+    journal = MemoryJournal()
+    runtime = Broken()
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), journal=journal, sleep=lambda _: None))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert runtime.given_up == [TEXT["id"]] and journal.kept == {}
+
+
+def test_a_message_that_could_not_be_stored_is_refused_so_meta_delivers_it_again():
+    journal = MemoryJournal(fail_with=TemporaryError("SQLite: SQLITE_BUSY"))
+    runtime, limiter = Flaky(failures=0), RateLimit(limit=1)
+    client = TestClient(create_app(SETTINGS, runtime, worker=RunNow(), limiter=limiter, journal=journal))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 503
+    assert runtime.calls == 0
+    journal.fail_with = None
+    assert post(client, body, signed(body)).status_code == 200  # her one message was not counted against her
+    assert runtime.calls == 1
+
+
+def test_a_message_queued_at_the_start_is_not_queued_again_when_meta_delivers_it_again():
+    left = Inbound(TEXT["id"], MAKER, InboundKind.TEXT, text="hi")
+    journal, runtime = MemoryJournal(unfinished=[left]), Flaky(failures=0)
+    body = json.dumps(webhook(TEXT)).encode()
+    with TestClient(create_app(SETTINGS, runtime, worker=RunNow(), journal=journal)) as client:
+        assert post(client, body, signed(body)).status_code == 200
+    assert runtime.calls == 1
+
+
+def test_a_kept_message_that_found_no_room_at_the_start_runs_when_meta_delivers_it_again():
+    left = [Inbound("wamid.L1", MAKER, InboundKind.TEXT, text="hi"), Inbound(TEXT["id"], MAKER, InboundKind.TEXT)]
+    journal, order = MemoryJournal(unfinished=left), []
+
+    class Recording(Flaky):
+        def handle(self, inbound):
+            order.append(inbound.message_id)
+
+    body = json.dumps(webhook(TEXT)).encode()
+    with TestClient(create_app(SETTINGS, Recording(failures=0), worker=FullOnce(), journal=journal)) as client:
+        assert order == ["wamid.L1"]  # the second found no room at the start
+        assert post(client, body, signed(body)).status_code == 200
+    assert order == ["wamid.L1", TEXT["id"]] and journal.kept == {}
+
+
+def test_a_message_that_found_no_room_is_not_kept():
+    journal = MemoryJournal()
+    client = TestClient(create_app(SETTINGS, Broken(), worker=Full(), journal=journal))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 503
+    assert journal.added == [TEXT["id"]] and journal.kept == {}
+
+
+def test_messages_left_unfinished_at_the_last_stop_run_when_the_server_starts():
+    left = [Inbound("wamid.L1", MAKER, InboundKind.TEXT, text="hi"), Inbound("wamid.L2", MAKER, InboundKind.TEXT)]
+    journal, order = MemoryJournal(unfinished=left), []
+
+    class Recording(Flaky):
+        def handle(self, inbound):
+            order.append(inbound.message_id)
+
+    class Ticker:
+        def start(self):
+            order.append("timers started")
+
+        def stop(self):
+            order.append("timers stopped")
+
+    app = create_app(SETTINGS, Recording(failures=0), worker=RunNow(), journal=journal, background=(Ticker(),))
+    with TestClient(app):
+        assert order == ["wamid.L1", "wamid.L2", "timers started"]  # her messages before any timer
+    assert order[-1] == "timers stopped" and journal.kept == {}
+
+
+def test_settings_take_the_port_and_the_daily_sarvam_cap_with_safe_defaults():
+    settings = Settings.from_env(FULL_ENV | {"ANGATLO_PORT": "8100", "SARVAM_DAILY_RUPEES": "12.50"})
+    assert (settings.port, settings.sarvam_daily_rupees) == (8100, Decimal("12.50"))
+    defaults = Settings.from_env(FULL_ENV)
+    assert (defaults.port, defaults.sarvam_daily_rupees) == (8000, Decimal("25"))
