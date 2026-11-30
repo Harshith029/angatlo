@@ -33,6 +33,7 @@ from angatlo.adapters.label_reader_sarvam import ATTEMPTS, RetiredKeys, SarvamLa
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.adapters.sarvam import SarvamClient
 from angatlo.adapters.whatsapp import WhatsAppClient
+from angatlo.console import Console, ConsoleServer, create_console
 from angatlo.intake import KeyedWorker
 from angatlo.models import LabelReading, Product
 from angatlo.runtime.answers import RuleAnswerParser
@@ -61,7 +62,8 @@ LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
 LOG_BYTES, LOG_BACKUPS = 5_000_000, 3
 QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Meta's media URLs carry signatures
-_STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+# Record fields that are not ours to log; uvicorn adds a coloured copy of each message as color_message.
+_STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
 
 
 class NotYetRenderer:
@@ -92,6 +94,9 @@ class Bot:
     journal: SqliteIntake
     timers: SqliteTimers
     guard: SpendGuard
+    handoffs: SqliteHandoffs
+    cases: SqliteCaseStore
+    audit: SqliteAudit
     closers: tuple[Callable[[], None], ...]
 
     def close(self) -> None:
@@ -110,16 +115,26 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     guard = SpendGuard(SqliteSpend(database, clock=clock), settings.sarvam_daily_rupees, clock=clock)
     voice = GuardedVoice(sarvam, guard)
     timers = SqliteTimers(database, clock=lambda: clock().timestamp())
+    cases, handoffs, audit = SqliteCaseStore(database, clock), SqliteHandoffs(database, clock), SqliteAudit(database, clock)
     services = Services(
         messenger=whatsapp, stt=voice, tts=voice, translator=voice, photo_quality=PhotoCheck(),
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
         renderer=NotYetRenderer(), checker=NoProfilesYet(), submitter=NotYetSubmitter(),
-        store=SqliteCaseStore(database, clock), inbox=SqliteInbox(database, clock),
-        handoffs=SqliteHandoffs(database, clock), timers=timers, audit=SqliteAudit(database, clock),
+        store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
         meter=SqliteMeter(database, clock),
     )
-    return Bot(Runtime(services, clock=clock), SqliteIntake(database, clock), timers, guard,
-               (whatsapp.close, sarvam.close, reader.close))
+    return Bot(runtime=Runtime(services, clock=clock), journal=SqliteIntake(database, clock), timers=timers,
+               guard=guard, handoffs=handoffs, cases=cases, audit=audit,
+               closers=(whatsapp.close, sarvam.close, reader.close))
+
+
+def console_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> ConsoleServer:
+    """The helper console on its own local listener, reading the bot's stores and closing tasks through
+    her own queue."""
+    console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, intake=bot.journal, timers=bot.timers,
+                      guard=bot.guard, runtime=bot.runtime, queue=queue, daily_rupees=settings.sarvam_daily_rupees,
+                      clock=utc_now)
+    return ConsoleServer(create_console(console, settings.console_port), settings.console_port)
 
 
 class JsonLines(logging.Formatter):
@@ -219,9 +234,11 @@ def _serve(settings: Settings, path: Path) -> int:
     bot = build(settings, database)
     worker = KeyedWorker()
     scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer)
-    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, background=(scheduler,))
-    LOG.info("Angatlo is starting", extra={"address": f"http://{HOST}:{settings.port}", "database": str(path),
-                                           "log": str(log_file)})
+    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal,
+                     background=(scheduler, console_for(bot, settings, worker)))
+    LOG.info("Angatlo is starting", extra={"address": f"http://{HOST}:{settings.port}",
+                                           "helper_console": f"http://{HOST}:{settings.console_port}",
+                                           "database": str(path), "log": str(log_file)})
     try:
         uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False)
     finally:

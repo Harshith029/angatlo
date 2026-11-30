@@ -55,6 +55,11 @@ class SqliteTimers:
                              (self._clock(), limit))
         return [DueTimer(maker_id, name, due_at) for maker_id, name, due_at in rows]
 
+    def count_due(self) -> int:
+        """The timers due now and not yet fired, for the helper console's health bar."""
+        [(due,)] = self._db.rows("SELECT COUNT(*) FROM timers WHERE due_at <= ?", (self._clock(),))
+        return int(due)
+
     def remove(self, timer: DueTimer) -> None:
         """Remove a timer that has fired, unless it was set again for a new time meanwhile."""
         self._db.change("DELETE FROM timers WHERE maker_id = ? AND name = ? AND due_at = ?",

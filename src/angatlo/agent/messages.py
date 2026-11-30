@@ -19,8 +19,8 @@ MESSAGES = MappingProxyType({
                    "writing. Hold the phone steady, in good light."),
     "photo_problem": "This photo is {problem}. Please take it again, steady and in good light.",
     "reading": "Thank you! I am reading your label now. It takes about a minute.",
-    "summary": ("I checked {total} things on your label: {fine} are fine, {missing} are missing and "
-                "{unclear} are not clear. Let us fix them together, one by one."),
+    "summary": ("I checked {total} things on your label. Fine: {fine}. Missing: {missing}. Not clear: {unclear}. "
+                "Let us fix them together, one by one."),
     "retake_parts": "I could not read these parts: {items}. Please send a clearer photo of them.",
     # questions
     "ask_category": "What kind of product is this?",

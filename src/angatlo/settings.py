@@ -29,9 +29,11 @@ OPTIONAL = {
     "graph_version": "WHATSAPP_GRAPH_VERSION",
     "sarvam_speaker": "SARVAM_SPEAKER",
     "port": "ANGATLO_PORT",
+    "console_port": "ANGATLO_CONSOLE_PORT",
     "sarvam_daily_rupees": "SARVAM_DAILY_RUPEES",
 }
-NUMBERS: dict[str, Callable[[str], object]] = {"port": int, "sarvam_daily_rupees": Decimal}
+NUMBERS: dict[str, Callable[[str], object]] = {"port": int, "console_port": int, "sarvam_daily_rupees": Decimal}
+PORT_VARIABLES = ("ANGATLO_PORT", "ANGATLO_CONSOLE_PORT")
 PORTS = range(1024, 65536)  # not a port only an administrator may open
 HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII with no spaces: safe in an HTTP header
 FORMATS = {
@@ -43,6 +45,7 @@ FORMATS = {
     "WHATSAPP_GRAPH_VERSION": re.compile(r"v\d{1,3}\.\d{1,2}"),
     "SARVAM_SPEAKER": re.compile(r"[a-z]{1,32}"),
     "ANGATLO_PORT": re.compile(r"[1-9]\d{3,4}"),
+    "ANGATLO_CONSOLE_PORT": re.compile(r"[1-9]\d{3,4}"),
     "SARVAM_DAILY_RUPEES": re.compile(r"\d{1,5}(?:\.\d{1,2})?"),
 }
 ENV_FILE = ".env"
@@ -64,6 +67,7 @@ class Settings:
     graph_version: str = "v26.0"
     sarvam_speaker: str = "priya"
     port: int = 8000  # on 127.0.0.1 only: the tunnel is the one way in
+    console_port: int = 8001  # the helper console, on 127.0.0.1 only; the tunnel never points here
     sarvam_daily_rupees: Decimal = Decimal("25")  # the spend guard refuses Sarvam calls past this each day
 
     @classmethod
@@ -73,10 +77,14 @@ class Settings:
         missing = [variable for variable in REQUIRED.values() if not values[variable]]
         if missing:
             raise ConfigError(f"missing settings: {', '.join(missing)} (see .env.example and TEAM-SETUP.md)")
-        if values["ANGATLO_PORT"] and int(values["ANGATLO_PORT"]) not in PORTS:
-            raise ConfigError("settings in the wrong form: ANGATLO_PORT (see .env.example)")
+        outside = [variable for variable in PORT_VARIABLES if values[variable] and int(values[variable]) not in PORTS]
+        if outside:
+            raise ConfigError(f"settings in the wrong form: {', '.join(outside)} (see .env.example)")
         given = {name: values[variable] for name, variable in names.items() if values[variable]}
-        return cls(**{name: NUMBERS.get(name, str)(value) for name, value in given.items()})  # type: ignore[arg-type]
+        settings = cls(**{name: NUMBERS.get(name, str)(value) for name, value in given.items()})  # type: ignore[arg-type]
+        if settings.console_port == settings.port:  # the tunnel points at the bot's port, so this would publish it
+            raise ConfigError("ANGATLO_CONSOLE_PORT must differ from ANGATLO_PORT (see .env.example)")
+        return settings
 
     def whatsapp(self) -> WhatsAppConfig:
         return WhatsAppConfig(self.phone_number_id, self.whatsapp_token, self.graph_version)

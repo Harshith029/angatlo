@@ -305,3 +305,47 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()
+
+
+def test_a_helper_closes_every_open_task_of_one_kind_for_one_case(database):
+    handoffs = SqliteHandoffs(database, clock=lambda: T0)
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})  # opened again before anyone closed it
+    handoffs.open("c1", "maker_asked", {})
+    handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
+    assert handoffs.resolve("c1", "verify_fssai") == 2
+    assert handoffs.resolve("c1", "verify_fssai") == 0  # a second click changes nothing
+    assert sorted((task.case_id, task.kind) for task in handoffs.waiting()) == [("c1", "maker_asked"),
+                                                                              ("c2", "verify_fssai")]
+
+
+def test_a_task_is_found_by_its_number_open_or_closed(database):
+    handoffs = SqliteHandoffs(database, clock=ticking(T0, T0 + timedelta(hours=1)))
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    [task] = handoffs.waiting()
+    assert handoffs.get(task.id) == task and task.resolved_at == ""
+    handoffs.resolve("c1", "verify_fssai")
+    assert handoffs.get(task.id).resolved_at.startswith("2026-12-03T05:00")
+    assert handoffs.get(task.id + 100) is None
+
+
+def test_a_case_is_found_by_its_case_id(database):
+    store = SqliteCaseStore(database)
+    saved = store.save(Case("c1", MAKER, stage=Stage.WAITING), 0)
+    assert store.find("c1") == saved
+    assert store.find("c9") is None
+
+
+def test_the_timeline_shows_a_cases_latest_steps_in_order(database):
+    audit = SqliteAudit(database, clock=ticking(*(T0 + timedelta(minutes=minute) for minute in range(5))))
+    for name in ("TextIn", "welcome_consent", "ButtonIn", "ask_photos", "PhotoIn"):
+        audit.record("c1", "event" if name[0].isupper() else "say", name)
+    assert [name for _, _, name in audit.timeline("c1", limit=3)] == ["ButtonIn", "ask_photos", "PhotoIn"]
+
+
+def test_the_journal_counts_the_messages_still_being_handled(database):
+    intake = SqliteIntake(database)
+    intake.add(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi"))
+    intake.add(Inbound("wamid.2", MAKER, InboundKind.TEXT, text="ok"))
+    intake.done("wamid.1")
+    assert intake.count() == 1

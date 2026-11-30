@@ -231,7 +231,7 @@ FastAPI, with pages rendered on the server.
 | `GET /webhook` | Meta, to verify the webhook | The tunnel |
 | `POST /webhook` | Meta, for every incoming message | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |
-| `/helper` | The café helper's console | 127.0.0.1 only |
+| `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`) | 127.0.0.1 only |
 | `/trace/{case}` | The team and the judges: every step of one case | 127.0.0.1 only |
 
 Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.

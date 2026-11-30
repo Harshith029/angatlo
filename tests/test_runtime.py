@@ -1,5 +1,6 @@
 """The demo journey end to end: the real decision core, answer parser and ONDC listing check,
 with every outside service (WhatsApp, Sarvam, the label reader, the renderer) replaced by a fake."""
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -277,3 +278,12 @@ def test_delete_removes_her_case_after_she_confirms():
     phone.tap("DEL:yes")
     assert world.store.load(MAKER) is None
     assert world.messenger.texts(MAKER)[-1].startswith("Done. Everything about your case is deleted")
+
+
+def test_each_turn_logs_where_her_case_moved_by_names_only(caplog):
+    world = make_world()
+    with caplog.at_level(logging.INFO, logger="angatlo.runtime.engine"):
+        world.runtime.handle(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi, my number is 98765 43210"))
+    [line] = [record for record in caplog.records if record.getMessage() == "case moved"]
+    assert (line.event, line.stage) == ("TextIn", "consent")
+    assert "98765" not in caplog.text

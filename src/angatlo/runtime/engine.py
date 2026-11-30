@@ -187,8 +187,11 @@ class Runtime:
                 follow_up = self._execute(case, command, audit=not purged)
                 if follow_up is not None:
                     events.append(follow_up)
-        if not purged:
-            self._s.store.save(case, expected_version)
+        if purged:
+            LOG.info("case deleted", extra={"event": type(first).__name__})
+            return
+        self._s.store.save(case, expected_version)
+        LOG.info("case moved", extra={"event": type(first).__name__, "stage": case.stage.value})
 
     def _purge(self, case: Case) -> None:
         self._s.store.purge(case.maker_id)

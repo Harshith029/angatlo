@@ -217,3 +217,11 @@ def test_the_scheduler_thread_fires_due_timers_and_stops_cleanly(database):
     scheduler.stop()
     worker.close()
     assert not scheduler.running
+
+
+def test_the_number_of_timers_due_is_counted_for_the_console(database):
+    clock = Clock()
+    timers = SqliteTimers(database, clock=clock)
+    timers.schedule(MAKER, "photos_settled", 0)
+    timers.schedule(OTHER, "photos_settled", 60)
+    assert timers.count_due() == 1

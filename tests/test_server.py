@@ -276,6 +276,7 @@ def test_settings_build_the_adapter_configs_and_take_optional_overrides():
     ("WHATSAPP_TOKEN", "tokén"), ("WHATSAPP_TOKEN", "two words"), ("SARVAM_API_KEY", "key”"),
     ("WHATSAPP_PHONE_NUMBER_ID", "12ab"), ("WHATSAPP_GRAPH_VERSION", "26"), ("SARVAM_SPEAKER", "Priya!"),
     ("ANGATLO_PORT", "80"), ("ANGATLO_PORT", "70000"), ("SARVAM_DAILY_RUPEES", "-5"), ("SARVAM_DAILY_RUPEES", "lots"),
+    ("ANGATLO_CONSOLE_PORT", "81"), ("ANGATLO_CONSOLE_PORT", "99999"),
 ])
 def test_settings_in_the_wrong_form_are_named_without_their_values(variable, value):
     with pytest.raises(ConfigError) as caught:
@@ -407,3 +408,10 @@ def test_settings_take_the_port_and_the_daily_sarvam_cap_with_safe_defaults():
     assert (settings.port, settings.sarvam_daily_rupees) == (8100, Decimal("12.50"))
     defaults = Settings.from_env(FULL_ENV)
     assert (defaults.port, defaults.sarvam_daily_rupees) == (8000, Decimal("25"))
+
+
+def test_the_helper_console_gets_its_own_port_never_the_bots():
+    assert Settings.from_env(FULL_ENV).console_port == 8001
+    assert Settings.from_env(FULL_ENV | {"ANGATLO_CONSOLE_PORT": "8101"}).console_port == 8101
+    with pytest.raises(ConfigError, match="ANGATLO_CONSOLE_PORT"):
+        Settings.from_env(FULL_ENV | {"ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8100"})

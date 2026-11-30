@@ -168,3 +168,12 @@ def test_broken_lines_in_the_env_file_are_reported_by_number(tmp_path, capsys, m
     code = main([], http=client)
     out = capsys.readouterr().out
     assert code == 1 and "line 7 is not NAME=value" in out and "AIzaPastedAlone" not in out
+
+
+def test_a_blocked_app_is_sent_to_metas_dashboard_before_a_new_token(capsys):
+    """Meta also answers code 200 when it blocks an app's API access (subcode 5258005, seen on 30 Nov)."""
+    blocked = httpx.Response(400, json={"error": {"code": 200, "error_subcode": 5258005,
+                                                  "message": "API access blocked."}})
+    code, out, _ = run(capsys, GOOD, graph=blocked)
+    assert code == 1 and "Business Support Home" in out
+    assert out.index("Business Support Home") < out.index("generate the token again")

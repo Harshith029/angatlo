@@ -1,0 +1,303 @@
+"""The helper console: the tasks waiting for a person, closing them, and the guards that keep it local."""
+import re
+from decimal import Decimal
+from types import MappingProxyType
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from test_runtime import MAKER, NOW, make_world, run_demo
+from test_server import SETTINGS
+from test_sqlite_store import sqlite_runtime
+
+from angatlo.agent.state import Case, Fact, Source, Stage
+from angatlo.console import Console, ConsoleServer, create_console
+from angatlo.runtime.spend import SpendGuard
+from angatlo.runtime.sqlite_store import (
+    Database,
+    SqliteAudit,
+    SqliteCaseStore,
+    SqliteHandoffs,
+    SqliteIntake,
+    SqliteSpend,
+)
+from angatlo.runtime.timers import SqliteTimers
+from angatlo.server import create_app
+
+PORT = 8001
+HOME = f"http://127.0.0.1:{PORT}"
+
+
+class RunNow:
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+        self.busy = False
+
+    def submit(self, key, task):
+        if self.busy:
+            return False
+        self.keys.append(key)
+        task()
+        return True
+
+
+class Later:
+    """A queue that keeps the tasks it takes until a test runs them, as a busy worker would."""
+
+    def __init__(self) -> None:
+        self.tasks: list = []
+
+    def submit(self, key, task):
+        self.tasks.append(task)
+        return True
+
+    def run_all(self) -> None:
+        while self.tasks:
+            self.tasks.pop(0)()
+
+
+class Counting:
+    """Counts the closes that reach the runtime; can be made to fail like a WhatsApp outage."""
+
+    def __init__(self, runtime, fail_with: Exception | None = None) -> None:
+        self.runtime, self.fail_with, self.calls = runtime, fail_with, 0
+
+    def resolve_handoff(self, maker_id, kind, facts):
+        self.calls += 1
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.runtime.resolve_handoff(maker_id, kind, facts)
+
+
+class Desk:
+    """The console on a SQLite database, beside the fake outside world's runtime."""
+
+    def __init__(self, database: Database, queue=None, runtime=None, wait_seconds: float = 5.0) -> None:
+        self.database, self.world, self.queue = database, make_world(), queue or RunNow()
+        self.world.runtime = sqlite_runtime(self.world, database)
+        self.cases, self.handoffs = SqliteCaseStore(database), SqliteHandoffs(database)
+        self.spend = SqliteSpend(database, clock=lambda: NOW)
+        console = Console(handoffs=self.handoffs, cases=self.cases, audit=SqliteAudit(database),
+                          intake=SqliteIntake(database), timers=SqliteTimers(database),
+                          guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
+                          runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
+                          clock=lambda: NOW, close_wait_seconds=wait_seconds)
+        self.client = TestClient(create_console(console, PORT), base_url=HOME)
+
+    def open_task(self) -> int:
+        [task] = self.handoffs.waiting()
+        return task.id
+
+    def secret(self, task_id: int) -> str:
+        return re.search(r'name="secret" value="([^"]+)"', self.client.get(f"/handoffs/{task_id}").text).group(1)
+
+    def close(self, task_id: int, fields: dict, secret: str | None = None, headers: dict | None = None):
+        form = fields | {"secret": self.secret(task_id) if secret is None else secret}
+        return self.client.post(f"/handoffs/{task_id}/resolve", data=form, headers=headers or {},
+                                follow_redirects=False)
+
+
+@pytest.fixture
+def desk(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    yield Desk(database)
+    database.close()
+
+
+@pytest.fixture
+def waiting(desk):
+    """Her demo conversation, waiting for the helper's FSSAI check."""
+    run_demo(desk.world)
+    assert desk.cases.load(MAKER).stage == Stage.WAITING
+    return desk
+
+
+def test_the_list_shows_what_waits_with_her_number_masked(waiting):
+    page = waiting.client.get("/")
+    assert page.status_code == 200
+    assert "Checking your FSSAI number" in page.text and "0001" in page.text
+    assert MAKER not in page.text  # the full number shows only on the task itself
+
+
+def test_a_task_shows_her_case_her_number_and_the_form(waiting):
+    page = waiting.client.get(f"/handoffs/{waiting.open_task()}")
+    assert page.status_code == 200
+    assert MAKER in page.text and "20123456789012" in page.text and "foscos.fssai.gov.in" in page.text
+    assert 'value="yes"' in page.text and 'value="no"' in page.text
+
+
+def test_closing_the_fssai_check_moves_her_case_on_in_her_own_queue(waiting):
+    task_id = waiting.open_task()
+    closed = waiting.close(task_id, {"fssai_verified": "yes"})
+    assert closed.status_code == 303 and closed.headers["location"] == f"/?closed={task_id}"
+    case = waiting.cases.load(MAKER)
+    assert case.stage == Stage.LABEL_REVIEW and case.fact("fssai_verified") == "yes"
+    assert waiting.queue.keys == [MAKER]
+    assert waiting.handoffs.waiting() == []
+    assert "Closed. Her case has moved on." in waiting.client.get(f"/?closed={task_id}").text
+
+
+def test_a_second_click_changes_nothing(waiting):
+    task_id = waiting.open_task()
+    secret = waiting.secret(task_id)  # the page of a closed task has no form left to take it from
+    waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    before = waiting.cases.load(MAKER)
+    again = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    assert again.status_code == 303 and "already=1" in again.headers["location"]
+    assert waiting.cases.load(MAKER) == before
+
+
+@pytest.mark.parametrize(("secret", "headers"), [
+    ("", {}), ("wrong", {}), (None, {"Origin": "https://evil.example"}), (None, {"Sec-Fetch-Site": "cross-site"}),
+], ids=["no-secret", "wrong-secret", "another-origin", "cross-site-fetch"])
+def test_a_form_that_did_not_come_from_the_console_is_refused(waiting, secret, headers):
+    task_id = waiting.open_task()
+    refused = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret, headers=headers)
+    assert refused.status_code == 403
+    assert waiting.cases.load(MAKER).stage == Stage.WAITING and len(waiting.handoffs.waiting()) == 1
+
+
+def test_a_request_naming_another_host_is_refused(waiting):
+    rebound = TestClient(waiting.client.app, base_url=f"http://evil.example:{PORT}")
+    assert rebound.get("/").status_code == 400
+
+
+def test_bad_input_comes_back_with_its_problem_and_closes_nothing(waiting):
+    task_id = waiting.open_task()
+    page = waiting.close(task_id, {"fssai_verified": "maybe"})
+    assert page.status_code == 400 and "please pick one" in page.text
+    assert len(waiting.handoffs.waiting()) == 1
+
+
+def test_her_words_are_shown_as_text_never_run(desk):
+    sneaky = "<script>alert(1)</script>"
+    desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"maker_asked"}),
+                         facts=MappingProxyType({"food_name": Fact(sneaky, Source.MAKER)})), 0)
+    desk.handoffs.open("c1", "maker_asked", {"note": sneaky})
+    page = desk.client.get(f"/handoffs/{desk.open_task()}").text
+    assert sneaky not in page and "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+
+
+def test_an_unknown_task_is_not_found(desk):
+    assert desk.client.get("/handoffs/99").status_code == 404
+    assert desk.client.post("/handoffs/99/resolve", data={"secret": "x"}).status_code in (403, 404)
+
+
+def test_a_lost_first_message_with_no_case_is_marked_done(desk):
+    desk.handoffs.open("case-x", "message_lost", {"kind": "text", "maker_id": MAKER})
+    task_id = desk.open_task()
+    assert MAKER in desk.client.get(f"/handoffs/{task_id}").text  # whom to call
+    assert desk.close(task_id, {}).status_code == 303
+    assert desk.handoffs.waiting() == [] and desk.queue.keys == []
+
+
+def test_when_her_queue_is_full_the_task_stays_open(waiting):
+    task_id = waiting.open_task()
+    secret = waiting.secret(task_id)
+    waiting.queue.busy = True
+    busy = waiting.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+    assert busy.status_code == 503 and len(waiting.handoffs.waiting()) == 1
+
+
+def test_the_top_bar_shows_todays_spend_and_waiting_work(desk):
+    desk.spend.charge("sarvam_doc_ai", 150)
+    page = desk.client.get("/").text
+    assert "₹1.50 of ₹25" in page and "Nothing is waiting" in page
+
+
+@pytest.mark.parametrize("path", ["/", "/handoffs/1"])
+def test_the_public_server_has_no_console_pages(path):
+    public = TestClient(create_app(SETTINGS, make_world().runtime))
+    assert public.get(path).status_code == 404
+    assert public.post("/handoffs/1/resolve").status_code in (404, 405)
+
+
+def test_the_console_runs_on_its_own_local_listener_and_stops(desk):
+    server = ConsoleServer(desk.client.app, port=0)  # any free port, on 127.0.0.1 only
+    server.start()
+    try:
+        assert server.address[0] == "127.0.0.1"
+        assert httpx.get(f"http://127.0.0.1:{server.address[1]}/health", timeout=5).json() == {"status": "ok"}
+    finally:
+        server.stop()
+    assert not server.running
+
+
+def test_pages_cannot_be_framed_by_another_site_or_kept_in_the_cache(desk):
+    """A site that framed the console could trick a click on "Mark done"."""
+    headers = desk.client.get("/").headers
+    assert headers["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in headers["content-security-policy"]
+    assert headers["cache-control"] == "no-store" and headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_close_that_fails_says_so_and_the_task_stays_open(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        desk = Desk(database, runtime=Counting(None, fail_with=RuntimeError("WhatsApp down")))
+        run_demo(desk.world)
+        task_id = desk.open_task()
+        page = desk.close(task_id, {"fssai_verified": "yes"})
+        assert page.status_code == 502 and "could not be closed (RuntimeError)" in page.text
+        assert len(desk.handoffs.waiting()) == 1
+    finally:
+        database.close()
+
+
+def test_a_close_still_running_says_so_instead_of_claiming_it_is_done(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        later = Later()
+        desk = Desk(database, queue=later, wait_seconds=0.05)
+        run_demo(desk.world)
+        task_id = desk.open_task()
+        sent = desk.close(task_id, {"fssai_verified": "yes"})
+        assert sent.headers["location"] == f"/?sent={task_id}"
+        assert "still being handled" in desk.client.get(f"/?sent={task_id}").text
+        later.run_all()
+        assert desk.handoffs.waiting() == []
+    finally:
+        database.close()
+
+
+def test_two_quick_clicks_close_the_task_once(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        later = Later()
+        desk = Desk(database, queue=later, wait_seconds=0.01)
+        run_demo(desk.world)
+        calls, original = [], desk.world.runtime.resolve_handoff
+        desk.world.runtime.resolve_handoff = lambda *args: (calls.append(args), original(*args))
+        task_id = desk.open_task()
+        secret = desk.secret(task_id)
+        desk.close(task_id, {"fssai_verified": "yes"}, secret=secret)
+        desk.close(task_id, {"fssai_verified": "yes"}, secret=secret)  # before the first has run
+        later.run_all()
+        assert len(calls) == 1
+        assert [name for kind, name in SqliteAudit(database).rows(desk.cases.load(MAKER).case_id)
+                if kind == "helper"] == ["closed:verify_fssai"]
+    finally:
+        database.close()
+
+
+def test_a_task_with_facts_is_not_closed_when_her_case_is_gone(desk):
+    desk.handoffs.open("case-gone", "register_fssai", {"number": "20123456789012"})
+    task_id = desk.open_task()
+    page = desk.close(task_id, {"fssai_number": "20123456789099"})
+    assert page.status_code == 409 and len(desk.handoffs.waiting()) == 1
+
+
+def test_an_oversized_form_is_refused_before_it_is_read(waiting):
+    task_id = waiting.open_task()
+    page = waiting.close(task_id, {"fssai_verified": "yes", "padding": "x" * 20_000})
+    assert page.status_code == 413 and len(waiting.handoffs.waiting()) == 1
+
+
+def test_the_bot_will_not_run_without_its_console(desk):
+    import socket
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        server = ConsoleServer(desk.client.app, port=taken.getsockname()[1])
+        with pytest.raises(RuntimeError, match="could not start"):
+            server.start()
+        assert not server.running

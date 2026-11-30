@@ -24,6 +24,7 @@ from angatlo.app import (
     NoProfilesYet,
     NotYetRenderer,
     NotYetSubmitter,
+    Plain,
     build,
     main,
 )
@@ -238,15 +239,33 @@ def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkey
             pass
 
     monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    consoles: list = []
+
+    class Console:
+        """Stands in for the console's real listener, which would take a real port on this laptop."""
+
+        def __init__(self, app, port):
+            self.port, self.events = port, []
+            consoles.append(self)
+
+        def start(self):
+            self.events.append("started")
+
+        def stop(self):
+            self.events.append("stopped")
+
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Console)
     root = logging.getLogger()
     saved = (root.handlers[:], root.level)
     try:
-        assert main(env=ENV | {"ANGATLO_PORT": "8100"}) == 0
+        assert main(env=ENV | {"ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8101"}) == 0
     finally:
         for handler in root.handlers:
             handler.close()
         root.handlers[:], root.level = saved
     assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8100, False)
+    [console] = consoles
+    assert (console.port, console.events) == (8101, ["started", "stopped"])  # with the bot, never through the tunnel
     log = (tmp_path / "Angatlo" / "logs" / "angatlo.log").read_text(encoding="utf-8").splitlines()
     assert json.loads(log[0])["message"] == "Angatlo is starting"
     assert "Angatlo is starting" in capsys.readouterr().err
@@ -275,3 +294,12 @@ def test_a_second_bot_on_this_laptop_refuses_to_start(monkeypatch, tmp_path, cap
         holder.close()
     assert started == [] and "already running" in capsys.readouterr().err
     assert not (tmp_path / "Angatlo" / "angatlo.db").exists()  # it stopped before touching the database
+
+
+def test_log_lines_leave_out_uvicorns_coloured_copy_of_the_message():
+    record = logging.makeLogRecord({"name": "uvicorn.error", "levelno": logging.INFO, "levelname": "INFO",
+                                    "msg": "Started server process [%d]", "args": (7,),
+                                    "color_message": "Started server process [%d]"})
+    for formatter in (Plain(), JsonLines()):
+        line = formatter.format(record)
+        assert "color_message" not in line and "Started server process [7]" in line

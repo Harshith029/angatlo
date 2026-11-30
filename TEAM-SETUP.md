@@ -66,5 +66,6 @@ Claude is building the code. These are the things only you can do, because they 
 Good to know:
 - The bot keeps cases, waiting messages, timers and spending in `%LOCALAPPDATA%\Angatlo\angatlo.db`, and its log in `%LOCALAPPDATA%\Angatlo\logs\angatlo.log`. Neither is in OneDrive or on GitHub. The log never holds what a maker said.
 - If the bot stops, start it again: it carries on where each maker was.
+- **The helper console** is at http://127.0.0.1:8001 on this laptop, never through the tunnel. It lists what waits for a person, such as the FSSAI check. Open a task, do what it says, and save it: her case moves on and she gets the next message.
 - Sarvam spending stops at ₹25 a day (`SARVAM_DAILY_RUPEES` in `.env`). Past that, replies are English text only, and label photos go to a café helper.
 - Not built yet: the corrected label image, seller profiles and the ONDC submission. When a conversation reaches one of them, the bot hands it to a café helper instead.

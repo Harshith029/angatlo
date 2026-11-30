@@ -322,3 +322,8 @@ def test_a_timer_from_an_earlier_stage_is_dropped_without_a_word(timer):
 def test_a_timer_on_a_closed_case_is_dropped_without_a_word():
     closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
     assert run(closed, TimerFired("photos_settled")) == (closed, [])
+
+
+def test_the_label_summary_reads_right_for_any_count():
+    text = MESSAGES["summary"].format(total="15", fine="14", missing="1", unclear="0")
+    assert "1 are" not in text and "Missing: 1" in text and "Fine: 14" in text

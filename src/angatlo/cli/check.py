@@ -46,8 +46,10 @@ OPTIONAL = ("WHATSAPP_GRAPH_VERSION", "SARVAM_SPEAKER", "GEMINI_MODEL", "SARVAM_
 WHATSAPP_ADVICE = {
     "190": "the token is wrong or has expired: generate it again (WhatsApp point 7)",
     "100": "the phone number ID is wrong, or the token cannot see it: check both (WhatsApp points 6 and 7)",
-    "200": "the token lacks permission: give the system user full control of the app and the WhatsApp account, "
-           "then generate the token again (WhatsApp point 7)",
+    "200": "Meta refused the call (code 200). If the app dashboard or Business Support Home "
+           "(business.facebook.com) shows a warning, Meta has blocked the app's API access: do what it asks there, "
+           "or appeal. Otherwise the token lacks permission: give the system user full control of the app and the "
+           "WhatsApp account, then generate the token again (WhatsApp point 7)",
     "10": "the token lacks permission: generate it again with all three permissions ticked (WhatsApp point 7)",
 }
 SARVAM_ADVICE = dict.fromkeys(("401", "403"), "the key was refused: copy it again, or make a new one at "

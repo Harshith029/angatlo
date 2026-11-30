@@ -195,7 +195,14 @@ class SqliteCaseStore:
         self._clock = clock
 
     def load(self, maker_id: str) -> Case | None:
-        found = self._db.rows("SELECT body FROM cases WHERE maker_id = ?", (maker_id,))
+        return self._decoded(self._db.rows("SELECT body FROM cases WHERE maker_id = ?", (maker_id,)))
+
+    def find(self, case_id: str) -> Case | None:
+        """A case by its own id, as a helper task names it."""
+        return self._decoded(self._db.rows("SELECT body FROM cases WHERE case_id = ?", (case_id,)))
+
+    @staticmethod
+    def _decoded(found: list[tuple[Any, ...]]) -> Case | None:
         if not found:
             return None
         try:
@@ -257,6 +264,11 @@ class SqliteIntake:
     def done(self, message_id: str) -> None:
         self._db.change("DELETE FROM intake WHERE message_id = ?", (message_id,))
 
+    def count(self) -> int:
+        """The messages taken and not yet handled."""
+        [(waiting,)] = self._db.rows("SELECT COUNT(*) FROM intake")
+        return int(waiting)
+
     def unfinished(self) -> list[Inbound]:
         """The messages taken but not finished before the last stop, oldest first.
 
@@ -285,10 +297,11 @@ class Handoff:
     kind: str
     detail: Mapping[str, str] = field(repr=False)  # may name her
     opened_at: str = ""
+    resolved_at: str = ""  # empty while it waits for a helper
 
 
 class SqliteHandoffs:
-    """The HandoffQueue port: work waiting for a café helper."""
+    """The HandoffQueue port: work waiting for a café helper, and the helper console's list of it."""
 
     def __init__(self, database: Database, clock: Clock = utc_now) -> None:
         self._db = database
@@ -303,10 +316,19 @@ class SqliteHandoffs:
         self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
 
     def waiting(self) -> list[Handoff]:
-        rows = self._db.rows("SELECT id, case_id, kind, detail, opened_at FROM handoffs "
-                             "WHERE resolved_at IS NULL ORDER BY id")
-        return [Handoff(row_id, case_id, kind, MappingProxyType(json.loads(detail)), opened_at)
-                for row_id, case_id, kind, detail, opened_at in rows]
+        """The open tasks, oldest first."""
+        return [_handoff(row) for row in
+                self._db.rows(f"SELECT {_HANDOFF_COLUMNS} FROM handoffs WHERE resolved_at IS NULL ORDER BY id")]
+
+    def get(self, handoff_id: int) -> Handoff | None:
+        found = self._db.rows(f"SELECT {_HANDOFF_COLUMNS} FROM handoffs WHERE id = ?", (handoff_id,))
+        return _handoff(found[0]) if found else None
+
+    def resolve(self, case_id: str, kind: str) -> int:
+        """Close every open task of this kind for this case; the number closed, 0 when none was open."""
+        return self._db.change("UPDATE handoffs SET resolved_at = ? "
+                               "WHERE case_id = ? AND kind = ? AND resolved_at IS NULL",
+                               (_stamp(self._clock()), case_id, kind))
 
 
 class SqliteAudit:
@@ -326,6 +348,12 @@ class SqliteAudit:
     def rows(self, case_id: str) -> list[tuple[str, str]]:
         return [(kind, name) for kind, name in
                 self._db.rows("SELECT kind, name FROM audit WHERE case_id = ? ORDER BY id", (case_id,))]
+
+    def timeline(self, case_id: str, limit: int = 20) -> list[tuple[str, str, str]]:
+        """Her case's latest steps, oldest first: (time, kind, name)."""
+        latest = self._db.rows("SELECT at, kind, name FROM audit WHERE case_id = ? ORDER BY id DESC LIMIT ?",
+                               (case_id, limit))
+        return [(at, kind, name) for at, kind, name in reversed(latest)]
 
 
 class SqliteMeter:
@@ -397,6 +425,14 @@ def _code(error: sqlite3.Error) -> str:
 def _stamp(moment: datetime) -> str:
     """A time as fixed-width UTC text, so times compare correctly as text."""
     return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+_HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"
+
+
+def _handoff(row: tuple[Any, ...]) -> Handoff:
+    row_id, case_id, kind, detail, opened_at, resolved_at = row
+    return Handoff(row_id, case_id, kind, MappingProxyType(json.loads(detail)), opened_at, resolved_at or "")
 
 
 def _encode_inbound(inbound: Inbound) -> str:
