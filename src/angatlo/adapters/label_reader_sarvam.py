@@ -70,12 +70,37 @@ class SarvamReaderConfig:
     deadline_seconds: float = 120.0
 
 
+class RetiredKeys:
+    """Idempotency keys whose jobs ended without a reading, which would only bring those jobs back.
+
+    Every reader in this process shares one (RETIRED), so a fresh reader starts a new job too. After
+    a restart, the first retry fetches the failed job once more (that starts no new job, so costs
+    nothing) and retires its key then."""
+
+    def __init__(self) -> None:
+        self._keys: set[str] = set()
+        self._guard = threading.Lock()
+
+    def usable(self, key: str) -> str:
+        """The key itself, or, if it is retired, the next one after it that is not."""
+        with self._guard:
+            while key in self._keys:
+                key = hashlib.sha256(f"{key}:again".encode()).hexdigest()
+            return key
+
+    def retire(self, key: str) -> None:
+        with self._guard:
+            self._keys.add(key)
+
+
+RETIRED = RetiredKeys()
+
+
 class SarvamLabelReader:
-    """The LabelReader port. Safe to share between threads. Its only state is the keys of jobs that
-    ended without a reading, so that reading the same photos again starts a new job."""
+    """The LabelReader port. Safe to share between threads; it holds no state between reads of its own."""
 
     def __init__(self, config: SarvamReaderConfig, http: httpx.Client | None = None, sleep: Sleep = time.sleep,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, retired: RetiredKeys = RETIRED) -> None:
         self._config = config
         self._owns_http = http is None
         self._http = http or httpx.Client()
@@ -83,8 +108,7 @@ class SarvamLabelReader:
         self._clock = clock
         self._auth = {"api-subscription-key": config.api_key}
         self._schema = sarvam_schema()
-        self._retired: set[str] = set()
-        self._guard = threading.Lock()
+        self._retired = retired
 
     def close(self) -> None:
         if self._owns_http:
@@ -107,11 +131,7 @@ class SarvamLabelReader:
         outcome is unknown (a timeout, say) brings back its job instead of paying for a second one. A key
         whose job ended without a reading is retired: it would only bring that job back."""
         job = f"{SCHEMA_VERSION}:{self._config.language}:{self._config.mode}:{attempt}"
-        key = hashlib.sha256(pages + self._schema.encode() + job.encode()).hexdigest()
-        with self._guard:
-            while key in self._retired:
-                key = hashlib.sha256(f"{key}:again".encode()).hexdigest()
-        return key
+        return self._retired.usable(hashlib.sha256(pages + self._schema.encode() + job.encode()).hexdigest())
 
     def _submit(self, pages: bytes, key: str) -> str:
         form = {"schema": self._schema, "language": self._config.language, "output_format": "json",
@@ -127,8 +147,7 @@ class SarvamLabelReader:
     def _finished_job(self, job_id: str, key: str) -> dict[str, Any]:
         status = self._wait(job_id)
         if status not in FINISHED:
-            with self._guard:
-                self._retired.add(key)
+            self._retired.retire(key)
             error = PermanentError if status == "rejected" else TemporaryError
             raise error(f"{SERVICE}: the job ended {status}")
         return json_body(self._call("GET", f"/job/{job_id}/results"), SERVICE)

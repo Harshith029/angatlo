@@ -114,6 +114,7 @@ HANDOFF_TOPICS = MappingProxyType({
     "listing_error": "your online listing",
     "render_failed": "making your label",
     "maker_asked": "your question",
+    "message_lost": "your last message",
 })
 
 

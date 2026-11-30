@@ -209,6 +209,15 @@ def test_giving_up_tells_her_to_send_her_message_again():
     assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent", "try_again"]
 
 
+def test_when_she_cannot_be_told_a_helper_is_asked_to_reach_her():
+    world = FakeWorld(clock=lambda: NOW)
+    world.runtime.handle(Inbound("wamid.T1", MAKER, InboundKind.TEXT, text="hi"))
+    world.messenger.fail_sends_with = TemporaryError("WhatsApp: HTTP 503")
+    world.runtime.give_up(Inbound("wamid.T2", MAKER, InboundKind.TEXT, text="hello"))
+    case_id = world.case(MAKER).case_id
+    assert [kind for opened, kind, _ in world.handoffs.opened if opened == case_id] == ["message_lost"]
+
+
 def test_a_deferred_delivery_does_not_use_up_her_rate_limit_or_run_twice():
     world = FakeWorld(clock=lambda: NOW)
     client = TestClient(create_app(SETTINGS, world.runtime, worker=FullOnce(), limiter=RateLimit(limit=2)))

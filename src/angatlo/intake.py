@@ -47,9 +47,11 @@ class RateLimit:
             recent = self._recent.get(maker_id)
             if recent:
                 recent.pop()
+            if not recent:  # no empty entries: the cleanup reads each maker's newest time
+                self._recent.pop(maker_id, None)
 
     def _forget_idle(self, now: float) -> None:
-        idle = [maker for maker, times in self._recent.items() if now - times[-1] >= self._window]
+        idle = [maker for maker, times in self._recent.items() if not times or now - times[-1] >= self._window]
         for maker in idle:
             del self._recent[maker]
 

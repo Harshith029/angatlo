@@ -11,7 +11,7 @@ from PIL import Image
 from test_label_reader import SAMBAR_REPLY
 
 from angatlo.adapters.label_reader import INSTRUCTIONS, reading_schema
-from angatlo.adapters.label_reader_sarvam import SarvamLabelReader, SarvamReaderConfig, zip_pages
+from angatlo.adapters.label_reader_sarvam import RetiredKeys, SarvamLabelReader, SarvamReaderConfig, zip_pages
 from angatlo.runtime.ports import Media, PermanentError, TemporaryError
 
 CONFIG = SarvamReaderConfig(api_key="test-key")
@@ -41,10 +41,12 @@ class Clock:
         self.now += seconds
 
 
-def sarvam(*responses: httpx.Response,
-           config: SarvamReaderConfig = CONFIG) -> tuple[SarvamLabelReader, Recorder, Clock]:
+def sarvam(*responses: httpx.Response, config: SarvamReaderConfig = CONFIG,
+           retired: RetiredKeys | None = None) -> tuple[SarvamLabelReader, Recorder, Clock]:
+    """A reader on scripted replies. Each gets its own retired keys, unless a test shares them."""
     recorder, clock = Recorder(*responses), Clock()
-    reader = SarvamLabelReader(config, http=recorder.client(), sleep=clock.sleep, clock=clock)
+    reader = SarvamLabelReader(config, http=recorder.client(), sleep=clock.sleep, clock=clock,
+                               retired=retired if retired is not None else RetiredKeys())
     return reader, recorder, clock
 
 
@@ -169,6 +171,19 @@ def test_after_a_job_fails_the_next_read_starts_a_new_job():
     assert reader.read([FRONT]).fssai_number == "20123456789012"
     first, second = (request.headers["idempotency-key"] for request in recorder.requests if request.method == "POST")
     assert first != second  # the same key would only bring back the failed job
+
+
+@pytest.mark.parametrize("ending, same_key", [(httpx.Response(200, json={"status": "failed"}), False),
+                                              (RUNNING, True)], ids=["failed", "outcome-unknown"])
+def test_a_fresh_reader_knows_which_jobs_failed(ending, same_key):
+    shared, config = RetiredKeys(), SarvamReaderConfig(api_key="k", deadline_seconds=0.5)
+    first, first_calls, _ = sarvam(SUBMITTED, ending, config=config, retired=shared)
+    with pytest.raises(TemporaryError):
+        first.read([FRONT])
+    fresh, fresh_calls, _ = sarvam(SUBMITTED, DONE, results(), config=config, retired=shared)
+    fresh.read([FRONT])
+    keys = [calls.requests[0].headers["idempotency-key"] for calls in (first_calls, fresh_calls)]
+    assert (keys[0] == keys[1]) is same_key
 
 
 def test_a_job_whose_outcome_is_unknown_is_asked_for_again_under_the_same_key():

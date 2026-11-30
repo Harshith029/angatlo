@@ -50,6 +50,15 @@ def test_a_refund_gives_back_the_last_message_counted():
     limit.refund("someone never seen")  # nothing to give back, and no error
 
 
+def test_refunding_her_only_message_leaves_no_empty_entry_to_trip_the_cleanup(monkeypatch):
+    monkeypatch.setattr("angatlo.intake.MAX_TRACKED_MAKERS", 2)
+    limit = RateLimit(limit=1, window=60, clock=Clock())
+    limit.allow("a")
+    limit.refund("a")
+    limit.allow("b")
+    assert limit.allow("c")  # the cleanup of idle makers runs here and must not crash
+
+
 def test_recent_ids_remember_the_newest_and_forget_the_oldest():
     recent = RecentIds(limit=2)
     for message_id in ("a", "b", "b", "c"):
