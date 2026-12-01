@@ -285,7 +285,8 @@ class Runtime:
     def _read(self, case: Case, command: ReadLabel) -> Event:
         try:
             reading = self._s.reader.read([self._s.messenger.fetch_media(m) for m in command.photo_ids])
-        except ServiceError as error:
+        except ServiceError as error:  # the core reads again once, then hands it to a helper
+            LOG.warning("label read failed", extra={"error": type(error).__name__, "photos": len(command.photo_ids)})
             return ReadFailed(type(error).__name__)
         self._s.meter.record(case.case_id, "label_reader", "photos", len(command.photo_ids))
         return LabelRead(reading)

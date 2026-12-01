@@ -4,7 +4,9 @@ Plain image measurements with Pillow and no AI, so a bad photo costs nothing and
 seconds. In order:
 1. "unreadable": it must open as one whole still image in JPEG, PNG or WebP, of a size that is safe to
    decode (not a decompression bomb);
-2. "too small": label text needs 480 pixels on the shorter side and 640 on the longer;
+2. "too small": the label needs as many pixels as a 640x480 photo has, and 640 on the longer side. Judged
+   by area, not the shorter side, so a sharp close-up strip of one line of it (1600x287, live on 1 Dec)
+   passes;
 3. "too dark": the brightest 5% of the photo must reach 60 of 255. A label printed black with gold
    text passes, because its text is bright; a photo taken in a dark room does not;
 4. "blurry": the no-reference blur effect of Crete-Roffet et al. (2007), "The Blur Effect:
@@ -54,7 +56,7 @@ _DOWN = ImageFilter.Kernel((5, 5), (0, 0, 1, 0, 0) * 5, scale=5)  # 5-pixel blur
 
 @dataclass(frozen=True)
 class Thresholds:
-    min_short_side: int = 480
+    min_pixels: int = 640 * 480
     min_long_side: int = 640
     min_bright_p95: int = 60
     # WhatsApp sends 720x1280. On 1 Dec readable live photos scored 0.60-0.68 and clear ones just over 0.70
@@ -93,8 +95,8 @@ class PhotoCheck:
         if measures is None:
             return UNREADABLE
         limits = self._limits
-        short, long = sorted((measures.width, measures.height))
-        if short < limits.min_short_side or long < limits.min_long_side:
+        pixels, long = measures.width * measures.height, max(measures.width, measures.height)
+        if pixels < limits.min_pixels or long < limits.min_long_side:
             return TOO_SMALL
         if measures.bright_p95 < limits.min_bright_p95:
             return TOO_DARK

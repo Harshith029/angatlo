@@ -2,7 +2,8 @@
 
 The format is explicit and versioned. A stored case always reads back as exactly the case that was
 stored, and a body written by another version, or damaged, is refused (CodecError) rather than
-guessed at. Sets are written sorted, so the same case is always written the same way.
+guessed at. Version 1, written before the quiet window (quiet_until, 1 Dec), still reads back, with
+no quiet window. Sets are written sorted, so the same case is always written the same way.
 
 The label reading is decoded field by field here, not by the label reader's reply parser: that
 parser cleans up what a model wrote ("N/A" becomes empty, for one), which must never happen to a
@@ -12,13 +13,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, fields
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
 from angatlo.agent.state import Case, Fact, Source, Stage
 from angatlo.models import Additive, LabelReading
 
-CODEC_VERSION = 1
+CODEC_VERSION = 2  # 2 added quiet_until on 1 Dec; a version 1 body reads back with no quiet window
+READABLE_VERSIONS = (1, CODEC_VERSION)
 _ADDITIVE_PARTS = tuple(item.name for item in fields(Additive))
 
 
@@ -51,6 +54,7 @@ def encode_case(case: Case) -> str:
         "validated_key": case.validated_key,
         "validator_retries": case.validator_retries,
         "submission_ref": case.submission_ref,
+        "quiet_until": case.quiet_until.isoformat() if case.quiet_until is not None else None,
         "version": case.version,
     }
     return json.dumps(body, ensure_ascii=False, sort_keys=True)
@@ -61,7 +65,8 @@ def decode_case(text: str) -> Case:
         body = json.loads(text)
     except (ValueError, RecursionError) as error:
         raise CodecError("the stored case is not JSON") from error
-    if not isinstance(body, dict) or body.get("v") != CODEC_VERSION:
+    version = body.get("v") if isinstance(body, dict) else None
+    if isinstance(version, bool) or version not in READABLE_VERSIONS:  # JSON true would pass for 1
         raise CodecError("the stored case was written by another version")
     try:
         return _case(body)
@@ -95,6 +100,7 @@ def _case(body: dict[str, Any]) -> Case:
         validated_key=_maybe(body["validated_key"]),
         validator_retries=_count(body["validator_retries"]),
         submission_ref=_maybe(body["submission_ref"]),
+        quiet_until=_moment(body["quiet_until"]) if body["v"] >= 2 else None,
         version=_count(body["version"]),
     )
 
@@ -141,6 +147,10 @@ def _text(value: object) -> str:
 
 def _maybe(value: object) -> str | None:
     return None if value is None else _text(value)
+
+
+def _moment(value: object) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(_text(value))  # a wrong one raises ValueError
 
 
 def _flag(value: object) -> bool:

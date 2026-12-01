@@ -1,6 +1,7 @@
 """The case codec: a case read back from storage is the case that was stored, field for field."""
 import dataclasses
 import json
+from datetime import UTC, datetime
 from types import MappingProxyType
 
 import pytest
@@ -32,7 +33,7 @@ def full_case() -> Case:
                 pending="q_batch", proposed="B-14", misreads=2, open_handoffs=frozenset({"verify_fssai"}),
                 done_handoffs=frozenset({"unreadable_label", "book_lab"}), label_hash="abc123", label_png="png-1",
                 label_pdf="pdf-1", approvals=frozenset({"G1:abc123"}), validated_key="key-9", validator_retries=1,
-                submission_ref="SANDBOX-1", version=7)
+                submission_ref="SANDBOX-1", quiet_until=datetime(2026, 12, 1, 6, 16, 50, tzinfo=UTC), version=7)
 
 
 def test_the_full_case_leaves_no_field_at_its_default():
@@ -78,6 +79,14 @@ def test_every_case_of_the_demo_conversation_comes_back_as_it_was_stored():
         assert decode_case(encode_case(case)) == case
 
 
+def test_a_case_stored_before_the_quiet_window_reads_back_without_one():
+    """Version 1 bodies, written before 1 Dec, have no quiet_until: the cases already stored keep working."""
+    body = json.loads(encode_case(full_case()))
+    body.pop("quiet_until")
+    body["v"] = 1
+    assert decode_case(json.dumps(body)) == dataclasses.replace(full_case(), quiet_until=None)
+
+
 def test_the_same_case_is_always_written_the_same_way():
     assert encode_case(full_case()) == encode_case(full_case())
 
@@ -98,10 +107,10 @@ def _with_reading(**changes: object) -> str:
     "{not json", "[]", json.dumps({"v": 99}), json.dumps({"v": 1}), _with(stage="dancing"), _with(retakes="1"),
     _with(retakes=True), _with(photo_ids="p1"), _with(facts={"batch": {"value": "B-1", "source": "rumour"}}),
     _with_reading(fssai_logo="yes"), _with_reading(ingredients="Mango"), _with_reading(additives=[{"name": "x"}]),
-    _with_reading(batch=None),
+    _with_reading(batch=None), _with(quiet_until="soon"), _with(quiet_until=5),
 ], ids=["not-json", "not-an-object", "another-version", "fields-missing", "unknown-stage", "count-as-text",
         "count-as-flag", "list-as-text", "unknown-source", "flag-as-text", "texts-as-text", "additive-parts-missing",
-        "reading-text-missing"])
+        "reading-text-missing", "time-as-a-word", "time-as-a-number"])
 def test_a_body_that_cannot_be_read_exactly_is_refused_not_guessed(text):
     with pytest.raises(CodecError):
         decode_case(text)

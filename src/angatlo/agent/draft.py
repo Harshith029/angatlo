@@ -11,9 +11,11 @@ from types import MappingProxyType
 from angatlo.agent.state import Case
 from angatlo.models import Additive, LabelReading, Product
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
+from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_NAME
 
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
+ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
 
 ONDC_CATEGORY = MappingProxyType({
     "spice_mix": "Masala & Seasoning",
@@ -48,11 +50,36 @@ def _day_month_year(value: date) -> str:
 
 
 def _additives(value: str) -> tuple[Additive, ...]:
-    """Facts store additives as 'class:name:ins;...' (the answer parser's canonical form)."""
+    """Her additives answer, in her own words ("acidity regulator INS 260 and preservative INS 211").
+
+    Each class she names starts an additive, which takes the INS number and the known additive name that
+    follow it, up to the next class. Her other words never reach the label: an additive with no class, or
+    a class with neither a name nor a number, stays incomplete, and the label check asks about it."""
     if value.strip().lower() in ("", "none"):
         return ()
-    parts = (item.split(":") + ["", ""] for item in value.split(";") if item.strip())
-    return tuple(Additive(functional_class=p[0].strip(), name=p[1].strip(), ins=p[2].strip()) for p in parts)
+    cuts = sorted({0, *(found.start() for found in ADDITIVE_CLASS.finditer(value))})
+    parts = (_additive(value[start:end]) for start, end in zip(cuts, [*cuts[1:], len(value)]))
+    return _joined([part for part in parts if part != Additive()])
+
+
+def _additive(words: str) -> Additive:
+    kind, name, number = ADDITIVE_CLASS.search(words), ADDITIVE_NAME.search(words), ADDITIVE_NUMBER.search(words)
+    named = kind.group(0) if kind else ""
+    return Additive(functional_class=named[:1].upper() + named[1:], name=name.group(0) if name else "",
+                    ins=number.group(1) if number else "")
+
+
+def _joined(additives: list[Additive]) -> tuple[Additive, ...]:
+    """A name or number said before its class, as in "sodium benzoate as preservative", joins that class."""
+    joined: list[Additive] = []
+    for additive in additives:
+        before = joined[-1] if joined else None
+        if (before is not None and not before.functional_class and additive.functional_class
+                and not (additive.name or additive.ins)):
+            joined[-1] = replace(before, functional_class=additive.functional_class)
+        else:
+            joined.append(additive)
+    return tuple(joined)
 
 
 def _dates(case: Case, reading: LabelReading) -> LabelReading:

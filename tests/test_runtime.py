@@ -280,6 +280,22 @@ def test_delete_removes_her_case_after_she_confirms():
     assert world.messenger.texts(MAKER)[-1].startswith("Done. Everything about your case is deleted")
 
 
+def test_a_failed_label_read_is_logged_by_its_error_before_it_is_read_again(caplog):
+    """Live test, 1 Dec: the first read failed after two minutes and was read again, and paid for twice,
+    with nothing in the log to say so."""
+    world = make_world()
+    world.reader.will_return(TemporaryError("timeout"), SAMBAR)
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    with caplog.at_level(logging.WARNING, logger="angatlo.runtime.engine"):
+        world.runtime.fire_timer(MAKER, "photos_settled")
+    [line] = [record for record in caplog.records if record.getMessage() == "label read failed"]
+    assert (line.error, line.photos) == ("TemporaryError", 1)
+    assert world.reader.calls == [("p2",), ("p2",)]
+
+
 def test_each_turn_logs_where_her_case_moved_by_names_only(caplog):
     world = make_world()
     with caplog.at_level(logging.INFO, logger="angatlo.runtime.engine"):

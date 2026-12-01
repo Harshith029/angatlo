@@ -1,6 +1,6 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -30,10 +30,11 @@ from angatlo.agent.events import (
     ValidateListing,
     ValidatorDown,
 )
-from angatlo.agent.messages import MAX_BUTTONS, MAX_TITLE, MESSAGES
+from angatlo.agent.messages import ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Stage
 from angatlo.models import LabelReading
+from angatlo.rules.items import ITEM_KEYS
 
 NOW = datetime(2026, 12, 3, 10, 0)
 SAMBAR = LabelReading(food_name_front="Sambar Podi",
@@ -125,6 +126,85 @@ def test_reading_gives_a_summary_then_asks_the_product_type():
     case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(SAMBAR))
     assert said(commands)[-2:] == ["summary", "ask_category"]
     assert case.pending == "q_category"
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ("resolve:additives", "the additives on your label"), ("resolve:address", "your name and address on your label"),
+    ("verify_fssai", "checking your FSSAI number"), ("resolve:something_new", "your case"),
+])
+def test_a_helper_task_names_what_the_helper_works_on(kind, expected):
+    """Live test, 1 Dec: a helper task for her additives told her only "a helper will help with your case"."""
+    assert topic(kind) == expected
+
+
+def test_every_label_item_has_a_name_for_its_helper_task():
+    assert set(ITEM_TOPICS) == set(ITEM_KEYS)
+
+
+def waiting_for_fssai():
+    return replace(read_and_categorised(), stage=Stage.WAITING, pending=None, open_handoffs=frozenset({"verify_fssai"}))
+
+
+def told_over(case, timed_events):
+    """What she is told when each event comes the given number of seconds after NOW."""
+    told = []
+    for seconds, event in timed_events:
+        result = step(case, event, NOW + timedelta(seconds=seconds))
+        case, told = result.case, told + said(result.commands)
+    return told
+
+
+def test_a_burst_of_photos_while_a_helper_works_gets_one_reply():
+    """Live test, 1 Dec: ten photos sent while her FSSAI number was being checked got ten copies of
+    "A helper is still working on checking your FSSAI number"."""
+    assert told_over(waiting_for_fssai(), [(2 * n, PhotoIn(f"p{n}")) for n in range(10)]) == ["waiting"]
+
+
+def test_a_message_after_a_pause_is_answered_again():
+    pause = DEFAULT_POLICY.burst_seconds + 1
+    assert told_over(waiting_for_fssai(), [(0, TextIn(text="hi")), (pause, TextIn(text="any news?"))]) == [
+        "waiting", "waiting"]
+
+
+def test_stickers_before_any_photo_get_one_request_for_photos():
+    """Live test, 1 Dec: four stickers, which reach the bot as empty texts, got four copies of "Please send
+    clear photos of your label"."""
+    assert told_over(consented(), [(n, TextIn(text="")) for n in range(4)]) == ["ask_photos"]
+
+
+def test_a_question_she_has_not_answered_is_always_asked_again():
+    """The quiet is for messages that only say where her case stands, never for a question she must answer."""
+    first = step(read_and_categorised(), TextIn(text="hmm"), NOW)
+    second = step(first.case, TextIn(text="hmm"), NOW + timedelta(seconds=1))
+    assert said(first.commands) and said(second.commands)
+
+
+def test_the_storage_line_is_quoted_without_a_stray_full_stop():
+    """Live test, 1 Dec: "Keep the lid closed.'. Is that right?"."""
+    text = MESSAGES["ask_storage"].format(storage=DEFAULT_POLICY.default_storage)
+    assert ".'." not in text and text.endswith("Is that right?")
+
+
+def summary_of(reading):
+    _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(reading))
+    return next(c.params for c in commands if isinstance(c, Say) and c.message == "summary")
+
+
+def test_the_summary_counts_a_part_the_reader_could_not_read_as_not_clear():
+    """Live test, 1 Dec: the summary said "Not clear: 1", then asked for clearer photos of three parts it
+    had counted as missing. A part the reader could not read may well be on her label."""
+    before = summary_of(SAMBAR)
+    after = summary_of(replace(SAMBAR, ingredients=(), unreadable=("ingredients",)))
+    assert int(after["unclear"]) == int(before["unclear"]) + 1
+    assert (after["missing"], after["total"]) == (before["missing"], before["total"])
+
+
+def test_a_shelf_life_is_read_back_with_its_unit():
+    """She may have said months; the read-back shows the days that will be printed, so she can change them."""
+    case = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_shelf_days", proposed=None)
+    _, commands = run(case, answer("360"))
+    readback = next(c for c in commands if isinstance(c, Say) and c.message == "readback")
+    assert readback.params["value"] == "360 days"
 
 
 def test_answers_are_read_back_before_they_count():

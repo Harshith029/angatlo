@@ -45,6 +45,16 @@ YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|gms?|grams?|g|ml|millilit(?:re|er)s?|"
                       r"ltrs?|lit(?:re|er)s?|l)\b")
+SHELF_LIFE_FIELD = "shelf_life_days"
+DAYS_PER_UNIT = MappingProxyType({
+    365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
+    30: ("month", "months", "mahina", "mahine", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
+    7: ("week", "weeks", "hafta", "hafte", "हफ्ता", "हफ्ते", "వారం", "వారాలు", "ವಾರ"),
+    1: ("day", "days", "din", "दिन", "రోజు", "రోజులు", "ದಿನ"),
+})
+MAX_SHELF_DAYS = 3650  # ten years is a mishearing for food from a home kitchen
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+GLUED_UNIT = re.compile(r"(\d)(?=[^\d\s.,])")  # "12months" is read as "12 months"
 FSSAI_DIGITS = 14
 INDIA_CODE = "91"
 MOBILE_FIRST_DIGITS = "6789"
@@ -108,6 +118,19 @@ def _amount(clean: str) -> str | None:
     if value <= 0:
         return None
     return str(int(value)) if value == value.to_integral_value() else str(value)
+
+
+def _days(clean: str) -> str | None:
+    """A shelf life in days. A week counts 7, a month 30 and a year 365, and the read-back shows her the
+    days. Two kinds of unit ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
+    spaced = GLUED_UNIT.sub(r"\1 ", DIGIT_COMMA.sub("", clean))
+    words = set(_tokens(spaced))
+    units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
+    found = NUMBER.search(spaced)
+    if len(units) > 1 or found is None:
+        return None
+    days = int(Decimal(found.group(0)) * (units[0] if units else 1))
+    return str(days) if 1 <= days <= MAX_SHELF_DAYS else None
 
 
 def _date(clean: str, today: date) -> str | None:
@@ -179,7 +202,7 @@ class RuleAnswerParser:
         if chosen is not None or question.kind == Kind.CHOICE:
             return chosen
         if question.kind == Kind.NUMBER:
-            return _amount(clean)
+            return _days(clean) if question.field == SHELF_LIFE_FIELD else _amount(clean)
         if question.kind == Kind.DATE:
             return _date(clean, today)
         return self._text(clean, text.strip(), question.field)

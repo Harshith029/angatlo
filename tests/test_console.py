@@ -152,13 +152,27 @@ def test_a_second_click_changes_nothing(waiting):
 
 @pytest.mark.parametrize(("secret", "headers"), [
     ("", {}), ("wrong", {}), (None, {"Origin": "https://evil.example"}), (None, {"Sec-Fetch-Site": "cross-site"}),
-], ids=["no-secret", "wrong-secret", "another-origin", "cross-site-fetch"])
+    (None, {"Origin": "null"}), (None, {"Origin": "null", "Sec-Fetch-Site": "cross-site"}),
+    (None, {"Sec-Fetch-Site": "same-site"}),
+    (None, {"Origin": "https://evil.example", "Sec-Fetch-Site": "same-origin"}),
+], ids=["no-secret", "wrong-secret", "another-origin", "cross-site-fetch", "hidden-origin-alone",
+        "hidden-origin-cross-site", "another-port-on-this-laptop", "another-origin-claiming-same-origin"])
 def test_a_form_that_did_not_come_from_the_console_is_refused(waiting, secret, headers):
     task_id = waiting.open_task()
     hidden = waiting.form(task_id) | ({} if secret is None else {"secret": secret})
     refused = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden, headers=headers)
     assert refused.status_code == 403
     assert waiting.cases.load(MAKER).stage == Stage.WAITING and len(waiting.handoffs.waiting()) == 1
+
+
+def test_the_consoles_own_form_is_taken_when_the_browser_hides_its_origin(waiting):
+    """Live test, 1 Dec: Chrome sent "Origin: null" with the console's own form, as browsers do when a
+    page's referrer policy is "no-referrer", and the console refused itself. Sec-Fetch-Site, which only
+    the browser can set, still said the form came from this console's page."""
+    task_id = waiting.open_task()
+    closed = waiting.close(task_id, {"fssai_verified": "yes"},
+                           headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
+    assert closed.status_code == 303 and waiting.handoffs.waiting() == []
 
 
 def test_a_request_naming_another_host_is_refused(waiting):
@@ -232,6 +246,12 @@ def test_pages_cannot_be_framed_by_another_site_or_kept_in_the_cache(desk):
     headers = desk.client.get("/").headers
     assert headers["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in headers["content-security-policy"]
     assert headers["cache-control"] == "no-store" and headers["x-content-type-options"] == "nosniff"
+
+
+def test_pages_name_the_console_on_its_own_forms_and_to_no_other_site(desk):
+    """Under "same-origin" a browser sends the console's address as the Origin of its own forms, which an
+    older browser without Sec-Fetch-Site needs, and sends nothing to the sites it links to, like FoSCoS."""
+    assert desk.client.get("/").headers["referrer-policy"] == "same-origin"
 
 
 def test_a_close_that_fails_says_so_and_the_task_stays_open(tmp_path):

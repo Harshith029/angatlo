@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, listing_facts
@@ -62,6 +62,7 @@ PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
 TIMER_STAGES = MappingProxyType({PHOTOS_SETTLED: Stage.PHOTOS, VALIDATE_RETRY: Stage.VALIDATING})  # where each is wanted
 BATCH_CODES = MappingProxyType({"spice_mix": "SP", "pickle": "PK", "snack": "SN"})
+READBACK_UNITS = MappingProxyType({"shelf_life_days": "{} days"})  # she may have said months: show the days
 
 # Validator error fields -> the facts to ask for again.
 LISTING_ERROR_FACTS = (
@@ -103,6 +104,16 @@ def resend(case: Case, policy: Policy) -> StepResult:
         return StepResult(case, (_say("submitted", reference=case.submission_ref or ""),))
     first = sorted(case.open_handoffs)[0] if case.open_handoffs else "maker_asked"
     return StepResult(case, (_say("waiting", topic=topic(first)),))
+
+
+def _reprompt(case: Case, now: datetime, policy: Policy) -> StepResult:
+    """Her current prompt again, for a message that does not move her case on. A burst of them (photos
+    sent while a helper works, stickers) is answered once: a message that comes before the quiet window
+    ends goes unanswered and keeps the window open."""
+    quiet = replace(case, quiet_until=now + timedelta(seconds=policy.burst_seconds))
+    if case.quiet_until is not None and now < case.quiet_until:
+        return StepResult(quiet, ())
+    return resend(quiet, policy)
 
 
 # ---------- requests that work in any stage ----------
@@ -161,7 +172,7 @@ def _consent(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
         return StepResult(agreed, (_say("ask_photos"),))
     if isinstance(event, ButtonIn) and event.button_id == "G0:no":
         return StepResult(replace(case, stage=Stage.CLOSED), (_say("goodbye"),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -175,7 +186,7 @@ def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
         return StepResult(reading, (_say("reading"), ReadLabel(case.photo_ids)))  # she hears it before the wait
     if isinstance(event, TextIn) and case.photo_ids:  # a word sent with her photos: they are read in a moment
         return StepResult(case, ())
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -189,7 +200,7 @@ def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
         if failures < policy.max_read_failures:
             return StepResult(replace(case, read_failures=failures), (ReadLabel(case.photo_ids),))
         return handoff(replace(case, read_failures=failures), "unreadable_label", {"photos": str(len(case.photo_ids))})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _readback(question: Question, value: str) -> Say:
@@ -199,6 +210,8 @@ def _readback(question: Question, value: str) -> Say:
             shown = date.fromisoformat(value).strftime("%d/%m/%Y")
         except ValueError:
             shown = value
+    elif question.field in READBACK_UNITS:
+        shown = READBACK_UNITS[question.field].format(value)
     buttons = (Button("RB:yes", "btn_correct"), Button("RB:no", "btn_change"))
     return Say("readback", MappingProxyType({"value": shown}), buttons)
 
@@ -257,7 +270,7 @@ def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
         return _answered(case, question, event.answer, now, policy)
     if isinstance(event, TextIn):
         return _misread(case, question, policy)
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -267,7 +280,7 @@ def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepR
         return StepResult(review.case, (SendLabel(event.png_id, event.pdf_id), *review.commands))
     if isinstance(event, RenderFailed):
         return handoff(case, "render_failed", {"reason": event.reason})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -276,7 +289,7 @@ def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> St
         return advance(replace(case, approvals=case.approvals | {expected}), policy)
     if isinstance(event, ButtonIn) and event.button_id == "CHANGE:label":
         return handoff(case, "label_change", {"label_hash": case.label_hash or ""})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _price_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -285,7 +298,7 @@ def _price_review(case: Case, event: Event, now: datetime, policy: Policy) -> St
         return advance(replace(case, approvals=case.approvals | {expected}), policy)
     if isinstance(event, ButtonIn) and event.button_id == "CHANGE:price":
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy)
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _listing_errors(case: Case, errors: tuple[str, ...], policy: Policy) -> StepResult:
@@ -314,7 +327,7 @@ def _validating(case: Case, event: Event, now: datetime, policy: Policy) -> Step
                           (StartTimer(VALIDATE_RETRY, policy.validator_retry_seconds), _say("validator_down")))
     if isinstance(event, TimerFired) and event.name == VALIDATE_RETRY:
         return StepResult(case, (ValidateListing(MappingProxyType(listing_facts(case))),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _submit_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -324,7 +337,7 @@ def _submit_review(case: Case, event: Event, now: datetime, policy: Policy) -> S
         return StepResult(approved, (SubmitListing(key, MappingProxyType(listing_facts(case))), _say("submitting")))
     if isinstance(event, ButtonIn) and event.button_id == "LATER":
         return StepResult(case, (_say("later_ok"),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _submitting(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -333,11 +346,11 @@ def _submitting(case: Case, event: Event, now: datetime, policy: Policy) -> Step
         return StepResult(done, (_say("submitted", reference=event.reference),))
     if isinstance(event, SubmitFailed):
         return handoff(case, "listing_error", {"errors": event.reason})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _resend_only(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 HANDLERS: MappingProxyType[Stage, Handler] = MappingProxyType({

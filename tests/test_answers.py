@@ -40,6 +40,21 @@ def test_no_number_is_not_an_amount():
 
 
 @pytest.mark.parametrize("text, expected", [
+    ("120", "120"), ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
+    ("1 year", "365"), ("1.5 years", "547"), ("2 weeks", "14"), ("6 నెలలు", "180"), ("6 महीने", "180"),
+])
+def test_a_shelf_life_in_weeks_months_or_years_is_counted_in_days(text, expected):
+    """Live test, 1 Dec: "12 months" was read back as "12" and, confirmed, would have been saved as 12 days.
+    A week counts 7 days, a month 30 and a year 365; the read-back shows her the days."""
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", ["1 year 6 months", "about six months", "40 years", "0 days"])
+def test_a_shelf_life_that_is_mixed_unclear_or_impossible_is_asked_again(text):
+    assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
     ("1/12/2026", "2026-12-01"), ("01-12-2026", "2026-12-01"), ("1.12.26", "2026-12-01"),
     ("2026-12-01", "2026-12-01"), ("today", "2026-12-03"), ("packed it aaj", "2026-12-03"),
     ("yesterday", "2026-12-02"),

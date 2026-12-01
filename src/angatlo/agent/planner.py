@@ -250,10 +250,13 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
 
 
 def summary_counts(case: Case) -> dict[str, str]:
-    """Counts for the first summary, before she has said what the product is."""
+    """Counts for the first summary, before she has said what the product is. A part the reader could not
+    read counts as not clear, never as missing: it may well be on her label, and the next message asks her
+    for a clearer photo of it."""
     product = product_of(case) or Product(name="", category="other")
     findings = check_label(merge(case), product)
-    missing = sum(f.status == Status.MISSING for f in findings)
-    unclear = sum(f.status == Status.UNCLEAR for f in findings)
+    unread = {f.key for f in _unreadable_gaps(case, findings)}
+    missing = sum(f.status == Status.MISSING and f.key not in unread for f in findings)
+    unclear = sum(f.status == Status.UNCLEAR or f.key in unread for f in findings)
     return {"total": str(len(findings)), "fine": str(len(findings) - missing - unclear),
             "missing": str(missing), "unclear": str(unclear)}

@@ -18,7 +18,7 @@ MESSAGES = MappingProxyType({
     "ask_photos": ("Please send clear photos of your label: the front, the back, and every side with "
                    "writing. Hold the phone steady, in good light."),
     "photo_problem": "This photo is {problem}. Please take it again, steady and in good light.",
-    "reading": "Thank you! I am reading your label now. It takes about a minute.",
+    "reading": "Thank you! I am reading your label now. It takes a minute or two.",
     "summary": ("I checked {total} things on your label. Fine: {fine}. Missing: {missing}. Not clear: {unclear}. "
                 "Let us fix them together, one by one."),
     "retake_parts": "I could not read these parts: {items}. Please send a clearer photo of them.",
@@ -37,7 +37,7 @@ MESSAGES = MappingProxyType({
     "ask_packing_date": "On which date did you pack this batch?",
     "ask_shelf_basis": "How do you know how long it stays good?",
     "ask_shelf_days": "How many days does it stay good?",
-    "ask_storage": "I will write: '{storage}'. Is that right?",
+    "ask_storage": "I will write: '{storage}' Is that right?",  # the storage line ends with its own full stop
     "ask_storage_text": "How should customers store it?",
     "ask_allergens": "Your ingredients include {groups}. I will add '{line}' to the label. Is that right?",
     "ask_nutrition": "Your label needs nutrition values per 100 g from a lab report. Do you have one?",
@@ -118,5 +118,18 @@ HANDOFF_TOPICS = MappingProxyType({
 })
 
 
+# What a helper settles when her answers could not settle one label item (a "resolve:<item>" task).
+ITEM_TOPICS = MappingProxyType({
+    "name_front": "the food's name", "ingredients": "the ingredients", "nutrition": "the nutrition information",
+    "veg_mark": "the veg mark", "additives": "the additives", "address": "your name and address",
+    "fssai": "your FSSAI number", "net_qty": "the net quantity", "mrp": "the MRP",
+    "consumer_care": "the customer care number", "batch": "the batch number", "dates": "the dates",
+    "storage": "the storage line", "allergens": "the allergen line", "language": "the label's language",
+})
+
+
 def topic(kind: str) -> str:
-    return HANDOFF_TOPICS.get(kind.split(":", 1)[0], "your case")
+    base, _, item = kind.partition(":")
+    if base == "resolve" and item in ITEM_TOPICS:
+        return f"{ITEM_TOPICS[item]} on your label"
+    return HANDOFF_TOPICS.get(base, "your case")

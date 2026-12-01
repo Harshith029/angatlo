@@ -71,6 +71,15 @@ def test_a_tiny_photo_is_sent_back(size):
     assert problem(label_photo(*size)) == TOO_SMALL
 
 
+def test_a_close_up_strip_of_one_label_line_passes():
+    """Live test, 1 Dec: a sharp close-up of a pickle jar's ingredients line came through WhatsApp at
+    1600x287 and was sent back as too small, though its words were large, so the bot then asked for the
+    ingredients again. Size is judged by the pixels the label gets, as many as a 640x480 photo has."""
+    assert CHECK.judge(Measures(1600, 287, 146, 0.563)) == ""
+    assert CHECK.judge(Measures(1600, 150, 146, 0.563)) == TOO_SMALL  # too thin to hold a line of text
+    assert CHECK.judge(Measures(600, 600, 146, 0.563)) == TOO_SMALL  # 640 pixels on the longer side, still
+
+
 @pytest.mark.parametrize("data", [b"", b"not an image at all", label_photo()[:2000]],
                          ids=["empty", "text", "cut-off-download"])
 def test_something_that_is_not_a_whole_image_is_unreadable(data):

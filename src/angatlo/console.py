@@ -45,6 +45,7 @@ HOST = "127.0.0.1"
 LOCAL_NAMES = ("127.0.0.1", "localhost")
 TEMPLATES = Path(__file__).parent / "templates"
 SAME_SITE_FETCHES = ("same-origin", "none")  # Sec-Fetch-Site values a form from this console can carry
+HIDDEN_ORIGIN = "null"  # the Origin a browser sends when it will not say where a request came from
 MAX_FORM_BYTES = 16_000  # the largest form, nutrition, is well under 1 KB
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
 START_WAIT_SECONDS = 5.0
@@ -57,7 +58,10 @@ SECURITY_HEADERS = {
                                 "frame-ancestors 'none'; base-uri 'none'"),
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    # Under "same-origin" a browser names this console as the Origin of its own forms (under "no-referrer"
+    # it sends "null", which an older browser's form then fails the Origin check with), and it tells the
+    # sites the pages link to, like FoSCoS, nothing about the console.
+    "Referrer-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
 
@@ -276,10 +280,17 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
 
 
 def _same_site(request: Request, origins: set[str]) -> bool:
-    """A browser names the page a form came from; anything from another site is refused."""
+    """Whether a form came from this console's own page, by what the browser says about it.
+
+    Sec-Fetch-Site is set by the browser alone, so when it is sent it decides, and Origin must then name
+    this console or be hidden: a browser hides it under some referrer policies, which made the console
+    refuse its own form in the live test of 1 Dec. An older browser without Sec-Fetch-Site is judged by
+    Origin alone, so a hidden one is refused there."""
     origin = request.headers.get("origin")
     fetch = request.headers.get("sec-fetch-site")
-    return (origin is None or origin in origins) and (fetch is None or fetch in SAME_SITE_FETCHES)
+    if fetch is None:
+        return origin is None or origin in origins
+    return fetch in SAME_SITE_FETCHES and (origin is None or origin == HIDDEN_ORIGIN or origin in origins)
 
 
 def _health(console: Console) -> dict[str, str]:

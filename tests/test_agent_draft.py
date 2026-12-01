@@ -1,8 +1,10 @@
 from types import MappingProxyType
 
+import pytest
+
 from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
 from angatlo.agent.state import Case, Fact, Source
-from angatlo.models import LabelReading, Product, Status
+from angatlo.models import Additive, LabelReading, Product, Status
 from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
 from angatlo.rules.label_rules import check_label
 
@@ -21,6 +23,33 @@ FACTS = {
 def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
     return Case(case_id="c1", maker_id="m1", reading=reading,
                 facts=MappingProxyType({k: Fact(v, Source.MAKER) for k, v in facts.items()}))
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("Acidity regulator INS 260 and preservative INS 211",
+     (Additive("Acidity regulator", "", "260"), Additive("Preservative", "", "211"))),
+    ("preservative (sodium benzoate, INS 211)", (Additive("Preservative", "sodium benzoate", "211"),)),
+    ("I add sodium benzoate as preservative", (Additive("Preservative", "sodium benzoate", ""),)),
+    ("Preservative E211", (Additive("Preservative", "", "211"),)),
+    ("Preservative 211", (Additive("Preservative", "", "211"),)),
+    ("preservative:sodium benzoate:211", (Additive("Preservative", "sodium benzoate", "211"),)),
+    ("citric acid", (Additive("", "citric acid", ""),)),  # no class: the label check asks for it
+    ("I add something", ()),  # her other words never reach the label
+    ("none", ()),
+])
+def test_her_additives_answer_is_read_by_class_name_and_number(answer, expected):
+    assert merge(case_with({**FACTS, "additives": answer})).additives == expected
+
+
+def test_the_additives_she_named_in_the_live_test_pass_the_label_check():
+    """Live test, 1 Dec: she answered "Acidity regulator INS 260 and preservative INS 211" and confirmed it,
+    yet her case went to a helper: the whole answer was taken as one additive's class, with no number."""
+    case = case_with({**FACTS, "category": "pickle",
+                      "ingredients": "Green mango, salt, rice bran oil, mustard, fenugreek, turmeric, "
+                                     "acidity regulator INS 260, asafoetida, preservative INS 211",
+                      "additives": "Acidity regulator INS 260 and preservative INS 211"})
+    [additives] = [f for f in check_label(merge(case), product_of(case)) if f.key == "additives"]
+    assert additives.status == Status.PRESENT
 
 
 def test_her_facts_complete_the_label_so_every_rule_passes():
