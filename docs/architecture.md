@@ -322,7 +322,7 @@ The submission's key is `hash(case, label, price)`, so the same submission can n
 | `body` | Her shop profile as JSON: name, address and PIN, her city's STD code, location pin, phone, email, opening days and hours, order terms, one photo link, customer care, and the barcode number if any |
 | `updated_at` | When a café helper last saved it |
 
-A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start. When she deletes her case, her profile is deleted with it, in the same step.
+A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start. A profile is kept only while she has a case here: deleting her case deletes it in the same step, and a helper's save that began before the delete saves nothing.
 
 ### `usage`: every paid API call
 

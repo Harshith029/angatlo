@@ -7,12 +7,14 @@ from test_runtime import MAKER, NOW, PROFILE, Phone, finish_demo, make_world, ru
 from test_sqlite_store import raw_sql, sqlite_runtime
 
 from angatlo.agent.draft import listing_facts
+from angatlo.agent.state import Case
 from angatlo.catalogue import Address, OrderTerms, Shop, WorkingHours
 from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, search_for
 from angatlo.runtime.ports import PermanentError
 from angatlo.runtime.shops import SAMPLE_LISTING, TEST_SEARCH, TEST_SELLER_APP, encode_profile, shop_problems
-from angatlo.runtime.sqlite_store import Database, SqliteShops
+from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteShops
 
+OTHER_MAKER = "919800000002"
 # Every stored part away from its default, so the round trip cannot lean on one.
 SAVED = replace(PROFILE, seller_app=TEST_SELLER_APP, std_code="0863", shop=replace(
     PROFILE.shop, hours=WorkingHours(day_from=1, day_to=6, opens_at="0830", closes_at="2000"),
@@ -32,8 +34,14 @@ def shops(database):
     return SqliteShops(database, clock=lambda: NOW)
 
 
-def test_her_saved_profile_comes_back_as_it_was_saved(shops):
-    shops.save(MAKER, SAVED)
+def with_case(database: Database, maker: str = MAKER) -> None:
+    """Her case on file: a shop profile is kept only while she has one."""
+    SqliteCaseStore(database).save(Case(f"case-{maker}", maker), 0)
+
+
+def test_her_saved_profile_comes_back_as_it_was_saved(database, shops):
+    with_case(database)
+    assert shops.save(MAKER, SAVED) is True
     assert shops.get(MAKER) == SAVED
 
 
@@ -45,17 +53,27 @@ def test_deleting_her_case_deletes_her_shop_profile_and_no_one_elses(database, s
     """Review, 1 Dec: "delete my data" kept her shop profile, with her address, location pin and phone."""
     world = make_world()
     world.runtime = sqlite_runtime(world, database)
-    shops.save(MAKER, SAVED)
-    shops.save("919800000002", SAVED)
     phone = Phone(world)
     phone.text("hi")
+    with_case(database, OTHER_MAKER)
+    shops.save(MAKER, SAVED)
+    shops.save(OTHER_MAKER, SAVED)
     phone.text("please delete my data")
     phone.tap("DEL:yes")
     assert shops.get(MAKER) is None
-    assert shops.get("919800000002") == SAVED
+    assert shops.get(OTHER_MAKER) == SAVED
 
 
-def test_saving_again_replaces_her_profile(shops):
+def test_a_save_after_her_case_is_deleted_saves_nothing(database, shops):
+    """Review, 1 Dec: a helper's save that began before she deleted her case wrote her profile back."""
+    with_case(database)
+    SqliteCaseStore(database).purge(MAKER)
+    assert shops.save(MAKER, SAVED) is False
+    assert shops.get(MAKER) is None
+
+
+def test_saving_again_replaces_her_profile(database, shops):
+    with_case(database)
     shops.save(MAKER, SAVED)
     moved = replace(SAVED, std_code="040", ean="")
     shops.save(MAKER, moved)
@@ -77,6 +95,7 @@ def test_a_damaged_profile_is_refused_not_guessed(tmp_path):
     path = tmp_path / "angatlo.db"
     database = Database(path)
     try:
+        with_case(database)
         SqliteShops(database, clock=lambda: NOW).save(MAKER, SAVED)
         raw_sql(path, "UPDATE shops SET body = '{\"v\": 1}'")
         with pytest.raises(PermanentError, match="shop profile"):
@@ -110,12 +129,13 @@ def test_a_shop_problem_is_said_in_the_catalogues_own_words():
     assert shop_problems(wrong, NOW) == ["Share the shop's location pin again; it needs six decimal places."]
 
 
-def test_her_saved_profile_lets_her_listing_pass_the_check(shops):
+def test_her_saved_profile_lets_her_listing_pass_the_check(database, shops):
     """Step 2's aim: with her shop on file, the check stops asking for a profile and passes her listing."""
     world = make_world()
     finish_demo(world, run_demo(world))
     facts = listing_facts(world.case(MAKER))
     checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock=lambda: NOW)
     assert checker.check(MAKER, facts) == ("seller_profile",)
+    with_case(database)
     shops.save(MAKER, SAVED)
     assert checker.check(MAKER, facts) == ()

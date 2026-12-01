@@ -16,7 +16,7 @@ from test_shops import SAVED
 from test_whatsapp import MAKER, signed, webhook
 
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Stage
+from angatlo.agent.state import Case, Stage
 from angatlo.app import (
     AlreadyRunning,
     Bot,
@@ -216,6 +216,7 @@ def test_the_bot_checks_listings_against_the_shop_profiles_helpers_saved(tmp_pat
         bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
         try:
             assert bot.checker.check(MAKER, {}) == ("seller_profile",)
+            bot.cases.save(Case("c1", MAKER), 0)  # a profile is kept only while she has a case
             bot.shops.save(MAKER, SAVED)
             assert bot.checker.check(MAKER, {}) == ("name",)  # her shop is on file, so her own facts are checked
         finally:

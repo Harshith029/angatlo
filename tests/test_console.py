@@ -288,6 +288,22 @@ def test_a_busy_database_never_gives_her_shop_a_new_ondc_id(waiting, monkeypatch
         kept_id, SHOP_FORM["shop_name"])
 
 
+def test_a_shop_save_that_meets_her_delete_halfway_saves_nothing(waiting, monkeypatch):
+    """Review, 1 Dec: a save that read her task before she deleted her case wrote her profile back after it."""
+    task_id = waiting.open_task()
+    hidden, reading = waiting.shop_hidden(task_id), waiting.shops.get
+
+    def deleted_meanwhile(maker):
+        waiting.cases.purge(MAKER)  # her "delete my data" lands while the helper's save is under way
+        return reading(maker)
+
+    monkeypatch.setattr(waiting.shops, "get", deleted_meanwhile)
+    page = waiting.save_shop(task_id, SHOP_FORM, hidden=hidden)
+    monkeypatch.undo()
+    assert page.status_code == 409 and "not saved" in page.text
+    assert waiting.shops.get(MAKER) is None
+
+
 def test_a_shop_form_in_long_telugu_is_never_refused_as_too_large(waiting):
     """Review, 1 Dec: each Telugu letter takes nine bytes in a posted form, past the task forms' size cap."""
     long_telugu = {name: "అ" * 290 for name in ("shop_name", "street", "locality", "city", "state", "care_name")}
