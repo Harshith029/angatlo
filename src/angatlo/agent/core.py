@@ -173,6 +173,8 @@ def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
     if isinstance(event, TimerFired) and event.name == PHOTOS_SETTLED and case.photo_ids:
         reading = replace(case, stage=Stage.READING, read_failures=0)
         return StepResult(reading, (_say("reading"), ReadLabel(case.photo_ids)))  # she hears it before the wait
+    if isinstance(event, TextIn) and case.photo_ids:  # a word sent with her photos: they are read in a moment
+        return StepResult(case, ())
     return resend(case, policy)
 
 

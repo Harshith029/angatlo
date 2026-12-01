@@ -347,3 +347,13 @@ def test_a_retake_reads_only_her_new_photos_and_keeps_what_was_read_before():
     case, _ = run(case, LabelRead(LabelReading(net_quantity="Net Wt. 200 g")))
     assert (case.reading.net_quantity, case.reading.food_name_front) == ("Net Wt. 200 g", "Sambar Podi")
     assert case.reading.unreadable == ()
+
+
+def test_a_word_sent_along_with_her_photos_gets_no_reminder():
+    case, commands = run(consented(), PhotoIn("p1"), TextIn(text="sent"))
+    assert "ask_photos" not in said(commands[1:]) and case.photo_ids == ("p1",)
+
+
+def test_a_word_before_any_photo_gets_the_reminder():
+    _, commands = run(consented(), TextIn(text="what now"))
+    assert said(commands) == ["ask_photos"]

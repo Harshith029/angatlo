@@ -8,7 +8,16 @@ import pytest
 from label_photos import KRAFT, dark_design_label, label_photo
 from PIL import Image
 
-from angatlo.adapters.photo_check import BLURRY, TOO_DARK, TOO_SMALL, UNREADABLE, PhotoCheck, Thresholds, measure
+from angatlo.adapters.photo_check import (
+    BLURRY,
+    TOO_DARK,
+    TOO_SMALL,
+    UNREADABLE,
+    Measures,
+    PhotoCheck,
+    Thresholds,
+    measure,
+)
 from angatlo.runtime.ports import Media
 
 CHECK = PhotoCheck()
@@ -43,7 +52,7 @@ BLURRED = {
     "very-out-of-focus": lambda: label_photo(blur=4),
     "portrait-out-of-focus": lambda: label_photo(1200, 1600, seed=2, blur=2.5),
     "kraft-out-of-focus": lambda: label_photo(background=KRAFT, seed=4, blur=2.5),
-    "hand-moved": lambda: label_photo(shake=4),
+    "hand-moved": lambda: label_photo(shake=6),  # 0.79: real WhatsApp photos score up to about 0.70 when clear
 }
 
 
@@ -175,3 +184,10 @@ def test_the_thresholds_can_be_tuned():
     strict = PhotoCheck(Thresholds(max_blur=0.3))
     assert strict.problem(Media("p", "image/jpeg", label_photo())) == BLURRY
     assert strict.judge(None) == UNREADABLE
+
+
+def test_a_whatsapp_sized_photo_as_soft_as_real_readable_ones_passes():
+    """WhatsApp sends photos at 720x1280. On the first live test (1 Dec) the readable ones scored 0.60 to 0.68
+    and clear ones just over the old 0.70 limit were sent back, so the limit leaves room above them."""
+    assert PhotoCheck().judge(Measures(720, 1280, 210, 0.75)) == ""
+    assert PhotoCheck().judge(Measures(720, 1280, 210, 0.85)) == BLURRY

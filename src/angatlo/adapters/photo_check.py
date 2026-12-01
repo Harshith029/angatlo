@@ -57,7 +57,9 @@ class Thresholds:
     min_short_side: int = 480
     min_long_side: int = 640
     min_bright_p95: int = 60
-    max_blur: float = 0.70
+    # WhatsApp sends 720x1280. On 1 Dec readable live photos scored 0.60-0.68 and clear ones just over 0.70
+    # were sent back; drawn hand shake scores 0.77 and up from level 5. Each check logs its numbers, to tune this.
+    max_blur: float = 0.76
 
 
 DEFAULT_THRESHOLDS = Thresholds()
@@ -78,7 +80,13 @@ class PhotoCheck:
         self._limits = thresholds
 
     def problem(self, photo: Media) -> str:
-        return self.judge(measure(photo.data))
+        measures = measure(photo.data)
+        found = self.judge(measures)
+        if measures is not None:  # numbers only, never the photo, to tune the limits on real photos
+            LOG.info("photo checked", extra={"width": measures.width, "height": measures.height,
+                                              "brightness": measures.bright_p95, "blur": round(measures.blur, 3),
+                                              "problem": found or "none"})
+        return found
 
     def judge(self, measures: Measures | None) -> str:
         """The first problem found, or "" when the photo is good enough to read."""
