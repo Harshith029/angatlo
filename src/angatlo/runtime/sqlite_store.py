@@ -30,11 +30,14 @@ from types import MappingProxyType
 from typing import Any
 
 from angatlo.agent.state import Case
+from angatlo.catalogue import SellerApp
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
+from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+from angatlo.runtime.shops import TEST_SELLER_APP, decode_profile, encode_profile
 
 LOG = logging.getLogger(__name__)
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2 added the shops table on 1 Dec; a version 1 file is upgraded in place at start
 BUSY_SECONDS = 5.0
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -60,6 +63,7 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
     """CREATE TABLE IF NOT EXISTS timers (
         maker_id TEXT NOT NULL, name TEXT NOT NULL, due_at REAL NOT NULL, PRIMARY KEY (maker_id, name))""",
     "CREATE TABLE IF NOT EXISTS retired_keys (key TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS shops (maker_id TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at TEXT NOT NULL)",
 )
 _INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
 _PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -182,6 +186,9 @@ class Database:
             found = connection.execute("SELECT version FROM schema_version").fetchall()
             if not found:
                 connection.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+            elif found == [(1,)]:  # version 1 had no shops table; the statements above have just made it
+                connection.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
+                LOG.info("database upgraded", extra={"from_version": 1, "to_version": SCHEMA_VERSION})
             elif found != [(SCHEMA_VERSION,)]:
                 raise PermanentError(f"SQLite: {self.path.name} was made by another version of Angatlo")
 
@@ -397,6 +404,30 @@ class SqliteSpend:
     def spent_since(self, since: datetime) -> int:
         [(total,)] = self._db.rows("SELECT COALESCE(SUM(paise), 0) FROM spend WHERE at >= ?", (_stamp(since),))
         return int(total)
+
+
+class SqliteShops:
+    """Each maker's shop profile, keyed by her maker id: saved by a café helper, read for every listing check.
+    Every profile is listed through one seller app, so it comes from here, not from the stored profile."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now, seller_app: SellerApp = TEST_SELLER_APP) -> None:
+        self._db = database
+        self._clock = clock
+        self._seller_app = seller_app
+
+    def get(self, maker_id: str) -> SellerProfile | None:
+        rows = self._db.rows("SELECT body FROM shops WHERE maker_id = ?", (maker_id,))
+        if not rows:
+            return None
+        try:
+            return decode_profile(rows[0][0], self._seller_app)
+        except ValueError as error:
+            raise PermanentError(f"SQLite: {error}") from error
+
+    def save(self, maker_id: str, profile: SellerProfile) -> None:
+        self._db.change("INSERT INTO shops (maker_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (maker_id) "
+                        "DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
+                        (maker_id, encode_profile(profile), _stamp(self._clock())))
 
 
 class SqliteRetiredKeys:

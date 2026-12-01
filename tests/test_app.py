@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from label_photos import label_photo
 from test_label_reader import SAMBAR_REPLY
+from test_shops import SAVED
 from test_whatsapp import MAKER, signed, webhook
 
 from angatlo.agent.policy import DEFAULT_POLICY
@@ -21,7 +22,6 @@ from angatlo.app import (
     Bot,
     InstanceLock,
     JsonLines,
-    NoProfilesYet,
     NotYetRenderer,
     NotYetSubmitter,
     Plain,
@@ -207,7 +207,21 @@ def test_the_steps_not_built_yet_hand_over_to_a_helper_instead_of_faking_it():
         NotYetRenderer().render(LabelReading(), None, "abc")
     with pytest.raises(PermanentError):
         NotYetSubmitter().submit("key", {})
-    assert NoProfilesYet().check(MAKER, {}) == ("seller_profile",)
+
+
+def test_the_bot_checks_listings_against_the_shop_profiles_helpers_saved(tmp_path):
+    """Step 2: the stand-in that answered "no shop profile" for every maker is gone."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
+        try:
+            assert bot.checker.check(MAKER, {}) == ("seller_profile",)
+            bot.shops.save(MAKER, SAVED)
+            assert bot.checker.check(MAKER, {}) == ("name",)  # her shop is on file, so her own facts are checked
+        finally:
+            bot.close()
+    finally:
+        database.close()
 
 
 def test_log_lines_are_json_with_ids_and_error_types_never_message_text():

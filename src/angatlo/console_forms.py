@@ -8,15 +8,19 @@ only needs marking done.
 from __future__ import annotations
 
 import re
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
 from angatlo.agent.messages import MESSAGES, topic
 from angatlo.agent.questions import LABEL_QUESTIONS, QUESTIONS, Kind, Question
+from angatlo.catalogue import Address, Shop, WorkingHours
 from angatlo.runtime.answers import RuleAnswerParser
+from angatlo.runtime.listing import SellerProfile
+from angatlo.runtime.shops import TEST_SELLER_APP, shop_problems
 
 FOSCOS = "https://foscos.fssai.gov.in/"
 MAX_TEXT = 300
@@ -100,6 +104,143 @@ def form_for(kind: str, detail: Mapping[str, str]) -> Form:
         return Form(kind, "She wants a different allergen line. Type the line she agrees to, starting with "
                           "\"Contains:\".", (FormField("allergen_line", "Allergen line", "text"),))
     return Form(kind, DONE_TASKS.get(kind, f"Finish \"{topic(kind)}\" with her, then mark this done."))
+
+
+# Her shop as ONDC needs it, filled once by a café helper. Each hint shows the form an answer is read in.
+SHOP_FIELDS = (
+    FormField("shop_name", "Shop name, as buyers will see it", "text", hint="Such as Lakshmi Home Foods."),
+    FormField("street", "Door number and street", "text", hint="Such as 2-14 Main Road."),
+    FormField("locality", "Area", "text", hint="Such as Brodipet."),
+    FormField("city", "Town or city", "text", hint="Such as Guntur."),
+    FormField("state", "State", "text", hint="Such as Andhra Pradesh."),
+    FormField("pin_code", "PIN code", "text", hint="6 digits."),
+    FormField("std_code", "Her city's STD code", "text", hint="Such as 0863 for Guntur."),
+    FormField("gps", "Her location pin", "text", hint="Latitude,longitude copied from the map, such as 16.306652,80.436540."),
+    FormField("phone", "Shop phone", "text", hint="10 digits."),
+    FormField("email", "Shop email", "text"),
+    FormField("days", "Days she takes orders", "text", hint="1 is Monday and 7 is Sunday: 1-7, or 1-6 for Monday to Saturday."),
+    FormField("opens_at", "Opens at", "text", hint="24-hour time, such as 09:00."),
+    FormField("closes_at", "Closes at", "text", hint="24-hour time, such as 19:00."),
+    FormField("photo_url", "A photo of her product", "text", hint="An https link that anyone can open."),
+    FormField("care_name", "Customer-care name", "text", hint="Who buyers' complaints go to."),
+    FormField("care_email", "Customer-care email", "text"),
+    FormField("ean", "Barcode number, if her pack has one", "text",
+              hint="The 8 or 13 digits under the barcode. Leave it empty if there is none."),
+)
+OPTIONAL_SHOP_FIELDS = frozenset({"ean"})
+INDIA_LATITUDES, INDIA_LONGITUDES = (6.0, 37.5), (68.0, 97.5)
+MIN_PIN_DECIMALS = 4  # about 10 metres: anything coarser is not her door
+_PIN = re.compile(r"(-?\d{1,2}\.(\d+))\s*[,\s]\s*(-?\d{1,3}\.(\d+))")
+_DAYS = re.compile(r"([1-7])(?:\s*(?:-|to)\s*([1-7]))?")
+# 9:30, 0930 or 9; never 930, which could be 9:30 or a slip, and is asked again rather than guessed.
+_TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)|([01]\d|2[0-3])([0-5]\d)|([01]?\d|2[0-3])")
+
+
+def read_shop(submitted: Mapping[str, str], now: datetime,
+              provider_id: str | None = None) -> tuple[SellerProfile | None, list[str]]:
+    """Her shop profile from the form, or None and what to fix: first each answer in its own form, then
+    ONDC's checks on the whole shop, in the catalogue's own words. `provider_id` is the id ONDC already
+    knows her shop by, kept when she saves again; a first save makes one."""
+    values: dict[str, str] = {}
+    problems: list[str] = []
+    for item in SHOP_FIELDS:
+        raw = submitted.get(item.name, "").strip()
+        if not raw and item.name in OPTIONAL_SHOP_FIELDS:
+            values[item.name] = ""
+        elif not raw or len(raw) > MAX_TEXT or _ODD_CHARACTERS.search(raw):
+            problems.append(f"{item.label}: please type it, in {MAX_TEXT} characters or fewer.")
+        else:
+            value, problem = _shop_value(item.name, raw)
+            if value is None:
+                problems.append(f"{item.label}: {problem}")
+            else:
+                values[item.name] = value
+    if not problems and values["closes_at"] <= values["opens_at"]:
+        problems.append("Closes at: it must be after the time she opens.")
+    if problems:
+        return None, problems
+    profile = _profile(values, provider_id or _new_provider_id(values["shop_name"]))
+    found = shop_problems(profile, now)
+    return (None, found) if found else (profile, [])
+
+
+def shop_answers(profile: SellerProfile) -> dict[str, str]:
+    """Her saved profile as the form shows it, so a helper corrects it instead of typing it again."""
+    shop, hours = profile.shop, profile.shop.hours
+    return {"shop_name": shop.name, "street": shop.address.street, "locality": shop.address.locality,
+            "city": shop.address.city, "state": shop.address.state, "pin_code": shop.address.pin_code,
+            "std_code": profile.std_code, "gps": shop.gps, "phone": shop.phone, "email": shop.email,
+            "days": f"{hours.day_from}-{hours.day_to}", "opens_at": f"{hours.opens_at[:2]}:{hours.opens_at[2:]}",
+            "closes_at": f"{hours.closes_at[:2]}:{hours.closes_at[2:]}",
+            "photo_url": profile.image_urls[0] if profile.image_urls else shop.symbol_url,
+            "care_name": profile.care_name, "care_email": profile.care_email, "ean": profile.ean}
+
+
+def _shop_value(name: str, raw: str) -> tuple[str | None, str]:
+    """One answer in the form ONDC wants, or None and how to type it."""
+    digits = re.sub(r"[\s-]", "", raw)
+    if name == "pin_code":
+        return (digits if re.fullmatch(r"\d{6}", digits) else None), "a PIN code has 6 digits."
+    if name == "std_code":
+        code = digits if digits.startswith("0") else f"0{digits}"
+        return (code if re.fullmatch(r"0\d{2,4}", code) else None), "type the city's STD code, such as 0863."
+    if name == "gps":
+        return _pin(raw)
+    if name == "phone":
+        local = digits[2:] if len(digits) == 12 and digits.startswith("91") else digits.removeprefix("+91")
+        sound = re.fullmatch(r"[6-9]\d{9}|0\d{10}", local)  # a mobile, or a landline with its STD code
+        return (local if sound else None), "give the shop phone as 10 digits."
+    if name == "days":
+        found = _DAYS.fullmatch(raw)
+        first, last = (int(found.group(1)), int(found.group(2) or found.group(1))) if found else (0, 0)
+        ok = found is not None and first <= last
+        return (f"{first}-{last}" if ok else None), "type the days as 1-7, or 1-6 for Monday to Saturday."
+    if name in ("opens_at", "closes_at"):
+        found = _TIME.fullmatch(raw)
+        if found is None:
+            return None, "type a 24-hour time, such as 09:00."
+        hour, minute = found.group(1) or found.group(3) or found.group(5), found.group(2) or found.group(4) or "00"
+        return f"{int(hour):02d}{minute}", ""
+    if name == "photo_url":
+        ok = re.fullmatch(r"https://[^\s/@]+\.[^\s/@]+/\S*", raw) is not None  # no user hidden before the site
+        return (raw if ok else None), "give an https link that anyone can open."
+    if name == "ean":
+        return (digits if re.fullmatch(r"\d{8}|\d{13}", digits) else None), "the barcode number has 8 or 13 digits."
+    return raw, ""
+
+
+def _pin(raw: str) -> tuple[str | None, str]:
+    found = _PIN.fullmatch(raw.strip())
+    if not found or min(len(found.group(2)), len(found.group(4))) < MIN_PIN_DECIMALS:
+        return None, "copy her location pin from the map as latitude,longitude, such as 16.306652,80.436540."
+    latitude, longitude = float(found.group(1)), float(found.group(3))
+    inside = INDIA_LATITUDES[0] <= latitude <= INDIA_LATITUDES[1] and INDIA_LONGITUDES[0] <= longitude <= INDIA_LONGITUDES[1]
+    if not inside:
+        return None, "this pin is outside India; copy latitude,longitude from the map again."
+    return f"{latitude:.6f},{longitude:.6f}", ""
+
+
+def _new_provider_id(name: str) -> str:
+    """Her shop's id on ONDC: its name in plain letters and a random tag, made once and then kept. Nothing
+    in it comes from her phone number, and a name in Telugu or Hindi letters becomes "shop"."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return f"{slug or 'shop'}-{secrets.token_hex(3)}"
+
+
+def _profile(values: Mapping[str, str], provider_id: str) -> SellerProfile:
+    name, city, state = values["shop_name"], values["city"], values["state"]
+    first, last = (int(day) for day in values["days"].split("-"))
+    shop = Shop(provider_id=provider_id, name=name,
+                symbol_url=values["photo_url"], short_desc=f"Home food by {name}",
+                long_desc=f"Home-made food by {name}, {city}, {state}.",
+                address=Address(street=values["street"], locality=values["locality"], city=city, state=state,
+                                pin_code=values["pin_code"]),
+                gps=values["gps"], phone=values["phone"], email=values["email"],
+                hours=WorkingHours(day_from=first, day_to=last, opens_at=values["opens_at"],
+                                   closes_at=values["closes_at"]))
+    return SellerProfile(seller_app=TEST_SELLER_APP, shop=shop, image_urls=(values["photo_url"],),
+                         care_name=values["care_name"], care_email=values["care_email"], ean=values["ean"],
+                         std_code=values["std_code"])
 
 
 def read_form(form: Form, submitted: Mapping[str, str], today: date) -> tuple[dict[str, str], list[str]]:

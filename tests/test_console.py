@@ -6,13 +6,16 @@ from types import MappingProxyType
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from test_runtime import MAKER, NOW, make_world, run_demo
+from test_console_forms import SHOP_FORM
+from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
 from test_server import SETTINGS
-from test_sqlite_store import sqlite_runtime
+from test_sqlite_store import raw_sql, sqlite_runtime
 
 from angatlo.agent.state import Case, Fact, Source, Stage
 from angatlo.console import Console, ConsoleServer, create_console
+from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import TemporaryError
+from angatlo.runtime.shops import TEST_SEARCH
 from angatlo.runtime.spend import SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
@@ -20,6 +23,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteIntake,
+    SqliteShops,
     SqliteSpend,
 )
 from angatlo.runtime.timers import SqliteTimers
@@ -78,10 +82,12 @@ class Desk:
         self.world.runtime = sqlite_runtime(self.world, database)
         self.cases, self.handoffs, self.audit = SqliteCaseStore(database), SqliteHandoffs(database), SqliteAudit(database)
         self.spend = SqliteSpend(database, clock=lambda: NOW)
+        self.shops = SqliteShops(database, clock=lambda: NOW)
         console = Console(handoffs=self.handoffs, cases=self.cases, audit=self.audit,
                           intake=SqliteIntake(database), timers=SqliteTimers(database),
                           guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
                           runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
+                          shops=self.shops, checker=InHouseListingChecker(self.shops.get, TEST_SEARCH, lambda: NOW),
                           clock=lambda: NOW, close_wait_seconds=wait_seconds)
         self.client = TestClient(create_console(console, PORT), base_url=HOME)
 
@@ -93,6 +99,14 @@ class Desk:
         """The hidden fields of a task's form: the secret, and the case and kind it was opened for."""
         page = self.client.get(f"/handoffs/{task_id}").text
         return dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page))
+
+    def shop_hidden(self, task_id: int) -> dict:
+        page = self.client.get(f"/handoffs/{task_id}/shop").text
+        return dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page))
+
+    def save_shop(self, task_id: int, fields: dict, hidden: dict | None = None, headers: dict | None = None):
+        form = (self.shop_hidden(task_id) if hidden is None else hidden) | fields
+        return self.client.post(f"/handoffs/{task_id}/shop", data=form, headers=headers or {}, follow_redirects=False)
 
     def close(self, task_id: int, fields: dict, hidden: dict | None = None, headers: dict | None = None):
         form = (self.form(task_id) if hidden is None else hidden) | fields
@@ -203,6 +217,70 @@ def test_a_choice_she_already_made_starts_selected(desk):
     desk.handoffs.open("c1", "resolve:veg_mark", {"item": "veg_mark"})
     page = desk.client.get(f"/handoffs/{desk.open_task()}").text
     assert re.search(r'value="veg"\s+checked', page) and not re.search(r'value="non-veg"\s+checked', page)
+
+
+def test_a_task_links_to_her_shop_profile(waiting):
+    task_id = waiting.open_task()
+    assert f'href="/handoffs/{task_id}/shop"' in waiting.client.get(f"/handoffs/{task_id}").text
+
+
+def test_her_shop_profile_is_saved_and_shown_again(waiting):
+    task_id = waiting.open_task()
+    saved = waiting.save_shop(task_id, SHOP_FORM)
+    assert saved.status_code == 303 and saved.headers["location"] == f"/handoffs/{task_id}/shop?saved=1"
+    assert waiting.shops.get(MAKER).shop.name == SHOP_FORM["shop_name"]
+    page = waiting.client.get(saved.headers["location"]).text
+    assert "Saved." in page and 'value="Lakshmi Home Foods (test)"' in page and 'value="16.306652,80.436540"' in page
+
+
+def test_a_shop_form_with_a_mistake_comes_back_and_saves_nothing(waiting):
+    task_id = waiting.open_task()
+    page = waiting.save_shop(task_id, {**SHOP_FORM, "pin_code": "52200"})
+    assert page.status_code == 400 and "PIN" in page.text and waiting.shops.get(MAKER) is None
+    assert 'value="52200"' in page.text  # what the helper typed stays, to be corrected
+
+
+@pytest.mark.parametrize(("secret", "headers"), [("wrong", {}), (None, {"Sec-Fetch-Site": "cross-site"})],
+                         ids=["wrong-secret", "cross-site"])
+def test_a_shop_form_not_from_the_console_is_refused(waiting, secret, headers):
+    task_id = waiting.open_task()
+    hidden = waiting.shop_hidden(task_id) | ({} if secret is None else {"secret": secret})
+    refused = waiting.save_shop(task_id, SHOP_FORM, hidden=hidden, headers=headers)
+    assert refused.status_code == 403 and waiting.shops.get(MAKER) is None
+
+
+def test_with_her_shop_on_file_her_listing_check_passes(desk):
+    """Step 2's aim, through the console: the check stops asking for her shop and passes her listing."""
+    finish_demo(desk.world, run_demo(desk.world))
+    desk.handoffs.open(desk.cases.load(MAKER).case_id, "listing_error", {"errors": "seller_profile"})
+    [task_id] = [task.id for task in desk.handoffs.waiting() if task.kind == "listing_error"]
+    assert "still finds: her shop profile" in desk.client.get(f"/handoffs/{task_id}/shop").text
+    desk.save_shop(task_id, SHOP_FORM)
+    assert "Her listing passes the check." in desk.client.get(f"/handoffs/{task_id}/shop").text
+
+
+def test_a_damaged_shop_profile_can_be_typed_again_and_saved_over(waiting):
+    """Review, 1 Dec: a saved profile that no longer read back gave the helper an error page and no form."""
+    task_id = waiting.open_task()
+    waiting.save_shop(task_id, SHOP_FORM)
+    raw_sql(waiting.database.path, "UPDATE shops SET body = '{\"v\": 1}'")
+    page = waiting.client.get(f"/handoffs/{task_id}/shop")
+    assert page.status_code == 200 and "could not be read" in page.text
+    assert waiting.save_shop(task_id, SHOP_FORM).status_code == 303
+    assert waiting.shops.get(MAKER).shop.name == SHOP_FORM["shop_name"]
+
+
+def test_a_shop_form_in_long_telugu_is_never_refused_as_too_large(waiting):
+    """Review, 1 Dec: each Telugu letter takes nine bytes in a posted form, past the task forms' size cap."""
+    long_telugu = {name: "అ" * 290 for name in ("shop_name", "street", "locality", "city", "state", "care_name")}
+    assert waiting.save_shop(waiting.open_task(), {**SHOP_FORM, **long_telugu}).status_code != 413
+
+
+def test_her_shop_name_is_shown_as_text_never_run(waiting):
+    task_id = waiting.open_task()
+    waiting.save_shop(task_id, {**SHOP_FORM, "shop_name": "<b>Lakshmi</b> Foods"})
+    page = waiting.client.get(f"/handoffs/{task_id}/shop").text
+    assert "<b>Lakshmi</b>" not in page and "&lt;b&gt;Lakshmi&lt;/b&gt;" in page
 
 
 def test_her_words_are_shown_as_text_never_run(desk):

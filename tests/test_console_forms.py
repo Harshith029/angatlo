@@ -1,6 +1,7 @@
 """The helper console's forms: what a helper fills in for each kind of task, and the facts it gives her case."""
+import re
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from types import MappingProxyType
 
 import pytest
@@ -8,11 +9,72 @@ from conftest import GOOD_LABEL
 
 from angatlo.agent.draft import merge
 from angatlo.agent.state import Case, Fact, Source
-from angatlo.console_forms import FOSCOS, form_for, read_form
+from angatlo.catalogue import WorkingHours
+from angatlo.console_forms import FOSCOS, form_for, read_form, read_shop
+from angatlo.runtime.shops import TEST_SELLER_APP
 from angatlo.models import Product, Status
 from angatlo.rules.label_rules import check_label
 
 TODAY = date(2026, 12, 3)
+NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
+# Her shop as a café helper would type it, with the small slips people make: spaces in the phone, five
+# decimals in the pin, a colon in the hours, and a test name.
+SHOP_FORM = {
+    "shop_name": "Lakshmi Home Foods (test)", "street": "2-14 Main Road", "locality": "Brodipet", "city": "Guntur",
+    "state": "Andhra Pradesh", "pin_code": "522001", "std_code": "0863", "gps": "16.306652, 80.43654",
+    "phone": "+91 98765 43210", "email": "lakshmi.foods@example.org", "days": "1-6", "opens_at": "9:00",
+    "closes_at": "19:30", "photo_url": "https://example.org/angatlo/mango-pickle-front.jpg",
+    "care_name": "Lakshmi", "care_email": "care@example.org", "ean": "",
+}
+
+
+def test_a_shop_form_makes_her_profile_in_the_shape_ondc_wants():
+    profile, problems = read_shop(SHOP_FORM, NOW)
+    assert problems == []
+    shop = profile.shop
+    assert (shop.gps, shop.phone, shop.hours) == ("16.306652,80.436540", "9876543210",
+                                                   WorkingHours(day_from=1, day_to=6, opens_at="0900", closes_at="1930"))
+    assert (profile.std_code, profile.image_urls, shop.symbol_url) == ("0863", (SHOP_FORM["photo_url"],),
+                                                                       SHOP_FORM["photo_url"])
+    assert re.fullmatch(r"lakshmi-home-foods-test-[0-9a-f]{6}", shop.provider_id)
+    assert profile.seller_app == TEST_SELLER_APP
+
+
+@pytest.mark.parametrize("field, value, says", [
+    ("pin_code", "52200", "PIN"),
+    ("gps", "16.3", "pin"),
+    ("gps", "51.507400, -0.127800", "India"),  # London
+    ("std_code", "abc", "STD"),
+    ("days", "8", "days"),
+    ("closes_at", "08:00", "close"),
+    ("photo_url", "http://example.org/x.jpg", "https"),
+    ("phone", "12345", "phone"),
+    ("ean", "9521234000014", "barcode"),  # a wrong check digit, found by the catalogue's own rule
+    ("shop_name", "", "shop name"),
+    ("opens_at", "100", "24-hour"),  # 1:00 or 10:00? asked again, never guessed
+    ("phone", "1234567890", "phone"),  # no Indian mobile starts with 1
+    ("photo_url", "https://user@evil.example/x.jpg", "https"),  # a user hidden in front of the site's name
+], ids=["pin", "half-a-pin", "outside-india", "std", "days", "closes-first", "plain-http", "phone", "ean-digit",
+        "no-name", "ambiguous-time", "not-a-mobile", "link-with-a-user"])
+def test_a_shop_form_with_a_mistake_says_what_to_fix(field, value, says):
+    profile, problems = read_shop({**SHOP_FORM, field: value}, NOW)
+    assert profile is None and any(says.lower() in problem.lower() for problem in problems), problems
+
+
+def test_a_shop_name_in_telugu_still_gets_a_sound_provider_id():
+    """Review, 1 Dec: a name with no English letters made the id "-92b507"."""
+    profile, problems = read_shop({**SHOP_FORM, "shop_name": "లక్ష్మి ఫుడ్స్"}, NOW)
+    assert problems == [] and re.fullmatch(r"shop-[0-9a-f]{6}", profile.shop.provider_id)
+
+
+def test_her_provider_id_is_made_at_random_and_kept_afterwards():
+    """Review, 1 Dec: a tag hashed from her phone number let anyone test a guessed number against it. ONDC
+    knows her shop by this id, so a later save keeps it, whatever her shop is called by then."""
+    first, _ = read_shop(SHOP_FORM, NOW)
+    second, _ = read_shop(SHOP_FORM, NOW)
+    assert first.shop.provider_id != second.shop.provider_id
+    renamed, _ = read_shop({**SHOP_FORM, "shop_name": "Lakshmi Pickles"}, NOW, provider_id=first.shop.provider_id)
+    assert renamed.shop.provider_id == first.shop.provider_id
 
 
 def facts_from(kind: str, submitted: dict, detail: dict | None = None) -> dict:

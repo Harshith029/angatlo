@@ -1,0 +1,107 @@
+"""Her shop profile: saved once by a café helper, read again for every listing check."""
+import json
+from dataclasses import fields, replace
+
+import pytest
+from test_runtime import MAKER, NOW, PROFILE, finish_demo, make_world, run_demo
+from test_sqlite_store import raw_sql
+
+from angatlo.agent.draft import listing_facts
+from angatlo.catalogue import Address, OrderTerms, Shop, WorkingHours
+from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, search_for
+from angatlo.runtime.ports import PermanentError
+from angatlo.runtime.shops import SAMPLE_LISTING, TEST_SEARCH, TEST_SELLER_APP, encode_profile, shop_problems
+from angatlo.runtime.sqlite_store import Database, SqliteShops
+
+# Every stored part away from its default, so the round trip cannot lean on one.
+SAVED = replace(PROFILE, seller_app=TEST_SELLER_APP, std_code="0863", shop=replace(
+    PROFILE.shop, hours=WorkingHours(day_from=1, day_to=6, opens_at="0830", closes_at="2000"),
+    terms=OrderTerms(returnable=True, return_window="P7D", cancellable=False, seller_pickup_return=True,
+                     time_to_ship="P2D", cash_on_delivery=True)))
+
+
+@pytest.fixture
+def database(tmp_path):
+    opened = Database(tmp_path / "angatlo.db")
+    yield opened
+    opened.close()
+
+
+@pytest.fixture
+def shops(database):
+    return SqliteShops(database, clock=lambda: NOW)
+
+
+def test_her_saved_profile_comes_back_as_it_was_saved(shops):
+    shops.save(MAKER, SAVED)
+    assert shops.get(MAKER) == SAVED
+
+
+def test_a_maker_no_helper_has_onboarded_has_no_profile(shops):
+    assert shops.get(MAKER) is None
+
+
+def test_saving_again_replaces_her_profile(shops):
+    shops.save(MAKER, SAVED)
+    moved = replace(SAVED, std_code="040", ean="")
+    shops.save(MAKER, moved)
+    assert shops.get(MAKER) == moved
+
+
+def test_every_field_of_her_shop_is_stored():
+    """Guards the round trip: a field added to the shop or its parts must be stored too."""
+    stored = json.loads(encode_profile(SAVED))
+    shop = stored["shop"]
+    assert set(shop) == {item.name for item in fields(Shop)}
+    assert set(shop["address"]) == {item.name for item in fields(Address)}
+    assert set(shop["hours"]) == {item.name for item in fields(WorkingHours)}
+    assert set(shop["terms"]) == {item.name for item in fields(OrderTerms)}
+    assert set(stored) - {"v", "shop"} == {item.name for item in fields(SellerProfile)} - {"seller_app", "shop"}
+
+
+def test_a_damaged_profile_is_refused_not_guessed(tmp_path):
+    path = tmp_path / "angatlo.db"
+    database = Database(path)
+    try:
+        SqliteShops(database, clock=lambda: NOW).save(MAKER, SAVED)
+        raw_sql(path, "UPDATE shops SET body = '{\"v\": 1}'")
+        with pytest.raises(PermanentError, match="shop profile"):
+            SqliteShops(database, clock=lambda: NOW).get(MAKER)
+    finally:
+        database.close()
+
+
+def test_the_seller_app_is_plainly_a_test_one():
+    """Nothing listed through it can pass for a live ONDC listing (audit, S2.6)."""
+    assert "test" in TEST_SELLER_APP.name.lower() and "not live" in TEST_SELLER_APP.long_desc.lower()
+    hosts = [url.split("/")[2] for url in (TEST_SELLER_APP.bpp_uri, TEST_SELLER_APP.symbol_url, TEST_SEARCH.bap_uri)]
+    assert all(host.endswith(".example") for host in hosts)  # a name reserved for examples, never a real site
+
+
+def test_each_check_is_a_fresh_search_for_her_own_city():
+    first, second = search_for(TEST_SEARCH, SAVED), search_for(TEST_SEARCH, SAVED)
+    assert first.city == "std:0863" and first.transaction_id != second.transaction_id
+    assert first.message_id != second.message_id
+    assert search_for(TEST_SEARCH, replace(SAVED, std_code="")).city == TEST_SEARCH.city
+
+
+def test_the_sample_listing_passes_with_a_sound_shop():
+    """Guards shop_problems: the sample must pass, so every problem it finds is the shop's own."""
+    assert InHouseListingChecker(lambda maker: SAVED, TEST_SEARCH, clock=lambda: NOW).check(MAKER, SAMPLE_LISTING) == ()
+    assert shop_problems(SAVED, NOW) == []
+
+
+def test_a_shop_problem_is_said_in_the_catalogues_own_words():
+    wrong = replace(SAVED, shop=replace(SAVED.shop, gps="16.3,80.4"))
+    assert shop_problems(wrong, NOW) == ["Share the shop's location pin again; it needs six decimal places."]
+
+
+def test_her_saved_profile_lets_her_listing_pass_the_check(shops):
+    """Step 2's aim: with her shop on file, the check stops asking for a profile and passes her listing."""
+    world = make_world()
+    finish_demo(world, run_demo(world))
+    facts = listing_facts(world.case(MAKER))
+    checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock=lambda: NOW)
+    assert checker.check(MAKER, facts) == ("seller_profile",)
+    shops.save(MAKER, SAVED)
+    assert checker.check(MAKER, facts) == ()

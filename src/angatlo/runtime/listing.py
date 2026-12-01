@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
 from angatlo.catalogue import (
     Catalogue,
@@ -45,6 +46,13 @@ class SellerProfile:
     care_name: str
     care_email: str
     ean: str = ""  # the 8 or 13 digits under her pack's barcode; empty when it has none, as for most makers
+    std_code: str = ""  # her city's STD code, such as 0863 for Guntur: a buyer app's search names her city by it
+
+
+def search_for(template: SearchRequest, profile: SellerProfile) -> SearchRequest:
+    """A fresh search, as a buyer app's full-catalogue refresh for her city would send it: new ids each time."""
+    city = f"std:{profile.std_code}" if profile.std_code else template.city
+    return replace(template, transaction_id=str(uuid4()), message_id=str(uuid4()), city=city)
 
 
 def _slug(text: str) -> str:
@@ -132,7 +140,7 @@ class InHouseListingChecker:
         if profile is None:
             return (NO_PROFILE,)
         try:
-            envelope = on_search_for(listing, profile, self._search, self._clock())
+            envelope = on_search_for(listing, profile, search_for(self._search, profile), self._clock())
         except ValueError as error:
             return (str(error),)
         return tuple(issue.path for issue in validate_on_search(envelope))

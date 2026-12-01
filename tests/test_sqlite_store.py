@@ -211,9 +211,25 @@ def test_retired_keys_survive_a_restart(path):
     again.close()
 
 
+def test_a_version_1_database_is_upgraded_in_place_and_keeps_her_case(path):
+    """The live database of 1 Dec is version 1: it gains the shops table and keeps every case."""
+    first = Database(path)
+    saved = SqliteCaseStore(first, clock=lambda: NOW).save(Case(case_id="c1", maker_id=MAKER, stage=Stage.PHOTOS), 0)
+    first.close()
+    raw_sql(path, "DROP TABLE shops")
+    raw_sql(path, "UPDATE schema_version SET version = 1")
+    upgraded = Database(path)
+    try:
+        assert upgraded.rows("SELECT version FROM schema_version") == [(2,)]
+        assert upgraded.rows("SELECT COUNT(*) FROM shops") == [(0,)]
+        assert SqliteCaseStore(upgraded, clock=lambda: NOW).load(MAKER) == saved
+    finally:
+        upgraded.close()
+
+
 def test_a_database_from_another_version_is_refused_and_left_unlocked(path):
     Database(path).close()
-    raw_sql(path, "UPDATE schema_version SET version = 2")
+    raw_sql(path, "UPDATE schema_version SET version = 99")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with pytest.raises(PermanentError, match="another version"):

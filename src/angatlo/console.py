@@ -32,14 +32,23 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from angatlo.agent.draft import listing_facts
 from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import topic
 from angatlo.agent.state import Case
-from angatlo.console_forms import Form, form_for, read_form
+from angatlo.console_forms import SHOP_FIELDS, Form, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
-from angatlo.runtime.ports import ServiceError
+from angatlo.runtime.listing import NO_PROFILE
+from angatlo.runtime.ports import ListingChecker, ServiceError
 from angatlo.runtime.spend import INDIA, SpendGuard
-from angatlo.runtime.sqlite_store import Handoff, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteIntake
+from angatlo.runtime.sqlite_store import (
+    Handoff,
+    SqliteAudit,
+    SqliteCaseStore,
+    SqliteHandoffs,
+    SqliteIntake,
+    SqliteShops,
+)
 from angatlo.runtime.timers import SqliteTimers
 
 LOG = logging.getLogger(__name__)
@@ -49,6 +58,8 @@ TEMPLATES = Path(__file__).parent / "templates"
 SAME_SITE_FETCHES = ("same-origin", "none")  # Sec-Fetch-Site values a form from this console can carry
 HIDDEN_ORIGIN = "null"  # the Origin a browser sends when it will not say where a request came from
 MAX_FORM_BYTES = 16_000  # the largest form, nutrition, is well under 1 KB
+SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes in a posted form
+UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
 START_WAIT_SECONDS = 5.0
 STOP_WAIT_SECONDS = 10.0
@@ -85,6 +96,8 @@ class Console:
     runtime: HelperResolver
     queue: Worker
     daily_rupees: Decimal
+    shops: SqliteShops
+    checker: ListingChecker  # the bot's own listing check, run again to show her listing after a save
     clock: Callable[[], datetime]
     close_wait_seconds: float = CLOSE_WAIT_SECONDS
 
@@ -135,17 +148,57 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task.", status_code=404)
         return page(request, "task.html", **_task_context(console, found))
 
-    @app.post("/handoffs/{handoff_id}/resolve")
-    async def resolve(request: Request, handoff_id: int) -> Response:
+    async def guarded_form(request: Request, max_bytes: int = MAX_FORM_BYTES) -> dict[str, str] | Response:
+        """The posted form, once it is known to come from this console's own page; else the refusal."""
         if not _same_site(request, origins):  # checked before the body is even read
             return _refused()
         declared = request.headers.get("content-length", "")
-        if not declared.isdigit() or int(declared) > MAX_FORM_BYTES:
+        if not declared.isdigit() or int(declared) > max_bytes:
             return PlainTextResponse("The form is too large.", status_code=413)
         submitted = {key: value for key, value in (await request.form()).items() if isinstance(value, str)}
         if not hmac.compare_digest(submitted.get("secret", "").encode(), secret.encode()):
             return _refused()
+        return submitted
+
+    @app.post("/handoffs/{handoff_id}/resolve")
+    async def resolve(request: Request, handoff_id: int) -> Response:
+        submitted = await guarded_form(request)
+        if isinstance(submitted, Response):
+            return submitted
         return await asyncio.to_thread(close_task, request, handoff_id, submitted)
+
+    @app.get("/handoffs/{handoff_id}/shop", response_class=HTMLResponse)
+    def shop(request: Request, handoff_id: int, saved: int = 0) -> Response:
+        found = console.handoffs.get(handoff_id)
+        maker = _maker_of(console, found) if found else ""
+        if found is None or not maker:
+            return PlainTextResponse("No such task, or no maker on it.", status_code=404)
+        try:
+            profile = console.shops.get(maker)
+        except ServiceError as error:  # the form still opens, so a helper can type it again and save over it
+            LOG.warning("saved shop profile unreadable", extra={"error": type(error).__name__})
+            return page(request, "shop.html", **_shop_context(console, found, {}, [UNREADABLE_SHOP]))
+        values = shop_answers(profile) if profile else {}
+        return page(request, "shop.html", **_shop_context(console, found, values, saved=bool(saved)))
+
+    @app.post("/handoffs/{handoff_id}/shop")
+    async def save_shop(request: Request, handoff_id: int) -> Response:
+        submitted = await guarded_form(request, SHOP_FORM_BYTES)
+        if isinstance(submitted, Response):
+            return submitted
+        return await asyncio.to_thread(store_shop, request, handoff_id, submitted)
+
+    def store_shop(request: Request, handoff_id: int, submitted: Mapping[str, str]) -> Response:
+        found = console.handoffs.get(handoff_id)
+        maker = _maker_of(console, found) if found else ""
+        if found is None or not maker:
+            return PlainTextResponse("No such task, or no maker on it.", status_code=404)
+        profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
+        if profile is None:
+            return page(request, "shop.html", 400, **_shop_context(console, found, submitted, problems))
+        console.shops.save(maker, profile)
+        LOG.info("shop profile saved", extra={"task": handoff_id})
+        return RedirectResponse(f"/handoffs/{handoff_id}/shop?saved=1", status_code=303)
 
     def close_task(request: Request, handoff_id: int, submitted: Mapping[str, str]) -> Response:
         found = console.handoffs.get(handoff_id)
@@ -309,6 +362,42 @@ def _row(console: Console, task: Handoff) -> dict[str, str]:
     maker = case.maker_id if case else task.detail.get("maker_id", "")
     return {"id": str(task.id), "topic": _heading(task.kind), "maker": _masked(maker),
             "stage": case.stage.value if case else "no case yet", "opened": _local(task.opened_at)}
+
+
+def _kept_provider_id(console: Console, maker: str) -> str | None:
+    """The id ONDC knows her shop by, from her saved profile; None when she has none, or it cannot be read."""
+    try:
+        saved = console.shops.get(maker)
+    except ServiceError:
+        return None
+    return saved.shop.provider_id if saved else None
+
+
+def _maker_of(console: Console, task: Handoff) -> str:
+    case = console.cases.find(task.case_id)
+    return case.maker_id if case else task.detail.get("maker_id", "")
+
+
+def _shop_context(console: Console, task: Handoff, values: Mapping[str, str], problems: list[str] | tuple[str, ...] = (),
+                  saved: bool = False) -> dict[str, Any]:
+    return {"task": task, "fields": SHOP_FIELDS, "values": dict(values), "problems": problems, "saved": saved,
+            "check": _listing_check(console, task)}
+
+
+def _listing_check(console: Console, task: Handoff) -> str:
+    """Her listing through the bot's own check, as it stands now: what a helper's save has changed."""
+    case = console.cases.find(task.case_id)
+    if case is None:
+        return "She has no case yet, so there is no listing to check."
+    try:
+        found = console.checker.check(case.maker_id, listing_facts(case))
+    except ServiceError as error:
+        LOG.warning("console listing check failed", extra={"error": type(error).__name__})
+        return "Her listing could not be checked just now."
+    if not found:
+        return "Her listing passes the check."
+    words = ["her shop profile" if name == NO_PROFILE else name.replace("_", " ") for name in found]
+    return f"Her listing check still finds: {', '.join(dict.fromkeys(words))}."
 
 
 def _answers_so_far(form: Form, case: Case | None) -> dict[str, str]:

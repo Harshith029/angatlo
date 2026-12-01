@@ -38,6 +38,8 @@
   {% endif %}
 </div>
 
+{% if maker %}<p><a href="/handoffs/{{ task.id }}/shop">Her shop profile</a>: her shop as buyers on ONDC see it.</p>{% endif %}
+
 <h2>Her case</h2>
 <table>
   <tr><th>WhatsApp</th><td>{{ maker or "unknown" }}</td></tr>

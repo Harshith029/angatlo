@@ -38,8 +38,9 @@ from angatlo.intake import KeyedWorker
 from angatlo.models import LabelReading, Product
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
-from angatlo.runtime.listing import NO_PROFILE
+from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import Media, PermanentError, ServiceError
+from angatlo.runtime.shops import TEST_SEARCH
 from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
@@ -50,6 +51,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteIntake,
     SqliteMeter,
     SqliteRetiredKeys,
+    SqliteShops,
     SqliteSpend,
     default_path,
     utc_now,
@@ -73,14 +75,6 @@ class NotYetRenderer:
         raise PermanentError("the label image is not built yet")
 
 
-class NoProfilesYet:
-    """Seller profiles are not stored yet, so each listing check answers as InHouseListingChecker does for
-    a shop no café helper has onboarded, and the core hands it to a helper."""
-
-    def check(self, maker_id: str, listing: Mapping[str, str]) -> tuple[str, ...]:
-        return (NO_PROFILE,)
-
-
 class NotYetSubmitter:
     """Sending listings to an ONDC seller app is not built yet. Submitting fails, and a helper takes over."""
 
@@ -97,6 +91,8 @@ class Bot:
     handoffs: SqliteHandoffs
     cases: SqliteCaseStore
     audit: SqliteAudit
+    shops: SqliteShops
+    checker: InHouseListingChecker
     closers: tuple[Callable[[], None], ...]
 
     def close(self) -> None:
@@ -116,15 +112,17 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     voice = GuardedVoice(sarvam, guard)
     timers = SqliteTimers(database, clock=lambda: clock().timestamp())
     cases, handoffs, audit = SqliteCaseStore(database, clock), SqliteHandoffs(database, clock), SqliteAudit(database, clock)
+    shops = SqliteShops(database, clock)
+    checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock)  # her shop as a café helper saved it
     services = Services(
         messenger=whatsapp, stt=voice, tts=voice, translator=voice, photo_quality=PhotoCheck(),
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
-        renderer=NotYetRenderer(), checker=NoProfilesYet(), submitter=NotYetSubmitter(),
+        renderer=NotYetRenderer(), checker=checker, submitter=NotYetSubmitter(),
         store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
         meter=SqliteMeter(database, clock),
     )
     return Bot(runtime=Runtime(services, clock=clock), journal=SqliteIntake(database, clock), timers=timers,
-               guard=guard, handoffs=handoffs, cases=cases, audit=audit,
+               guard=guard, handoffs=handoffs, cases=cases, audit=audit, shops=shops, checker=checker,
                closers=(whatsapp.close, sarvam.close, reader.close))
 
 
@@ -133,6 +131,7 @@ def console_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> ConsoleServ
     her own queue."""
     console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, intake=bot.journal, timers=bot.timers,
                       guard=bot.guard, runtime=bot.runtime, queue=queue, daily_rupees=settings.sarvam_daily_rupees,
+                      shops=bot.shops, checker=bot.checker,
                       clock=utc_now)
     return ConsoleServer(create_console(console, settings.console_port), settings.console_port)
 

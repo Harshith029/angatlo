@@ -314,6 +314,16 @@ The submission's key is `hash(case, label, price)`, so the same submission can n
 | `answer` | What the helper found |
 | `opened_at`, `resolved_at` | Times |
 
+### `shops`: her shop for ONDC (built, schema version 2)
+
+| Column | Meaning |
+|---|---|
+| `maker_id` | Primary key: her WhatsApp id |
+| `body` | Her shop profile as JSON: name, address and PIN, her city's STD code, location pin, phone, email, opening days and hours, order terms, one photo link, customer care, and the barcode number if any |
+| `updated_at` | When a café helper last saved it |
+
+A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start.
+
 ### `usage`: every paid API call
 
 | Column | Meaning |
