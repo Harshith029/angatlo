@@ -34,14 +34,15 @@ def shops(database):
     return SqliteShops(database, clock=lambda: NOW)
 
 
-def with_case(database: Database, maker: str = MAKER) -> None:
-    """Her case on file: a shop profile is kept only while she has one."""
-    SqliteCaseStore(database).save(Case(f"case-{maker}", maker), 0)
+def with_case(database: Database, maker: str = MAKER, case_id: str = "") -> str:
+    """Her case on file, and its id: a shop profile is saved only for the case its task belongs to."""
+    case_id = case_id or f"case-{maker}"
+    SqliteCaseStore(database).save(Case(case_id, maker), 0)
+    return case_id
 
 
 def test_her_saved_profile_comes_back_as_it_was_saved(database, shops):
-    with_case(database)
-    assert shops.save(MAKER, SAVED) is True
+    assert shops.save(MAKER, with_case(database), SAVED) is True
     assert shops.get(MAKER) == SAVED
 
 
@@ -55,9 +56,8 @@ def test_deleting_her_case_deletes_her_shop_profile_and_no_one_elses(database, s
     world.runtime = sqlite_runtime(world, database)
     phone = Phone(world)
     phone.text("hi")
-    with_case(database, OTHER_MAKER)
-    shops.save(MAKER, SAVED)
-    shops.save(OTHER_MAKER, SAVED)
+    shops.save(MAKER, SqliteCaseStore(database).load(MAKER).case_id, SAVED)
+    shops.save(OTHER_MAKER, with_case(database, OTHER_MAKER), SAVED)
     phone.text("please delete my data")
     phone.tap("DEL:yes")
     assert shops.get(MAKER) is None
@@ -66,17 +66,26 @@ def test_deleting_her_case_deletes_her_shop_profile_and_no_one_elses(database, s
 
 def test_a_save_after_her_case_is_deleted_saves_nothing(database, shops):
     """Review, 1 Dec: a helper's save that began before she deleted her case wrote her profile back."""
-    with_case(database)
+    case_id = with_case(database)
     SqliteCaseStore(database).purge(MAKER)
-    assert shops.save(MAKER, SAVED) is False
+    assert shops.save(MAKER, case_id, SAVED) is False
+    assert shops.get(MAKER) is None
+
+
+def test_a_save_for_her_deleted_case_saves_nothing_even_once_she_starts_a_new_one(database, shops):
+    """Review, 1 Dec: her number alone let an old save restore what she had deleted, once she wrote again."""
+    deleted = with_case(database)
+    SqliteCaseStore(database).purge(MAKER)
+    with_case(database, case_id="her-new-case")
+    assert shops.save(MAKER, deleted, SAVED) is False
     assert shops.get(MAKER) is None
 
 
 def test_saving_again_replaces_her_profile(database, shops):
-    with_case(database)
-    shops.save(MAKER, SAVED)
+    case_id = with_case(database)
+    shops.save(MAKER, case_id, SAVED)
     moved = replace(SAVED, std_code="040", ean="")
-    shops.save(MAKER, moved)
+    shops.save(MAKER, case_id, moved)
     assert shops.get(MAKER) == moved
 
 
@@ -95,8 +104,7 @@ def test_a_damaged_profile_is_refused_not_guessed(tmp_path):
     path = tmp_path / "angatlo.db"
     database = Database(path)
     try:
-        with_case(database)
-        SqliteShops(database, clock=lambda: NOW).save(MAKER, SAVED)
+        SqliteShops(database, clock=lambda: NOW).save(MAKER, with_case(database), SAVED)
         raw_sql(path, "UPDATE shops SET body = '{\"v\": 1}'")
         with pytest.raises(PermanentError, match="shop profile"):
             SqliteShops(database, clock=lambda: NOW).get(MAKER)
@@ -136,6 +144,5 @@ def test_her_saved_profile_lets_her_listing_pass_the_check(database, shops):
     facts = listing_facts(world.case(MAKER))
     checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock=lambda: NOW)
     assert checker.check(MAKER, facts) == ("seller_profile",)
-    with_case(database)
-    shops.save(MAKER, SAVED)
+    shops.save(MAKER, with_case(database), SAVED)
     assert checker.check(MAKER, facts) == ()

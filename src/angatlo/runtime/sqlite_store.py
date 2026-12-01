@@ -426,14 +426,15 @@ class SqliteShops:
         except ValueError as error:
             raise PermanentError(f"SQLite: {error}") from error
 
-    def save(self, maker_id: str, profile: SellerProfile) -> bool:
-        """Save her profile, or nothing when she has no case here; True if it was saved.
+    def save(self, maker_id: str, case_id: str, profile: SellerProfile) -> bool:
+        """Save her profile for the case the helper's task belongs to; True if it was saved.
 
-        A profile is kept only while her case is: deleting her case deletes it in the same step
-        (SqliteCaseStore.purge). Her case is checked under the write lock, so a helper's save that began
-        before that delete cannot bring her profile back after it."""
+        A profile is kept only while that case is still hers: deleting her case deletes it in the same step
+        (SqliteCaseStore.purge). The case is checked under the write lock, so a helper's save that began
+        before the delete cannot bring her profile back, not even once she has started a new case."""
         with self._db.transaction() as connection:
-            if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ?", (maker_id,)).fetchall():
+            if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ? AND case_id = ?",
+                                      (maker_id, case_id)).fetchall():
                 return False
             connection.execute("INSERT INTO shops (maker_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (maker_id) "
                                "DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",

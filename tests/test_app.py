@@ -216,8 +216,8 @@ def test_the_bot_checks_listings_against_the_shop_profiles_helpers_saved(tmp_pat
         bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
         try:
             assert bot.checker.check(MAKER, {}) == ("seller_profile",)
-            bot.cases.save(Case("c1", MAKER), 0)  # a profile is kept only while she has a case
-            bot.shops.save(MAKER, SAVED)
+            bot.cases.save(Case("c1", MAKER), 0)  # a profile is saved only for her case
+            bot.shops.save(MAKER, "c1", SAVED)
             assert bot.checker.check(MAKER, {}) == ("name",)  # her shop is on file, so her own facts are checked
         finally:
             bot.close()

@@ -61,7 +61,7 @@ MAX_FORM_BYTES = 16_000  # the largest form, nutrition, is well under 1 KB
 SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes in a posted form
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
-NO_CASE_SHOP = "She has no case here now, so her shop profile was not saved."
+NO_CASE_SHOP = "The case for this task is no longer here, so her shop profile was not saved."
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
 START_WAIT_SECONDS = 5.0
 STOP_WAIT_SECONDS = 10.0
@@ -197,13 +197,13 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task, or no maker on it.", status_code=404)
         try:
             profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
-            saved = profile is not None and console.shops.save(maker, profile)
+            saved = profile is not None and console.shops.save(maker, found.case_id, profile)
         except TemporaryError as error:  # saving now could give her shop a new ONDC id: save nothing
             LOG.warning("shop profile not saved", extra={"error": type(error).__name__})
             return page(request, "shop.html", 503, **_shop_context(console, found, submitted, [BUSY_SHOP]))
         if profile is None:
             return page(request, "shop.html", 400, **_shop_context(console, found, submitted, problems))
-        if not saved:  # she deleted her case while this was being saved, so her profile stays deleted
+        if not saved:  # her case was deleted while this was being saved, so her profile stays deleted
             return page(request, "shop.html", 409, **_shop_context(console, found, submitted, [NO_CASE_SHOP]))
         LOG.info("shop profile saved", extra={"task": handoff_id})
         return RedirectResponse(f"/handoffs/{handoff_id}/shop?saved=1", status_code=303)

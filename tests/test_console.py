@@ -288,13 +288,17 @@ def test_a_busy_database_never_gives_her_shop_a_new_ondc_id(waiting, monkeypatch
         kept_id, SHOP_FORM["shop_name"])
 
 
-def test_a_shop_save_that_meets_her_delete_halfway_saves_nothing(waiting, monkeypatch):
-    """Review, 1 Dec: a save that read her task before she deleted her case wrote her profile back after it."""
+@pytest.mark.parametrize("writes_again", [False, True], ids=["case-gone", "new-case-started"])
+def test_a_shop_save_that_meets_her_delete_halfway_saves_nothing(waiting, monkeypatch, writes_again):
+    """Review, 1 Dec: a save that read her task before she deleted her case wrote her profile back after it,
+    even once she had written again and so had a new case."""
     task_id = waiting.open_task()
     hidden, reading = waiting.shop_hidden(task_id), waiting.shops.get
 
     def deleted_meanwhile(maker):
         waiting.cases.purge(MAKER)  # her "delete my data" lands while the helper's save is under way
+        if writes_again:
+            waiting.cases.save(Case("her-new-case", MAKER), 0)
         return reading(maker)
 
     monkeypatch.setattr(waiting.shops, "get", deleted_meanwhile)
