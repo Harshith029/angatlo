@@ -239,7 +239,7 @@ class Runtime:
         elif isinstance(command, ValidateListing):
             return self._validate(case, command)
         elif isinstance(command, SubmitListing):
-            return self._submit(command)
+            return self._submit(case, command)
         elif isinstance(command, OpenHandoff):
             self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
         elif isinstance(command, StartTimer):
@@ -307,10 +307,11 @@ class Runtime:
         except ServiceError as error:
             return ValidatorDown(type(error).__name__)
 
-    def _submit(self, command: SubmitListing) -> Event:
+    def _submit(self, case: Case, command: SubmitListing) -> Event:
         try:
-            return Submitted(self._s.submitter.submit(command.idempotency_key, command.listing))
-        except ServiceError as error:
+            return Submitted(self._s.submitter.submit(case.maker_id, command.idempotency_key, command.listing))
+        except ServiceError as error:  # the core hands her listing to a café helper
+            LOG.warning("listing submit failed", extra={"error": type(error).__name__})
             return SubmitFailed(type(error).__name__)
 
 

@@ -324,6 +324,19 @@ The submission's key is `hash(case, label, price)`, so the same submission can n
 
 A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start. A profile is saved only for the case of the helper's task, and only while that case is still hers: deleting her case deletes her profile in the same step, and a save that began before the delete saves nothing, even once she has started a new case.
 
+### `submissions`: her test listings (built, schema version 2)
+
+| Column | Meaning |
+|---|---|
+| `idempotency_key` | Primary key: the submission's key, a hash of her case, label and listing |
+| `reference` | The test seller app's reference, such as `TEST-20261203-1`: India's date, then that day's count |
+| `maker_id` | Her WhatsApp id |
+| `listing` | Her listing facts as JSON, exactly as she approved them at G3 |
+| `on_search` | The catalogue reply a buyer app would get for it, as JSON, checked with ONDC's rules before it is kept |
+| `submitted_at` | When it was kept |
+
+This is the test seller app's own record (`runtime/sandbox.py`) until a real seller app takes Angatlo on: nothing here is sent to ONDC, and she is told so. The same key always gets the same reference. `submission_days` keeps each day's last number, so a reference is never given out twice, even after a maker deletes hers. Like her shop profile, a test listing is kept only while she has a case here: deleting her case deletes her test listings in the same step. Both tables are new, so the file stays at version 2.
+
 ### `usage`: every paid API call
 
 | Column | Meaning |

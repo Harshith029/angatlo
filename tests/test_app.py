@@ -23,13 +23,13 @@ from angatlo.app import (
     InstanceLock,
     JsonLines,
     NotYetRenderer,
-    NotYetSubmitter,
     Plain,
     build,
     main,
 )
 from angatlo.models import LabelReading
 from angatlo.runtime.ports import Inbound, InboundKind, PermanentError
+from angatlo.runtime.shops import SAMPLE_LISTING
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
 from angatlo.runtime.timers import TimerScheduler
 from angatlo.server import create_app
@@ -202,11 +202,27 @@ def test_past_the_daily_cap_her_photos_go_to_a_helper_and_no_ai_is_called(tmp_pa
         live.close()
 
 
-def test_the_steps_not_built_yet_hand_over_to_a_helper_instead_of_faking_it():
+def test_the_step_not_built_yet_hands_over_to_a_helper_instead_of_faking_it():
     with pytest.raises(PermanentError):
         NotYetRenderer().render(LabelReading(), None, "abc")
-    with pytest.raises(PermanentError):
-        NotYetSubmitter().submit("key", {})
+
+
+def test_the_bot_keeps_each_approved_listing_in_the_test_seller_app(tmp_path):
+    """Step 3: the stand-in that refused every submission is gone, and nothing goes to ONDC."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())), clock=Clock())
+        try:
+            with pytest.raises(PermanentError, match="shop profile"):
+                bot.submitter.submit(MAKER, "key", SAMPLE_LISTING)
+            bot.cases.save(Case("c1", MAKER), 0)  # her shop and her test listings are kept only with her case
+            bot.shops.save(MAKER, "c1", SAVED)
+            assert bot.submitter.submit(MAKER, "key", SAMPLE_LISTING) == "TEST-20261203-1"
+            assert bot.submitter.submit(MAKER, "key", SAMPLE_LISTING) == "TEST-20261203-1"  # a retry
+        finally:
+            bot.close()
+    finally:
+        database.close()
 
 
 def test_the_bot_checks_listings_against_the_shop_profiles_helpers_saved(tmp_path):

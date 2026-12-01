@@ -152,8 +152,11 @@ class FakeSubmitter:
 
     def __init__(self) -> None:
         self._references: dict[str, str] = {}
+        self.fail_with: Exception | None = None
 
-    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str:
+    def submit(self, maker_id: str, idempotency_key: str, listing: Mapping[str, str]) -> str:
+        if self.fail_with is not None:
+            raise self.fail_with
         return self._references.setdefault(idempotency_key, f"SANDBOX-{len(self._references) + 1}")
 
 

@@ -1,5 +1,6 @@
 """Angatlo's storage: one SQLite file for cases, the inbox, the intake journal, the audit log, usage,
-the spend ledger, handoffs, timers and the label reader's retired job keys.
+the spend ledger, handoffs, timers, shop profiles, the test seller app's listings and the label reader's
+retired job keys.
 
 - The file lives outside OneDrive, whose syncing locks a busy file: %LOCALAPPDATA%\\Angatlo\\angatlo.db.
 - WAL mode, so reading never blocks writing. Every thread has its own connection, and a write waits
@@ -29,12 +30,14 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from angatlo.agent.india_time import india_date
 from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.runtime.shops import TEST_SELLER_APP, decode_profile, encode_profile
+from angatlo.runtime.strict_json import as_mapping, as_text
 
 LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 2  # 2 added the shops table on 1 Dec; a version 1 file is upgraded in place at start
@@ -64,6 +67,12 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
         maker_id TEXT NOT NULL, name TEXT NOT NULL, due_at REAL NOT NULL, PRIMARY KEY (maker_id, name))""",
     "CREATE TABLE IF NOT EXISTS retired_keys (key TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS shops (maker_id TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    # The test seller app's listings. New tables only, so no new version: an older copy simply ignores them.
+    """CREATE TABLE IF NOT EXISTS submissions (
+        idempotency_key TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, maker_id TEXT NOT NULL,
+        listing TEXT NOT NULL, on_search TEXT NOT NULL, submitted_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS submissions_by_maker ON submissions (maker_id)",
+    "CREATE TABLE IF NOT EXISTS submission_days (day TEXT PRIMARY KEY, last INTEGER NOT NULL)",
 )
 _INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
 _PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -233,12 +242,13 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and in the same step all else kept under her number: her waiting timers and her
-        shop profile, with her address, location pin and phone."""
+        """Her case goes, and in the same step all else kept under her number: her waiting timers, her shop
+        profile (her address, location pin and phone) and the test listings she approved."""
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
 
 
 class SqliteInbox:
@@ -442,6 +452,71 @@ class SqliteShops:
         return True
 
 
+@dataclass(frozen=True)
+class Submission:
+    reference: str
+    maker_id: str = field(repr=False)
+    listing: Mapping[str, str] = field(repr=False)  # exactly what she approved at G3
+    on_search: Mapping[str, Any] = field(repr=False)  # the catalogue reply kept for it
+    submitted_at: str = ""
+
+
+class SqliteSubmissions:
+    """What the test seller app keeps: each listing she approved at G3, under its idempotency key, with the
+    on_search reply built from it. References run through each day in India (TEST-20261203-1 onwards) and are
+    never given out twice, even after a maker deletes hers."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def reference_for(self, idempotency_key: str, maker_id: str) -> str | None:
+        found = self._db.rows(_KEPT_REFERENCE, (idempotency_key, maker_id))
+        return str(found[0][0]) if found else None
+
+    def add(self, idempotency_key: str, maker_id: str, listing: Mapping[str, str],
+            on_search: Mapping[str, Any]) -> str:
+        """Keep a submission and return its new reference; one kept under this key already keeps its own.
+
+        Like her shop profile, a test listing is kept only while her case is: her case is checked under the
+        write lock, and deleting her case deletes her test listings in the same step."""
+        try:
+            kept_listing = json.dumps(dict(listing), ensure_ascii=False, sort_keys=True)
+            kept_reply = json.dumps(dict(on_search), ensure_ascii=False)
+        except (TypeError, ValueError) as error:
+            raise PermanentError(f"SQLite: the submission cannot be stored ({type(error).__name__})") from error
+        now = self._clock()
+        day = india_date(now).isoformat()
+        with self._db.transaction() as connection:
+            found = connection.execute(_KEPT_REFERENCE, (idempotency_key, maker_id)).fetchall()
+            if found:
+                return str(found[0][0])
+            if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ?", (maker_id,)).fetchall():
+                raise PermanentError("SQLite: her case is no longer here, so her listing was not kept")
+            connection.execute("INSERT INTO submission_days (day, last) VALUES (?, 1) "
+                               "ON CONFLICT (day) DO UPDATE SET last = last + 1", (day,))
+            [(number,)] = connection.execute("SELECT last FROM submission_days WHERE day = ?", (day,)).fetchall()
+            reference = f"TEST-{day.replace('-', '')}-{number}"
+            connection.execute(
+                "INSERT INTO submissions (idempotency_key, reference, maker_id, listing, on_search, submitted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (idempotency_key, reference, maker_id, kept_listing, kept_reply, _stamp(now)))
+        return reference
+
+    def get(self, reference: str) -> Submission | None:
+        found = self._db.rows("SELECT maker_id, listing, on_search, submitted_at FROM submissions WHERE reference = ?",
+                              (reference,))
+        if not found:
+            return None
+        maker_id, listing, on_search, submitted_at = found[0]
+        try:
+            kept = {name: as_text(value) for name, value in as_mapping(json.loads(listing)).items()}
+            reply = as_mapping(json.loads(on_search))
+        except (TypeError, ValueError, RecursionError) as error:
+            raise PermanentError(f"SQLite: a kept submission does not read back ({type(error).__name__})") from error
+        return Submission(reference, maker_id, MappingProxyType(kept), MappingProxyType(reply), submitted_at)
+
+
 class SqliteRetiredKeys:
     """The Sarvam label reader's retired job keys, kept across restarts (label_reader_sarvam.SavedKeys)."""
 
@@ -480,6 +555,8 @@ def _stamp(moment: datetime) -> str:
 
 
 _HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"
+# Her own submission under this key: a key is never matched across makers.
+_KEPT_REFERENCE = "SELECT reference FROM submissions WHERE idempotency_key = ? AND maker_id = ?"
 
 
 def _handoff(row: tuple[Any, ...]) -> Handoff:

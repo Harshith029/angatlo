@@ -115,7 +115,7 @@ class ListingChecker(Protocol):
 
 
 class ListingSubmitter(Protocol):
-    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str: ...  # the seller app's reference
+    def submit(self, maker_id: str, idempotency_key: str, listing: Mapping[str, str]) -> str: ...  # its reference
 
 
 class CaseStore(Protocol):

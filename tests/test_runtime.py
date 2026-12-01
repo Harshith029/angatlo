@@ -26,7 +26,15 @@ from angatlo.catalogue import FoodMark, seller_code
 from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
 from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, catalogue_item, on_search_for
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, TemporaryError, Transcript
+from angatlo.runtime.ports import (
+    ConflictError,
+    Inbound,
+    InboundKind,
+    Media,
+    PermanentError,
+    TemporaryError,
+    Transcript,
+)
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 MAKER = "919800000001"
@@ -294,6 +302,18 @@ def test_a_failed_label_read_is_logged_by_its_error_before_it_is_read_again(capl
     [line] = [record for record in caplog.records if record.getMessage() == "label read failed"]
     assert (line.error, line.photos) == ("TemporaryError", 1)
     assert world.reader.calls == [("p2",), ("p2",)]
+
+
+def test_a_refused_submission_is_logged_by_its_error_and_handed_to_a_helper(caplog):
+    world = make_world()
+    world.submitter.fail_with = PermanentError("the test seller app refused it")
+    phone = run_demo(world)
+    with caplog.at_level(logging.WARNING, logger="angatlo.runtime.engine"):
+        finish_demo(world, phone)
+    [line] = [record for record in caplog.records if record.getMessage() == "listing submit failed"]
+    assert line.error == "PermanentError"
+    assert [handoff[1] for handoff in world.handoffs.opened] == ["verify_fssai", "listing_error"]
+    assert world.case(MAKER).submission_ref is None
 
 
 def test_today_means_indias_date_after_midnight_in_india():

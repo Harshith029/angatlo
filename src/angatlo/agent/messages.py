@@ -68,10 +68,13 @@ MESSAGES = MappingProxyType({
     "checking_listing": "I am now checking your online listing against ONDC's rules.",
     "validator_down": "The ONDC checker is not answering. I will try again in a minute.",
     "listing_needs_fix": "The listing check found a problem with {problem}. Let us fix it.",
-    "listing_passes": "Your listing passes ONDC's checks. Shall I submit it to the seller app?",
+    # Until a real seller app takes Angatlo on, her listing is kept as a test listing: she is told so plainly.
+    "listing_passes": ("Your listing passes ONDC's checks. Shall I submit it as a test listing? It will not go "
+                       "live on ONDC yet."),
     "later_ok": "Okay. Press Submit when you are ready.",
-    "submitting": "Submitting your listing now.",
-    "submitted": "Done! Your listing is submitted in test mode (reference {reference}).",
+    "submitting": "Submitting your test listing now.",
+    "submitted": ("Done! Your test listing is saved (reference {reference}). It is not live on ONDC, so buyers "
+                  "cannot see it yet."),
     # data and closing
     "confirm_delete": "Do you want me to delete everything about your case? This cannot be undone.",
     "kept": "Okay, nothing was deleted.",
