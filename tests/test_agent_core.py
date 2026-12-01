@@ -333,8 +333,9 @@ def test_the_label_summary_reads_right_for_any_count():
 def test_she_hears_the_label_is_being_read_before_the_reading_starts():
     """The reading takes up to a minute, and the runtime carries out commands in order."""
     _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"))
-    kinds = [type(command).__name__ for command in commands if isinstance(command, (Say, ReadLabel))]
-    assert kinds.index("Say") < kinds.index("ReadLabel") and said(commands)[-1] == "reading"
+    told = next(i for i, command in enumerate(commands) if isinstance(command, Say) and command.message == "reading")
+    read = next(i for i, command in enumerate(commands) if isinstance(command, ReadLabel))
+    assert told < read
 
 
 def test_a_retake_reads_only_her_new_photos_and_keeps_what_was_read_before():
