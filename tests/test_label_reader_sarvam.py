@@ -10,8 +10,16 @@ from mock_http import Recorder
 from PIL import Image
 from test_label_reader import SAMBAR_REPLY
 
-from angatlo.adapters.label_reader import INSTRUCTIONS, reading_schema
-from angatlo.adapters.label_reader_sarvam import RetiredKeys, SarvamLabelReader, SarvamReaderConfig, zip_pages
+from angatlo.adapters.label_reader import INSTRUCTIONS, ReadingError, reading_schema
+from angatlo.adapters.label_reader_sarvam import (
+    RetiredKeys,
+    SarvamLabelReader,
+    SarvamReaderConfig,
+    reading_from_sarvam,
+    request_setup,
+    zip_pages,
+)
+from angatlo.models import Additive
 from angatlo.runtime.ports import Media, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteRetiredKeys
 
@@ -155,6 +163,106 @@ def test_only_confidence_fields_count_and_nesting_past_the_schema_is_ignored(cap
     reader, _, _ = sarvam(SUBMITTED, DONE, reply)
     assert reader.read([FRONT]).unreadable == ()
     assert "confidence check did not run" in caplog.text
+
+
+SHAKY_FSSAI = {"result": SAMBAR_REPLY, "annotations": {"fssai_number": {"confidence": 0.31, "sources": []}}}
+
+
+def test_the_reply_is_given_as_sarvam_sent_it_so_the_bake_off_can_keep_it():
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(confidence={"fssai_number": 0.31}))
+    reply = reader.read_reply([FRONT])
+    assert reply == SHAKY_FSSAI  # the fields and their confidences, and nothing else of the job
+    assert json.loads(json.dumps(reply)) == reply  # saved as it is
+
+
+def test_a_kept_reply_gives_the_reading_the_reader_gives():
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(confidence={"fssai_number": 0.31}))
+    assert reading_from_sarvam(SHAKY_FSSAI) == reader.read([FRONT])
+
+
+def test_a_kept_reply_is_judged_by_the_confidence_rule_it_is_given():
+    assert reading_from_sarvam(SHAKY_FSSAI).unreadable == ("fssai",)
+    assert reading_from_sarvam(SHAKY_FSSAI, min_confidence=0.3).fssai_number == "20123456789012"
+
+
+def test_a_kept_reply_that_holds_no_reading_is_refused():
+    with pytest.raises(ReadingError):
+        reading_from_sarvam({"result": "oops", "annotations": {}})
+
+
+def note(confidence: float) -> dict:
+    return {"confidence": confidence, "sources": []}
+
+
+def test_a_part_left_empty_has_nothing_to_misread_so_its_zero_does_not_count():
+    """As Sarvam sent label-04's additives in the bake-off: no name, and that empty name rated 0."""
+    additives = [{"functional_class": "Preservative", "name": None, "ins": "211"}]
+    reply = {"result": SAMBAR_REPLY | {"additives": additives},
+             "annotations": {"additives": [{"functional_class": note(1), "name": note(0), "ins": note(1)}]}}
+    reading = reading_from_sarvam(reply)
+    assert reading.additives == (Additive("Preservative", "", "211"),) and reading.unreadable == ()
+
+
+def test_an_unsure_list_entry_is_forgiven_when_a_sure_entry_repeats_it():
+    """Sarvam copies a list once per photo it is on: a shaky copy of an entry read surely elsewhere adds nothing."""
+    ingredients = ["Green Mango", "Chilli Powder", "Salt", "Green Mango", "Chili Powder", "Salt"]
+    reply = {"result": SAMBAR_REPLY | {"ingredients": ingredients},
+             "annotations": {"ingredients": [note(1), note(1), note(1), note(1), note(0.286), note(1)]}}
+    reading = reading_from_sarvam(reply)
+    assert reading.unreadable == ()
+    assert reading.ingredients == ("Green Mango", "Chilli Powder", "Salt", "Green Mango", "Salt")  # the sure copy stays
+
+
+@pytest.mark.parametrize("field, entries, unreadable", [
+    ("ingredients", ["Acidity regulator (INS 330)", "Acidity regulator (INS 380)"], ("ingredients",)),
+    ("additives", [{"functional_class": "Acidity regulator", "name": "", "ins": "330"},
+                   {"functional_class": "Acidity regulator", "name": "", "ins": "380"}], ("additives",)),
+])
+def test_an_unsure_entry_with_other_numbers_is_not_a_copy(field, entries, unreadable):
+    notes = [note(1), note(0.3)] if field == "ingredients" else [
+        {"functional_class": note(1), "ins": note(1)}, {"functional_class": note(1), "ins": note(0.3)}]
+    reply = {"result": SAMBAR_REPLY | {field: entries}, "annotations": {field: notes}}
+    assert reading_from_sarvam(reply).unreadable == unreadable
+
+
+def test_an_entry_with_nothing_in_it_has_nothing_to_misread():
+    nothing = {"functional_class": "", "name": None, "ins": ""}
+    reply = {"result": SAMBAR_REPLY | {"additives": [nothing]}, "annotations": {"additives": [note(0)]}}
+    reading = reading_from_sarvam(reply)
+    assert reading.additives == () and reading.unreadable == ()
+
+
+@pytest.mark.parametrize("sure, unsure", [("Rice flour", "Wheat flour"),
+                                          ("Coriander", "Mixed spices (Cumin, Clove, Mustard)")])
+def test_an_unsure_list_entry_that_nothing_repeats_still_makes_the_list_unreadable(sure, unsure):
+    reply = {"result": SAMBAR_REPLY | {"ingredients": [sure, unsure]},
+             "annotations": {"ingredients": [note(1), note(0.286)]}}
+    reading = reading_from_sarvam(reply)
+    assert reading.ingredients == () and reading.unreadable == ("ingredients",)
+
+
+@pytest.mark.parametrize("result, annotations, unreadable", [
+    ({"ingredients": "Coriander, Red chilli, Toor dal"},  # one string, but a note for each entry
+     {"ingredients": [note(1), note(0.2), note(1)]}, ("ingredients",)),
+    ({}, {"additives[3].ins": note(0.1)}, ("additives",)),  # an entry the result does not have
+    ({}, {"batch": [note(0.9), note(0.2)]}, ("batch",)),  # notes for a list, a text in the result
+    ({}, {"batch[0]": note(0.2)}, ("batch",)),
+    ({}, {"ingredients": [[note(0.9)], [note(0.2)]]}, ("ingredients",)),  # nested deeper than the result
+])
+def test_a_confidence_with_no_value_to_line_up_with_still_counts(result, annotations, unreadable):
+    """Only a part seen to be empty is let off: when the reply does not line up, the confidence counts."""
+    reply = {"result": SAMBAR_REPLY | result, "annotations": annotations}
+    assert reading_from_sarvam(reply).unreadable == unreadable
+
+
+def test_a_list_rated_only_as_a_whole_is_judged_as_a_whole():
+    reply = {"result": SAMBAR_REPLY, "annotations": {"ingredients": note(0.3), "fssai_number": note(0.9)}}
+    assert reading_from_sarvam(reply).unreadable == ("ingredients",)
+
+
+def test_the_setup_leaves_out_the_confidence_rule_because_it_is_applied_after_the_read():
+    stricter = SarvamReaderConfig(api_key="test-key", min_confidence=0.8)
+    assert request_setup(CONFIG) == request_setup(stricter) and "confidence" not in request_setup(CONFIG)
 
 
 def test_a_job_that_read_only_some_pages_gives_no_reading():

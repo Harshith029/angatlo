@@ -9,6 +9,7 @@ import pytest
 from test_label_reader import SAMBAR_REPLY
 
 from angatlo.adapters.label_reader import reading_from_reply
+from angatlo.adapters.label_reader_sarvam import reading_from_sarvam
 from angatlo.cli import bakeoff
 from angatlo.cli.bakeoff import Outcome, main
 from angatlo.cli.reader_keys import ReaderKeys
@@ -17,6 +18,7 @@ from angatlo.runtime.ports import TemporaryError
 from angatlo.settings import ConfigError
 
 SAMBAR = reading_from_reply(SAMBAR_REPLY)  # a complete label: every rule passes for a spice mix
+SHAKY_FSSAI = {"result": SAMBAR_REPLY, "annotations": {"fssai_number": {"confidence": 0.31, "sources": []}}}
 
 
 class Scripted:
@@ -35,6 +37,16 @@ class Scripted:
 
     def labels_read(self) -> list[str]:
         return [ids[0].split("/")[0] for ids in self.seen]
+
+
+class Replying(Scripted):
+    """A reader like Sarvam's, which also gives its reply as sent: the bake-off keeps the reply."""
+
+    def read(self, photos):
+        raise AssertionError("a reader that gives its reply should be asked for the reply")
+
+    def read_reply(self, photos):
+        return super().read(photos)
 
 
 def never():
@@ -135,6 +147,41 @@ def test_saved_readings_are_scored_again_without_new_calls(tmp_path):
     grade(folder, {})  # the graders fix their sheet: nothing is flagged after all
     main(["run", str(folder)], factories={"sarvam": never})
     assert "| sarvam | 1 of 1 | 0 | 0 of 0 | 0 of 15 | 100% | 0 |" in report(folder)
+
+
+def test_a_kept_reply_is_scored_again_under_a_new_confidence_rule_without_a_new_read(tmp_path, monkeypatch):
+    folder = ready(tmp_path, "label-01")  # every item fine
+    main(["run", str(folder)], factories={"sarvam": lambda: Replying({"label-01": SHAKY_FSSAI})})
+    saved = json.loads((folder / "readings-sarvam.json").read_text(encoding="utf-8"))
+    assert saved["labels"]["label-01"]["reply"] == SHAKY_FSSAI
+    assert "| sarvam | 1 of 1 | 0 | 0 of 0 | 1 of 15 |" in report(folder)  # the shaky FSSAI number is a false alarm
+    monkeypatch.setattr(bakeoff, "FROM_REPLY", {"sarvam": lambda reply: reading_from_sarvam(reply, min_confidence=0.3)})
+    main(["run", str(folder)], factories={"sarvam": never})
+    assert "| sarvam | 1 of 1 | 0 | 0 of 0 | 0 of 15 | 100% | 0 |" in report(folder)
+
+
+def test_kept_replies_survive_a_later_run_that_reads_another_label(tmp_path):
+    folder = ready(tmp_path, "label-01", "label-02")
+    replies = {"label-01": SHAKY_FSSAI, "label-02": SHAKY_FSSAI}
+    main(["run", str(folder)], factories={"sarvam": lambda: Replying(replies)})
+    (folder / "label-02" / "2-side.jpg").write_bytes(b"\xff\xd8a clearer retake")
+    again = Replying(replies)
+    main(["run", str(folder)], factories={"sarvam": lambda: again})
+    saved = json.loads((folder / "readings-sarvam.json").read_text(encoding="utf-8"))
+    assert again.labels_read() == ["label-02"]
+    assert all(entry["reply"] == SHAKY_FSSAI for entry in saved["labels"].values())
+
+
+def test_a_damaged_saved_reply_falls_back_to_its_saved_reading_without_a_new_read(tmp_path, capsys):
+    folder = ready(tmp_path, "label-01")
+    main(["run", str(folder)], factories={"sarvam": lambda: Replying({"label-01": SHAKY_FSSAI})})
+    path = folder / "readings-sarvam.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["labels"]["label-01"]["reply"] = {"result": "damaged"}
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    main(["run", str(folder)], factories={"sarvam": never})
+    assert "| sarvam | 1 of 1 | 0 | 0 of 0 | 1 of 15 |" in report(folder)
+    assert "label-01: its saved reply could not be read again" in capsys.readouterr().out
 
 
 def test_only_labels_whose_photos_changed_are_read_again(tmp_path):
