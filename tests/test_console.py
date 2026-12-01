@@ -362,3 +362,65 @@ def test_a_form_for_a_task_that_changed_is_refused(waiting):
     hidden = waiting.form(task_id) | {"case": "another-case"}
     page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     assert page.status_code == 409 and len(waiting.handoffs.waiting()) == 1
+
+
+class Bunching:
+    """Holds the first close it is given; the second arrives before it ran, then both run in order, as when
+    a helper clicks twice while the bot is busy with her messages."""
+
+    def __init__(self) -> None:
+        self.held = None
+
+    def submit(self, key, task):
+        if self.held is None:
+            self.held = task
+            return True
+        self.held()
+        task()
+        return True
+
+
+class Recording:
+    """A runtime that only notes which kinds of task reached her case."""
+
+    def __init__(self) -> None:
+        self.kinds: list[str] = []
+
+    def resolve_handoff(self, maker_id, kind, facts):
+        self.kinds.append(kind)
+
+
+def test_a_second_click_queued_behind_the_first_gets_its_answer_at_once(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        desk = Desk(database, queue=Bunching(), wait_seconds=1.0)
+        run_demo(desk.world)
+        task_id = desk.open_task()
+        hidden = desk.form(task_id)
+        first = desk.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)  # held: still being handled
+        assert first.headers["location"] == f"/?sent={task_id}"
+        second = desk.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)  # runs both: the first closes it
+        assert second.headers["location"] == f"/?closed={task_id}"  # answered at once, not after the wait
+        assert desk.handoffs.waiting() == []
+    finally:
+        database.close()
+
+
+def test_an_out_of_date_task_never_answers_a_newer_one_of_its_kind(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        recording = Recording()
+        desk = Desk(database, runtime=recording)
+        desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"listing_error"})), 0)
+        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
+        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # her case opened it again
+        older, newer = (task.id for task in desk.handoffs.waiting())
+        stale = desk.close(older, {})
+        assert stale.headers["location"] == f"/?superseded={older}"
+        assert recording.kinds == []  # her case was not told anything from the old page
+        assert [task.id for task in desk.handoffs.waiting()] == [newer]
+        assert "out of date" in desk.client.get(f"/?superseded={older}").text
+        assert desk.close(newer, {}).headers["location"] == f"/?closed={newer}"
+        assert recording.kinds == ["listing_error"] and desk.handoffs.waiting() == []
+    finally:
+        database.close()

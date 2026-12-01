@@ -2,6 +2,8 @@
 {% block main %}
 {% if closed %}
 <p class="note">{% if already %}That task was already closed.{% else %}Closed. Her case has moved on.{% endif %}</p>
+{% elif superseded %}
+<p class="note">That task was out of date: a newer one of the same kind is waiting for her case. The old one is closed without changing her case. Open the newer one below.</p>
 {% elif sent %}
 <p class="note">Sent to her case. It is still being handled: reload in a minute to see the task leave the list.</p>
 {% endif %}
