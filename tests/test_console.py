@@ -332,9 +332,11 @@ def test_closing_a_task_leaves_open_the_new_one_her_case_opened_meanwhile(tmp_pa
         database.close()
 
 
-def test_a_close_whose_audit_note_fails_is_still_reported_closed(waiting, monkeypatch):
+@pytest.mark.parametrize("failure", [TemporaryError("SQLite: SQLITE_BUSY"), RuntimeError("a bug in the audit")],
+                         ids=["database-busy", "anything-else"])
+def test_a_close_whose_audit_note_fails_is_still_reported_closed(waiting, monkeypatch, failure):
     def broken(case_id, kind, name):
-        raise TemporaryError("SQLite: SQLITE_BUSY")
+        raise failure
 
     monkeypatch.setattr(waiting.audit, "record", broken)
     task_id = waiting.open_task()

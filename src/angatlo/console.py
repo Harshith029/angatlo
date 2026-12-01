@@ -91,6 +91,7 @@ class _Outcome:
     error: str = ""  # the error type when it failed
     case_updated: bool = False  # her case took the helper's answer, even if the task was not then marked closed
     superseded: bool = False  # a newer task of the same kind was waiting, so this one closed without an answer
+    closed: bool = False  # its rows are closed: whatever fails after that, the close stands
 
 
 def create_console(console: Console, port: int) -> FastAPI:
@@ -164,7 +165,7 @@ def create_console(console: Console, port: int) -> FastAPI:
                 console, found, ["The bot is busy. Try again in a minute."], submitted))
         if not outcome.done.wait(console.close_wait_seconds):
             return RedirectResponse(f"/?sent={handoff_id}", status_code=303)
-        if outcome.error:
+        if outcome.error and not outcome.closed:  # an error after the rows closed is logged, not shown as a failure
             problem = (f"Her case was updated, but the task could not be marked closed ({outcome.error}). Try again: "
                        "her case will not take the answer twice." if outcome.case_updated else
                        f"It could not be closed ({outcome.error}). Nothing was saved: try again.")
@@ -266,6 +267,7 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
         outcome.case_updated = True
     if not console.handoffs.close(covered):
         return
+    outcome.closed = True
     try:
         console.audit.record(task.case_id, "helper", f"closed:{task.kind}")
     except ServiceError as error:  # the task is closed; only its line in her timeline is missing
