@@ -21,7 +21,7 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Stage
+from angatlo.agent.state import Case, Stage
 from angatlo.catalogue import FoodMark, seller_code
 from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
@@ -294,6 +294,14 @@ def test_a_failed_label_read_is_logged_by_its_error_before_it_is_read_again(capl
     [line] = [record for record in caplog.records if record.getMessage() == "label read failed"]
     assert (line.error, line.photos) == ("TemporaryError", 1)
     assert world.reader.calls == [("p2",), ("p2",)]
+
+
+def test_today_means_indias_date_after_midnight_in_india():
+    """At 1:30 am in India on 4 Dec it is still 3 Dec in UTC, the bot's clock: her "today" is 4 Dec."""
+    world = FakeWorld(clock=lambda: datetime(2026, 12, 3, 20, 0, tzinfo=UTC))
+    world.store.save(Case(case_id="c9", maker_id=MAKER, stage=Stage.ASKING, pending="q_packing_date"), 0)
+    world.runtime.handle(Inbound("wamid.T", MAKER, InboundKind.TEXT, text="today"))
+    assert world.case(MAKER).proposed == "2026-12-04"
 
 
 def test_each_turn_logs_where_her_case_moved_by_names_only(caplog):

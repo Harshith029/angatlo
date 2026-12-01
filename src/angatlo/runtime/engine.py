@@ -48,6 +48,7 @@ from angatlo.agent.events import (
     ValidateListing,
     ValidatorDown,
 )
+from angatlo.agent.india_time import india_date
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.questions import QUESTIONS
 from angatlo.agent.state import Case, Stage
@@ -221,7 +222,7 @@ class Runtime:
 
     def _text_event(self, case: Case, text: str) -> TextIn:
         question = QUESTIONS.get(case.pending) if case.pending else None
-        answer = self._s.parser.parse(text, question, self._clock().date())
+        answer = self._s.parser.parse(text, question, india_date(self._clock()))  # her "today" is India's
         return TextIn(text=text, answer=answer, intent=self._s.parser.intent(text))
 
     # ---------- commands to the outside world ----------

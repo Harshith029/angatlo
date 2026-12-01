@@ -34,6 +34,7 @@ MESSAGES = MappingProxyType({
     "ask_mrp": "What is the MRP, the maximum price, in rupees?",
     "ask_care": "Which phone number or email should customers use for complaints?",
     "ask_batch": "What is the batch number of this lot? Or press New batch and I will make one.",
+    "batch_made": "Your batch number is {batch}. I will print it on your label.",
     "ask_packing_date": "On which date did you pack this batch?",
     "ask_shelf_basis": "How do you know how long it stays good?",
     "ask_shelf_days": "How many days does it stay good?",
@@ -46,7 +47,7 @@ MESSAGES = MappingProxyType({
     "ask_annual_sales": "Roughly how much do you sell in a year, in rupees?",
     "ask_other_states": "Do you want to sell to buyers in other states?",
     "ask_gst_registered": "Do you have GST registration?",
-    "readback": "I heard: {value}. Is that correct?",
+    "readback": "I understood: {value}. Is that correct?",  # fits a typed answer and a voice note alike
     "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
     "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",
     # helpers and waiting

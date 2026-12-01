@@ -91,6 +91,24 @@ def test_a_nutrition_value_must_be_a_plain_amount(value):
     assert facts == {} and problems[0].startswith("Energy")
 
 
+@pytest.mark.parametrize("kind", ["resolve:additives", "resolve:batch"])
+def test_a_form_never_asks_the_helper_to_press_her_buttons(kind):
+    """The WhatsApp questions say "press None" or "press New batch"; a web form has no such buttons."""
+    assert all("press" not in field.label + field.hint for field in form_for(kind, {}).fields)
+
+
+@pytest.mark.parametrize("typed", ["new", "naya", "కొత్త"])
+def test_a_typed_new_is_never_saved_as_her_batch_number(typed):
+    """Only her own "New batch" button makes a number. Typed by a helper, "new" would be printed as the batch."""
+    facts, problems = read_form(form_for("resolve:batch", {}), {"batch": typed}, TODAY)
+    assert facts == {} and problems
+    assert facts_from("resolve:batch", {"batch": "PK-07"}) == {"batch": "PK-07"}
+
+
+def test_none_still_means_she_adds_no_additive():
+    assert facts_from("resolve:additives", {"additives": "none"}) == {"additives": "none"}
+
+
 def test_a_shelf_life_test_records_its_basis_and_days():
     assert facts_from("shelf_life_test", {"shelf_life_basis": "lab", "shelf_life_days": "90"}) == {
         "shelf_life_basis": "lab", "shelf_life_days": "90"}

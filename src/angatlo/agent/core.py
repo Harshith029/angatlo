@@ -39,6 +39,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.hashing import short
+from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import topic
 from angatlo.agent.planner import (
     StepResult,
@@ -219,7 +220,7 @@ def _readback(question: Question, value: str) -> Say:
 def _choice_value(case: Case, question: Question, choice: Choice, now: datetime, policy: Policy) -> tuple[str, Source]:
     if question.id == "q_batch" and choice.value == "new":
         code = BATCH_CODES.get(case.fact("category") or "", "AN")
-        return f"{code}-{now:%y%m%d}-1", Source.ANGATLO
+        return f"{code}-{india_date(now):%y%m%d}-1", Source.ANGATLO  # the day it was made, in India
     if question.id == "q_storage" and choice.value == "yes":
         return policy.default_storage, Source.ANGATLO
     if question.id == "q_allergens" and choice.value == "yes":
@@ -233,7 +234,10 @@ def _chose(case: Case, question: Question, choice: Choice, now: datetime, policy
     if choice.follow_up:
         return ask(case, choice.follow_up, policy)
     value, source = _choice_value(case, question, choice, now, policy)
-    return advance(with_fact(case, question.field, value, source), policy)
+    moved = advance(with_fact(case, question.field, value, source), policy)
+    if question.id == "q_batch" and choice.value == "new":  # she keeps the number for her own records
+        return StepResult(moved.case, (_say("batch_made", batch=value), *moved.commands))
+    return moved
 
 
 def _answered(case: Case, question: Question, value: str, now: datetime, policy: Policy) -> StepResult:

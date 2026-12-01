@@ -35,6 +35,13 @@ DONE_TASKS = MappingProxyType({
     "listing_error": "Her online listing failed its check (see the details). Fix it, then mark this done to check again.",
 })
 HINTS = MappingProxyType({Kind.DATE: "Day/month/year, such as 1/12/2026.", Kind.NUMBER: "A number, such as 120."})
+# The helper's wording for the two questions whose WhatsApp wording points at her buttons: (label, hint).
+CONSOLE_LABELS = MappingProxyType({
+    "q_additives": ("Her additives, each by its class with its name or INS number", "Type none if she adds none."),
+    "q_batch": ("Her batch number for this lot", "Type the number she uses. Only her own New batch button makes one."),
+})
+# Typed answers that stand for a button only the bot acts on: saved as they are, "new" would be printed as her batch.
+BOT_ONLY_ANSWERS = MappingProxyType({"q_batch": ("new",)})
 _PARSER = RuleAnswerParser()
 _ODD_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _PLAIN_AMOUNT = re.compile(r"\d{1,5}(?:\.\d{1,2})?")
@@ -124,8 +131,8 @@ def _fields_for(questions: tuple[Question, ...]) -> tuple[FormField, ...]:
     fields = []
     for question in questions:
         if question.kind != Kind.CHOICE:
-            fields.append(FormField(question.field, MESSAGES[question.prompt], "question", question=question.id,
-                                    hint=HINTS.get(question.kind, "")))
+            label, hint = CONSOLE_LABELS.get(question.id, (MESSAGES[question.prompt], HINTS.get(question.kind, "")))
+            fields.append(FormField(question.field, label, "question", question=question.id, hint=hint))
             continue
         plain = tuple((c.value, MESSAGES[c.title]) for c in question.choices if not (c.handoff or c.follow_up))
         if plain:
@@ -145,8 +152,10 @@ def _read(item: FormField, raw: str, today: date) -> tuple[str | None, str]:
     if item.kind == "nutrient":
         return _amount(raw), "type a plain amount, such as 2.5."
     if item.kind == "question":
-        return (_PARSER.parse(raw, QUESTIONS[item.question], today),
-                f"the bot could not read that. {item.hint or 'Type it plainly.'}")
+        value = _PARSER.parse(raw, QUESTIONS[item.question], today)
+        if value in BOT_ONLY_ANSWERS.get(item.question, ()):
+            return None, item.hint  # read, but not hers to save: only her own button acts on it
+        return value, f"the bot could not read that. {item.hint or 'Type it plainly.'}"
     return raw, ""
 
 

@@ -1,6 +1,6 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -177,6 +177,39 @@ def test_a_question_she_has_not_answered_is_always_asked_again():
     first = step(read_and_categorised(), TextIn(text="hmm"), NOW)
     second = step(first.case, TextIn(text="hmm"), NOW + timedelta(seconds=1))
     assert said(first.commands) and said(second.commands)
+
+
+def asked_for_batch():
+    return replace(read_and_categorised(), stage=Stage.ASKING, pending="q_batch", proposed=None)
+
+
+def test_she_is_told_the_batch_number_made_for_her():
+    """Live test, 1 Dec: "New batch" moved on to the next question without saying the number it made."""
+    _, commands = run(asked_for_batch(), ButtonIn("A:q_batch:new"))
+    told = next(c for c in commands if isinstance(c, Say) and c.message == "batch_made")
+    assert told.params["batch"] == "SP-261203-1"
+
+
+def test_a_batch_made_after_midnight_in_india_carries_indias_date():
+    """At 1:30 am in India on 4 Dec it is still 3 Dec in UTC, the bot's clock."""
+    result = step(asked_for_batch(), ButtonIn("A:q_batch:new"), datetime(2026, 12, 3, 20, 0, tzinfo=UTC))
+    assert result.case.fact("batch") == "SP-261204-1"
+
+
+def test_a_typed_answer_is_not_read_back_as_heard():
+    """Live test, 1 Dec: typed answers came back as "I heard: ...". The read-back fits typed and spoken alike."""
+    assert "heard" not in MESSAGES["readback"]
+
+
+def test_she_is_not_asked_about_additives_her_ingredients_already_named():
+    """Live test, 1 Dec: she listed "acidity regulator INS 260" and "preservative INS 211" in her ingredients,
+    then was asked "Do you add any preservative, colour or other additive?" all the same."""
+    unread = replace(SAMBAR, ingredients=(), additives=(), unreadable=("ingredients", "additives"))
+    case = replace(read_and_categorised(), reading=unread, retakes=DEFAULT_POLICY.max_retakes,
+                   stage=Stage.ASKING, pending="q_ingredients", proposed=None)
+    case, commands = run(case, answer("Coriander, chilli, acidity regulator INS 330, preservative INS 211"),
+                         ButtonIn("RB:yes"))
+    assert case.pending != "q_additives" and "ask_additives" not in said(commands)
 
 
 def test_the_storage_line_is_quoted_without_a_stray_full_stop():

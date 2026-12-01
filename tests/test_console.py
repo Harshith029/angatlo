@@ -187,6 +187,24 @@ def test_bad_input_comes_back_with_its_problem_and_closes_nothing(waiting):
     assert len(waiting.handoffs.waiting()) == 1
 
 
+def test_a_correction_form_starts_with_her_answer_and_mentions_no_buttons(desk):
+    """Live test, 1 Dec: the additives form said "or press None", which a web form has no button for, and
+    started empty, so the helper had to type her whole answer again."""
+    desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"resolve:additives"}),
+                         facts=MappingProxyType({"additives": Fact("preservative INS 211", Source.MAKER)})), 0)
+    desk.handoffs.open("c1", "resolve:additives", {"item": "additives"})
+    page = desk.client.get(f"/handoffs/{desk.open_task()}").text
+    assert "press None" not in page and 'value="preservative INS 211"' in page
+
+
+def test_a_choice_she_already_made_starts_selected(desk):
+    desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"resolve:veg_mark"}),
+                         facts=MappingProxyType({"veg_mark": Fact("veg", Source.MAKER)})), 0)
+    desk.handoffs.open("c1", "resolve:veg_mark", {"item": "veg_mark"})
+    page = desk.client.get(f"/handoffs/{desk.open_task()}").text
+    assert re.search(r'value="veg"\s+checked', page) and not re.search(r'value="non-veg"\s+checked', page)
+
+
 def test_her_words_are_shown_as_text_never_run(desk):
     sneaky = "<script>alert(1)</script>"
     desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"maker_asked"}),

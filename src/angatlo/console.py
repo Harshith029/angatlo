@@ -32,8 +32,10 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import topic
-from angatlo.console_forms import form_for, read_form
+from angatlo.agent.state import Case
+from angatlo.console_forms import Form, form_for, read_form
 from angatlo.intake import Worker
 from angatlo.runtime.ports import ServiceError
 from angatlo.runtime.spend import INDIA, SpendGuard
@@ -155,7 +157,7 @@ def create_console(console: Console, port: int) -> FastAPI:
             return page(request, "task.html", 409, **_task_context(
                 console, found, ["This task changed after the page was opened. Check it again, then save."]))
         form = form_for(found.kind, found.detail)
-        facts, problems = read_form(form, submitted, console.clock().astimezone(INDIA).date())
+        facts, problems = read_form(form, submitted, india_date(console.clock()))
         if problems:
             return page(request, "task.html", 400, **_task_context(console, found, problems, submitted))
         case, outcome = console.cases.find(found.case_id), _Outcome()
@@ -309,12 +311,20 @@ def _row(console: Console, task: Handoff) -> dict[str, str]:
             "stage": case.stage.value if case else "no case yet", "opened": _local(task.opened_at)}
 
 
+def _answers_so_far(form: Form, case: Case | None) -> dict[str, str]:
+    """Her answers so far, so a helper corrects them instead of typing them all again."""
+    if case is None:
+        return {}
+    return {item.name: value for item in form.fields if (value := case.fact(item.name)) is not None}
+
+
 def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[str, ...] = (),
                   submitted: Mapping[str, str] | None = None) -> dict[str, Any]:
     case = console.cases.find(task.case_id)
+    form = form_for(task.kind, task.detail)
     return {
-        "task": task, "topic": _heading(task.kind), "form": form_for(task.kind, task.detail),
-        "problems": problems, "submitted": dict(submitted or {}),
+        "task": task, "topic": _heading(task.kind), "form": form, "problems": problems,
+        "submitted": dict(submitted) if submitted is not None else _answers_so_far(form, case),
         "maker": case.maker_id if case else task.detail.get("maker_id", ""),
         "stage": case.stage.value if case else "no case yet", "language": (case.language if case else "") or "English",
         "detail": [(name, value) for name, value in task.detail.items() if name != "maker_id"],

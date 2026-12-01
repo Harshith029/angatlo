@@ -22,15 +22,15 @@ import logging
 import math
 import threading
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
+from angatlo.agent.india_time import INDIA
 from angatlo.models import LabelReading
 from angatlo.runtime.ports import LabelReader, Media, PermanentError, SpeechToText, TextToSpeech, Transcript, Translator
 
 LOG = logging.getLogger(__name__)
-INDIA = timezone(timedelta(hours=5, minutes=30), "IST")
 STT_PAISE_PER_CALL = 25
 TRANSLATE_PAISE_PER_1000_CHARACTERS = 200
 TTS_PAISE_PER_1000_CHARACTERS = 300

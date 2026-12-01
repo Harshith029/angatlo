@@ -52,6 +52,32 @@ def test_the_additives_she_named_in_the_live_test_pass_the_label_check():
     assert additives.status == Status.PRESENT
 
 
+def test_additives_her_ingredients_declare_count_as_her_additives():
+    """She declared each additive in her ingredients, by its class and INS number, as labels do."""
+    case = case_with({**FACTS, "category": "pickle",
+                      "ingredients": "Green mango, salt, acidity regulator INS 260, preservative INS 211"})
+    merged = merge(case)
+    assert merged.additives == (Additive("Acidity regulator", "", "260"), Additive("Preservative", "", "211"))
+    [additives] = [f for f in check_label(merged, product_of(case)) if f.key == "additives"]
+    assert additives.status == Status.PRESENT
+
+
+@pytest.mark.parametrize("ingredients, expected", [
+    ("Rice, salt, no added preservative", ()),  # a class with no name or number: she is asked, as before
+    ("Chilli, natural colour (turmeric)", ()),
+    ("Oil, emulsifier (INS 322, 471)", (Additive("Emulsifier", "", "322, 471"),)),  # one bracket, two numbers
+    ("Mango, preservative INS 211 100 ppm", (Additive("Preservative", "", "211"),)),  # an amount is no number
+], ids=["no-added", "class-with-spice", "bracketed-numbers", "amount-after-number"])
+def test_only_additives_her_ingredients_fully_declare_count_as_hers(ingredients, expected):
+    """Review, 1 Dec: an additive with no name or number skipped her question and went to a helper."""
+    assert merge(case_with({**FACTS, "ingredients": ingredients})).additives == expected
+
+
+def test_her_own_additives_answer_wins_over_her_ingredients():
+    case = case_with({**FACTS, "ingredients": "Mango, salt, preservative INS 211", "additives": "none"})
+    assert merge(case).additives == ()
+
+
 def test_her_facts_complete_the_label_so_every_rule_passes():
     case = case_with(FACTS)
     findings = check_label(merge(case), product_of(case))
