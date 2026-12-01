@@ -233,10 +233,12 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and her waiting timers with it."""
+        """Her case goes, and in the same step all else kept under her number: her waiting timers and her
+        shop profile, with her address, location pin and phone."""
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
 
 
 class SqliteInbox:

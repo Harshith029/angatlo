@@ -3,8 +3,8 @@ import json
 from dataclasses import fields, replace
 
 import pytest
-from test_runtime import MAKER, NOW, PROFILE, finish_demo, make_world, run_demo
-from test_sqlite_store import raw_sql
+from test_runtime import MAKER, NOW, PROFILE, Phone, finish_demo, make_world, run_demo
+from test_sqlite_store import raw_sql, sqlite_runtime
 
 from angatlo.agent.draft import listing_facts
 from angatlo.catalogue import Address, OrderTerms, Shop, WorkingHours
@@ -39,6 +39,20 @@ def test_her_saved_profile_comes_back_as_it_was_saved(shops):
 
 def test_a_maker_no_helper_has_onboarded_has_no_profile(shops):
     assert shops.get(MAKER) is None
+
+
+def test_deleting_her_case_deletes_her_shop_profile_and_no_one_elses(database, shops):
+    """Review, 1 Dec: "delete my data" kept her shop profile, with her address, location pin and phone."""
+    world = make_world()
+    world.runtime = sqlite_runtime(world, database)
+    shops.save(MAKER, SAVED)
+    shops.save("919800000002", SAVED)
+    phone = Phone(world)
+    phone.text("hi")
+    phone.text("please delete my data")
+    phone.tap("DEL:yes")
+    assert shops.get(MAKER) is None
+    assert shops.get("919800000002") == SAVED
 
 
 def test_saving_again_replaces_her_profile(shops):

@@ -39,7 +39,7 @@ from angatlo.agent.state import Case
 from angatlo.console_forms import SHOP_FIELDS, Form, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
 from angatlo.runtime.listing import NO_PROFILE
-from angatlo.runtime.ports import ListingChecker, ServiceError
+from angatlo.runtime.ports import ListingChecker, PermanentError, ServiceError, TemporaryError
 from angatlo.runtime.spend import INDIA, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Handoff,
@@ -60,6 +60,7 @@ HIDDEN_ORIGIN = "null"  # the Origin a browser sends when it will not say where 
 MAX_FORM_BYTES = 16_000  # the largest form, nutrition, is well under 1 KB
 SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes in a posted form
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
+BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
 START_WAIT_SECONDS = 5.0
 STOP_WAIT_SECONDS = 10.0
@@ -193,10 +194,15 @@ def create_console(console: Console, port: int) -> FastAPI:
         maker = _maker_of(console, found) if found else ""
         if found is None or not maker:
             return PlainTextResponse("No such task, or no maker on it.", status_code=404)
-        profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
+        try:
+            profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
+            if profile is not None:
+                console.shops.save(maker, profile)
+        except TemporaryError as error:  # saving now could give her shop a new ONDC id: save nothing
+            LOG.warning("shop profile not saved", extra={"error": type(error).__name__})
+            return page(request, "shop.html", 503, **_shop_context(console, found, submitted, [BUSY_SHOP]))
         if profile is None:
             return page(request, "shop.html", 400, **_shop_context(console, found, submitted, problems))
-        console.shops.save(maker, profile)
         LOG.info("shop profile saved", extra={"task": handoff_id})
         return RedirectResponse(f"/handoffs/{handoff_id}/shop?saved=1", status_code=303)
 
@@ -365,10 +371,11 @@ def _row(console: Console, task: Handoff) -> dict[str, str]:
 
 
 def _kept_provider_id(console: Console, maker: str) -> str | None:
-    """The id ONDC knows her shop by, from her saved profile; None when she has none, or it cannot be read."""
+    """The id ONDC knows her shop by, from her saved profile; None when she has none, or it is damaged past
+    reading. A busy database is not a damaged profile: that error goes up, so her id is never replaced."""
     try:
         saved = console.shops.get(maker)
-    except ServiceError:
+    except PermanentError:
         return None
     return saved.shop.provider_id if saved else None
 

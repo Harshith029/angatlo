@@ -270,6 +270,24 @@ def test_a_damaged_shop_profile_can_be_typed_again_and_saved_over(waiting):
     assert waiting.shops.get(MAKER).shop.name == SHOP_FORM["shop_name"]
 
 
+def test_a_busy_database_never_gives_her_shop_a_new_ondc_id(waiting, monkeypatch):
+    """Review, 1 Dec: a save while her saved profile could not be read for a moment gave her shop a new id."""
+    task_id = waiting.open_task()
+    waiting.save_shop(task_id, SHOP_FORM)
+    kept_id, hidden = waiting.shops.get(MAKER).shop.provider_id, waiting.shop_hidden(task_id)
+
+    def busy(maker):
+        raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    monkeypatch.setattr(waiting.shops, "get", busy)
+    page = waiting.save_shop(task_id, {**SHOP_FORM, "shop_name": "Lakshmi Foods"}, hidden=hidden)
+    assert page.status_code == 503 and "nothing was saved" in page.text
+    assert 'value="Lakshmi Foods"' in page.text  # what the helper typed stays, to save again
+    monkeypatch.undo()
+    assert (waiting.shops.get(MAKER).shop.provider_id, waiting.shops.get(MAKER).shop.name) == (
+        kept_id, SHOP_FORM["shop_name"])
+
+
 def test_a_shop_form_in_long_telugu_is_never_refused_as_too_large(waiting):
     """Review, 1 Dec: each Telugu letter takes nine bytes in a posted form, past the task forms' size cap."""
     long_telugu = {name: "అ" * 290 for name in ("shop_name", "street", "locality", "city", "state", "care_name")}
