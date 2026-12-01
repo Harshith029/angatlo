@@ -158,7 +158,8 @@ def advance(case: Case, policy: Policy) -> StepResult:
     unreadable = _unreadable_gaps(case, findings)
     if unreadable and case.retakes < policy.max_retakes:
         items = ", ".join(f.label for f in unreadable)
-        retake = replace(case, stage=Stage.PHOTOS, pending=None, retakes=case.retakes + 1)
+        retake = replace(case, stage=Stage.PHOTOS, pending=None, retakes=case.retakes + 1,
+                         photo_ids=())  # only her new photos are read, then laid over this reading
         return StepResult(retake, (Say("retake_parts", MappingProxyType({"items": items})),))
     case, opened = _open_fssai_check(case, merged)
     question = _next_label_question(case, findings)

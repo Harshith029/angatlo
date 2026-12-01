@@ -54,6 +54,7 @@ from angatlo.agent.planner import (
     summary_counts,
 )
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
+from angatlo.agent.readings import combine_readings
 from angatlo.agent.questions import QUESTIONS, Choice, Kind, Question
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 
@@ -171,13 +172,14 @@ def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
         return StepResult(added, (StartTimer(PHOTOS_SETTLED, policy.photo_debounce_seconds),))
     if isinstance(event, TimerFired) and event.name == PHOTOS_SETTLED and case.photo_ids:
         reading = replace(case, stage=Stage.READING, read_failures=0)
-        return StepResult(reading, (ReadLabel(case.photo_ids), _say("reading")))
+        return StepResult(reading, (_say("reading"), ReadLabel(case.photo_ids)))  # she hears it before the wait
     return resend(case, policy)
 
 
 def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     if isinstance(event, LabelRead):
-        read = replace(case, reading=event.reading)
+        read = replace(case, reading=event.reading if case.reading is None else
+                       combine_readings(case.reading, event.reading))  # a retake's photos settle only their parts
         planned = advance(read, policy)
         return StepResult(planned.case, (Say("summary", MappingProxyType(summary_counts(read))), *planned.commands))
     if isinstance(event, ReadFailed):

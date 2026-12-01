@@ -56,3 +56,14 @@ ITEMS: tuple[ItemSpec, ...] = (
 
 ITEM_KEYS: tuple[str, ...] = tuple(item.key for item in ITEMS)
 ITEMS_BY_KEY = MappingProxyType({item.key: item for item in ITEMS})
+
+# Which label item each field of a LabelReading belongs to. The label readers name the same items
+# (adapters/label_reader.FIELDS), and a test keeps the two in step.
+READING_FIELD_ITEMS = MappingProxyType({
+    "food_name_front": "name_front", "ingredients": "ingredients", "ingredients_text": "ingredients",
+    "nutrition_text": "nutrition", "nutrients": "nutrition", "veg_mark": "veg_mark", "additives": "additives",
+    "address_prefix": "address", "address_text": "address", "fssai_logo": "fssai", "fssai_number": "fssai",
+    "net_quantity": "net_qty", "mrp_text": "mrp", "consumer_care": "consumer_care", "batch": "batch",
+    "mfg_or_pack_date": "dates", "use_by_or_expiry": "dates", "best_before": "dates", "storage": "storage",
+    "allergen_statement": "allergens", "languages": "language",
+})

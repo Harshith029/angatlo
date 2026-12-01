@@ -1,4 +1,5 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -327,3 +328,22 @@ def test_a_timer_on_a_closed_case_is_dropped_without_a_word():
 def test_the_label_summary_reads_right_for_any_count():
     text = MESSAGES["summary"].format(total="15", fine="14", missing="1", unclear="0")
     assert "1 are" not in text and "Missing: 1" in text and "Fine: 14" in text
+
+
+def test_she_hears_the_label_is_being_read_before_the_reading_starts():
+    """The reading takes up to a minute, and the runtime carries out commands in order."""
+    _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"))
+    kinds = [type(command).__name__ for command in commands if isinstance(command, (Say, ReadLabel))]
+    assert kinds.index("Say") < kinds.index("ReadLabel") and said(commands)[-1] == "reading"
+
+
+def test_a_retake_reads_only_her_new_photos_and_keeps_what_was_read_before():
+    blurred = replace(SAMBAR, net_quantity="", unreadable=("net_qty",))
+    case, commands = run(consented(), PhotoIn("p1"), PhotoIn("p2"), TimerFired("photos_settled"), LabelRead(blurred),
+                         ButtonIn("A:q_category:spice_mix"))
+    assert case.stage == Stage.PHOTOS and case.photo_ids == () and said(commands)[-1] == "retake_parts"
+    case, commands = run(case, PhotoIn("p3"), TimerFired("photos_settled"))
+    assert ReadLabel(("p3",)) in commands  # not p1 and p2 again
+    case, _ = run(case, LabelRead(LabelReading(net_quantity="Net Wt. 200 g")))
+    assert (case.reading.net_quantity, case.reading.food_name_front) == ("Net Wt. 200 g", "Sambar Podi")
+    assert case.reading.unreadable == ()
