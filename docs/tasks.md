@@ -60,7 +60,7 @@
 - [x] Photo check (29 Nov): an unreadable, too small, too dark or blurry photo goes back in about 0.1 s, before any AI. Its thresholds are first choices from drawn test photos; tune them on the team's 20 label photos with `python -m angatlo.cli.photo_check <folder>`.
 - [x] Label readers (29 Nov): Sarvam Document AI Extract and Google Gemini behind one contract (`adapters/label_reader.py`), plus the bake-off command `python -m angatlo.cli.bakeoff` (template and run).
 - [ ] **Label reader bake-off, 2 Dec:** Sarvam Document AI Extract against Google Gemini's free tier. The winner wrongly passes fewer label items on the 5 graded photos.
-- [ ] Label renderer
+- [x] Label renderer (1 Dec: Edge through Playwright, bundled Noto fonts; drafts until the official FSSAI logo is added)
 - [ ] **First real end-to-end run on a phone, 3 Dec**
 
 ### Team does

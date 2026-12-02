@@ -208,7 +208,11 @@ Every AI provider sits behind a port. So another provider, such as Lyzr if its c
 
 **`render.py`** ([ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md))
 
-- Playwright drives Microsoft Edge (the Edge channel), with bundled Noto fonts.
+- Playwright drives Microsoft Edge (the Edge channel), with bundled Noto fonts (`label_assets/fonts`, pinned and checksummed in `label_assets/README.md`).
+- The pages come from `label_template.py`: an A6 label (105 × 148 mm) drawn as the PNG she is sent, and an A4 sheet of four drawn as the PDF she prints. Sizes follow the FSS (Labelling and Display) Regulations 2020, Reg 5(4)(c) for the veg mark, and the Legal Metrology (Packaged Commodities) Rules 2011, Rule 7(2) for letter heights.
+- Pages are served at a made-up address from the bundled files; every other request is refused, so a label never touches the internet.
+- Nutrition prints as a table. It is built from the console's "Name=value" form, or from a table the label reader copied as one line of "|"-divided cells, which is rebuilt with every original column. Text that is no clear table is printed exactly as she approved it.
+- A label that does not fit, fonts that do not load, or a missing Edge go to a café helper (`render_failed`). Until the official FSSAI logo is bundled, labels are drafts that say so.
 - It runs on its own thread, with its own Proactor event loop.
 
 **`ondc_validator.py`** ([ADR 0002](adr/0002-ondc-official-validator.md))
@@ -337,6 +341,19 @@ A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own 
 
 This is the test seller app's own record (`runtime/sandbox.py`) until a real seller app takes Angatlo on: nothing here is sent to ONDC, and she is told so. The same key always gets the same reference. `submission_days` keeps each day's last number, so a reference is never given out twice, even after a maker deletes hers. Like her shop profile, a test listing is kept only while she has a case here: deleting her case deletes her test listings in the same step. Both tables are new, so the file stays at version 2.
 
+### `labels`: her drawn labels (built, schema version 2)
+
+| Column | Meaning |
+|---|---|
+| `maker_id`, `label_hash` | Primary key: her WhatsApp id, and the hash of the corrected label she approves at G1 |
+| `png` | The A6 label, the picture she is sent |
+| `pdf` | The A4 sheet of four, the PDF she prints |
+| `draft` | 1 when drawn without the official FSSAI logo; such a label is drawn again once the logo is bundled |
+| `version` | The label design it was drawn with (`label_template.LABEL_VERSION`); a label from an older design is drawn again |
+| `made_at` | When it was drawn |
+
+A label is drawn once for each content, and sent from here (`runtime/labels.py`). Only her latest three are kept. Like her shop profile, a label is kept only while she has a case here: deleting her case deletes her labels in the same step. It is a new table, so the file stays at version 2.
+
 ### `usage`: every paid API call
 
 | Column | Meaning |
@@ -352,7 +369,7 @@ The cost of a case is the sum of `cost_inr` for that case.
 
 ### Files
 
-Rendered labels and other cached results also live in the runtime folder, keyed by content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)).
+Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)).
 
 ## 6. Conversation state machine
 

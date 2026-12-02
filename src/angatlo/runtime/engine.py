@@ -65,7 +65,6 @@ from angatlo.runtime.ports import (
     LabelRenderer,
     ListingChecker,
     ListingSubmitter,
-    Media,
     Messenger,
     Meter,
     PermanentError,
@@ -79,7 +78,6 @@ from angatlo.runtime.ports import (
 
 LOG = logging.getLogger(__name__)
 MAX_EVENTS_PER_TURN = 25  # a loop guard; a real turn needs fewer than ten
-LABEL_MIME_TYPES = ("image/png", "application/pdf")
 BEFORE_CONSENT = (Stage.NEW, Stage.CONSENT)
 VALIDATOR_ERROR = "validator_error"  # the validator refused the request itself; a helper looks
 
@@ -235,7 +233,7 @@ class Runtime:
         elif isinstance(command, ReadLabel):
             return self._read(case, command)
         elif isinstance(command, RenderLabel):
-            return self._render(command)
+            return self._render(case, command)
         elif isinstance(command, ValidateListing):
             return self._validate(case, command)
         elif isinstance(command, SubmitListing):
@@ -280,8 +278,10 @@ class Runtime:
         self._s.messenger.send_media(case.maker_id, voice)
 
     def _send_label(self, case: Case, command: SendLabel) -> None:
-        for media_id, mime in zip((command.png_id, command.pdf_id), LABEL_MIME_TYPES, strict=True):
-            self._quietly("send_label", lambda m=media_id, t=mime: self._s.messenger.send_media(case.maker_id, Media(m, t)))
+        """The picture, then the sheet to print: each loaded from where her label was kept and uploaded."""
+        for media_id in (command.png_id, command.pdf_id):
+            self._quietly("send_label", lambda m=media_id: self._s.messenger.send_media(
+                case.maker_id, self._s.renderer.load(case.maker_id, m)))
 
     def _read(self, case: Case, command: ReadLabel) -> Event:
         try:
@@ -292,10 +292,11 @@ class Runtime:
         self._s.meter.record(case.case_id, "label_reader", "photos", len(command.photo_ids))
         return LabelRead(reading)
 
-    def _render(self, command: RenderLabel) -> Event:
+    def _render(self, case: Case, command: RenderLabel) -> Event:
         try:
-            png, pdf = self._s.renderer.render(command.reading, command.product, command.label_hash)
-        except ServiceError as error:
+            png, pdf = self._s.renderer.render(case.maker_id, command.reading, command.product, command.label_hash)
+        except ServiceError as error:  # the core hands her label to a café helper
+            LOG.warning("label render failed", extra={"error": type(error).__name__})
             return RenderFailed(type(error).__name__)
         return Rendered(command.label_hash, png.media_id, pdf.media_id)
 

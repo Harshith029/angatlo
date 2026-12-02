@@ -107,7 +107,13 @@ class AnswerParser(Protocol):
 
 
 class LabelRenderer(Protocol):
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]: ...
+    def render(self, maker_id: str, reading: LabelReading, product: Product,
+               label_hash: str) -> tuple[Media, Media]: ...  # her label as a PNG and a PDF, by id
+    def load(self, maker_id: str, media_id: str) -> Media: ...  # a rendered file's bytes, to send her
+
+
+class LabelDrawer(Protocol):
+    def draw(self, label_page: str, sheet_page: str) -> tuple[bytes, bytes]: ...  # PNG of the label, PDF of the sheet
 
 
 class ListingChecker(Protocol):

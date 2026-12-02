@@ -22,12 +22,12 @@ from angatlo.app import (
     Bot,
     InstanceLock,
     JsonLines,
-    NotYetRenderer,
     Plain,
     build,
     main,
 )
-from angatlo.models import LabelReading
+from angatlo.adapters.render import EdgeLabelDrawer
+from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.ports import Inbound, InboundKind, PermanentError
 from angatlo.runtime.shops import SAMPLE_LISTING
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
@@ -202,9 +202,20 @@ def test_past_the_daily_cap_her_photos_go_to_a_helper_and_no_ai_is_called(tmp_pa
         live.close()
 
 
-def test_the_step_not_built_yet_hands_over_to_a_helper_instead_of_faking_it():
-    with pytest.raises(PermanentError):
-        NotYetRenderer().render(LabelReading(), None, "abc")
+def test_the_bot_draws_labels_with_edge_and_stops_edge_with_itself(tmp_path):
+    """Step 4: the stand-in that refused every label is gone. Building the bot starts no Edge."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
+        try:
+            assert isinstance(bot.renderer, LabelMaker) and isinstance(bot.drawer, EdgeLabelDrawer)
+            assert bot.drawer.close in bot.closers
+            with pytest.raises(PermanentError, match="no such label"):
+                bot.renderer.load(MAKER, "label-unknown.png")
+        finally:
+            bot.close()
+    finally:
+        database.close()
 
 
 def test_the_bot_keeps_each_approved_listing_in_the_test_seller_app(tmp_path):

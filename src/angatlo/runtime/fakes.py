@@ -34,6 +34,7 @@ class FakeMessenger:
         self.outbox: list[tuple[str, str, str, tuple[str, ...]]] = []  # (to, kind, text or mime, button ids)
         self.fail_sends_with: Exception | None = None
         self.media: dict[str, Media] = {}  # files she "sent", for tests that need real bytes (a real photo check)
+        self.sent_media: list[tuple[str, Media]] = []  # files sent to her, bytes and all
 
     def _record(self, to: str, kind: str, content: str, buttons: tuple[str, ...] = ()) -> str:
         if self.fail_sends_with is not None:
@@ -48,7 +49,9 @@ class FakeMessenger:
         return self._record(to, "buttons", body, tuple(b.id for b in buttons))
 
     def send_media(self, to: str, media: Media, caption: str = "") -> str:
-        return self._record(to, "media", media.mime_type)
+        sent = self._record(to, "media", media.mime_type)
+        self.sent_media.append((to, media))
+        return sent
 
     def fetch_media(self, media_id: str) -> Media:
         return self.media.get(media_id) or Media(media_id, "application/octet-stream", media_id.encode())
@@ -126,11 +129,14 @@ class FakeRenderer:
         self.rendered = 0
         self.fail_with: Exception | None = None
 
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
+    def render(self, maker_id: str, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
         if self.fail_with is not None:
             raise self.fail_with
         self.rendered += 1
         return Media(f"png-{self.rendered}", "image/png"), Media(f"pdf-{self.rendered}", "application/pdf")
+
+    def load(self, maker_id: str, media_id: str) -> Media:
+        return Media(media_id, "image/png" if media_id.startswith("png-") else "application/pdf")
 
 
 class FakeListingChecker:

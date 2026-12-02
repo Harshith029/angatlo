@@ -42,6 +42,7 @@ from angatlo.runtime.strict_json import as_mapping, as_text
 LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 2  # 2 added the shops table on 1 Dec; a version 1 file is upgraded in place at start
 BUSY_SECONDS = 5.0
+KEPT_LABELS = 3  # her latest drawn labels; an older one is never sent again
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
     """CREATE TABLE IF NOT EXISTS cases (
@@ -73,6 +74,10 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
         listing TEXT NOT NULL, on_search TEXT NOT NULL, submitted_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS submissions_by_maker ON submissions (maker_id)",
     "CREATE TABLE IF NOT EXISTS submission_days (day TEXT PRIMARY KEY, last INTEGER NOT NULL)",
+    # Her drawn labels (new tables only, so still version 2): the picture she is sent and the sheet she prints.
+    """CREATE TABLE IF NOT EXISTS labels (
+        maker_id TEXT NOT NULL, label_hash TEXT NOT NULL, png BLOB NOT NULL, pdf BLOB NOT NULL,
+        draft INTEGER NOT NULL, version INTEGER NOT NULL, made_at TEXT NOT NULL, PRIMARY KEY (maker_id, label_hash))""",
 )
 _INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
 _PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -243,11 +248,12 @@ class SqliteCaseStore:
 
     def purge(self, maker_id: str) -> None:
         """Her case goes, and in the same step all else kept under her number: her waiting timers, her shop
-        profile (her address, location pin and phone) and the test listings she approved."""
+        profile (her address, location pin and phone), her drawn labels and the test listings she approved."""
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM labels WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
 
 
@@ -449,6 +455,48 @@ class SqliteShops:
             connection.execute("INSERT INTO shops (maker_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (maker_id) "
                                "DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
                                (maker_id, encode_profile(profile), _stamp(self._clock())))
+        return True
+
+
+@dataclass(frozen=True)
+class KeptLabel:
+    png: bytes = field(repr=False)  # the A6 label she is sent
+    pdf: bytes = field(repr=False)  # the A4 sheet she prints
+    draft: bool = False  # drawn without the official FSSAI logo
+    version: int = 0  # the label design it was drawn with (label_template.LABEL_VERSION)
+
+
+class SqliteLabels:
+    """Her drawn labels, by her number and the label's content hash, so a label is drawn once and sent from
+    here. Only her latest few are kept. Like her shop profile, a label is kept only while she has a case
+    here: deleting her case deletes her labels in the same step (SqliteCaseStore.purge)."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def get(self, maker_id: str, label_hash: str) -> KeptLabel | None:
+        found = self._db.rows("SELECT png, pdf, draft, version FROM labels WHERE maker_id = ? AND label_hash = ?",
+                              (maker_id, label_hash))
+        if not found:
+            return None
+        png, pdf, draft, version = found[0]
+        return KeptLabel(bytes(png), bytes(pdf), bool(draft), int(version))
+
+    def save(self, maker_id: str, label_hash: str, label: KeptLabel) -> bool:
+        """Keep her label, replacing an older drawing of the same content, and only her latest few labels;
+        False, keeping nothing, without her case."""
+        with self._db.transaction() as connection:
+            if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ?", (maker_id,)).fetchall():
+                return False
+            connection.execute(
+                "INSERT INTO labels (maker_id, label_hash, png, pdf, draft, version, made_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (maker_id, label_hash) DO UPDATE SET png = excluded.png, "
+                "pdf = excluded.pdf, draft = excluded.draft, version = excluded.version, made_at = excluded.made_at",
+                (maker_id, label_hash, label.png, label.pdf, int(label.draft), label.version, _stamp(self._clock())))
+            connection.execute(
+                "DELETE FROM labels WHERE maker_id = ? AND rowid NOT IN (SELECT rowid FROM labels WHERE maker_id = ? "
+                "ORDER BY made_at DESC, rowid DESC LIMIT ?)", (maker_id, maker_id, KEPT_LABELS))
         return True
 
 

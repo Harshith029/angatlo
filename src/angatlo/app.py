@@ -9,10 +9,10 @@ Start it from the project folder with `py -3.11 -m angatlo.app`, then open the t
 - What it spends on Sarvam is capped each day (runtime/spend.py, SARVAM_DAILY_RUPEES).
 - Logs go to the console and, as JSON lines, to %LOCALAPPDATA%\\Angatlo\\logs\\angatlo.log: ids and error
   types only, never what she said, and no request URLs (Meta's media links carry signatures).
+- Her corrected label is drawn by the Microsoft Edge on this laptop (adapters/render.py, ADR 0003) and
+  kept with her case (runtime/labels.py). Until the official FSSAI logo is bundled, labels are drafts.
 - Her approved listing goes to Angatlo's test seller app on this laptop (runtime/sandbox.py), never to
   ONDC, and she is told plainly that it is a test listing.
-- Not built yet: the label image. Its stand-in below fails in a way the decision core already handles,
-  by handing her case to a café helper, so she is never sent anything fake.
 """
 from __future__ import annotations
 
@@ -32,15 +32,17 @@ import uvicorn
 
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS, RetiredKeys, SarvamLabelReader, SarvamReaderConfig
 from angatlo.adapters.photo_check import PhotoCheck
+from angatlo.adapters.render import EdgeLabelDrawer
 from angatlo.adapters.sarvam import SarvamClient
 from angatlo.adapters.whatsapp import WhatsAppClient
 from angatlo.console import Console, ConsoleServer, create_console
 from angatlo.intake import KeyedWorker
-from angatlo.models import LabelReading, Product
+from angatlo.label_template import logo_bundled
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
+from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.listing import InHouseListingChecker
-from angatlo.runtime.ports import Media, PermanentError, ServiceError
+from angatlo.runtime.ports import ServiceError
 from angatlo.runtime.sandbox import SandboxSubmitter
 from angatlo.runtime.shops import TEST_SEARCH
 from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
@@ -51,6 +53,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteHandoffs,
     SqliteInbox,
     SqliteIntake,
+    SqliteLabels,
     SqliteMeter,
     SqliteRetiredKeys,
     SqliteShops,
@@ -71,13 +74,6 @@ QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Met
 _STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
 
 
-class NotYetRenderer:
-    """The label image is not built yet. Rendering fails, and the core hands her case to a café helper."""
-
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
-        raise PermanentError("the label image is not built yet")
-
-
 @dataclass(frozen=True)
 class Bot:
     runtime: Runtime
@@ -90,6 +86,8 @@ class Bot:
     shops: SqliteShops
     checker: InHouseListingChecker
     submitter: SandboxSubmitter
+    drawer: EdgeLabelDrawer
+    renderer: LabelMaker
     closers: tuple[Callable[[], None], ...]
 
     def close(self) -> None:
@@ -112,16 +110,19 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     shops = SqliteShops(database, clock)
     checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock)  # her shop as a café helper saved it
     submitter = SandboxSubmitter(shops.get, SqliteSubmissions(database, clock), TEST_SEARCH, clock)
+    drawer = EdgeLabelDrawer()  # Edge starts with the first label, or when the server starts it early
+    renderer = LabelMaker(drawer, SqliteLabels(database, clock))
     services = Services(
         messenger=whatsapp, stt=voice, tts=voice, translator=voice, photo_quality=PhotoCheck(),
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
-        renderer=NotYetRenderer(), checker=checker, submitter=submitter,
+        renderer=renderer, checker=checker, submitter=submitter,
         store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
         meter=SqliteMeter(database, clock),
     )
     return Bot(runtime=Runtime(services, clock=clock), journal=SqliteIntake(database, clock), timers=timers,
                guard=guard, handoffs=handoffs, cases=cases, audit=audit, shops=shops, checker=checker,
-               submitter=submitter, closers=(whatsapp.close, sarvam.close, reader.close))
+               submitter=submitter, drawer=drawer, renderer=renderer,
+               closers=(whatsapp.close, sarvam.close, reader.close, drawer.close))
 
 
 def console_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> ConsoleServer:
@@ -233,9 +234,11 @@ def _serve(settings: Settings, path: Path) -> int:
     scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer)
     app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal,
                      background=(scheduler, console_for(bot, settings, worker)))
+    bot.drawer.start()  # Edge starts in the background; the log says whether it did
     LOG.info("Angatlo is starting", extra={"address": f"http://{HOST}:{settings.port}",
                                            "helper_console": f"http://{HOST}:{settings.console_port}",
-                                           "database": str(path), "log": str(log_file)})
+                                           "database": str(path), "log": str(log_file),
+                                           "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})
     try:
         uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False)
     finally:
