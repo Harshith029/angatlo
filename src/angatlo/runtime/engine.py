@@ -21,12 +21,13 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 
-from angatlo.agent.core import step
+from angatlo.agent.core import FIRST_CONTACT, step
 from angatlo.agent.events import (
     ButtonIn,
     Command,
     Event,
     HelperResolved,
+    Intent,
     LabelRead,
     OpenHandoff,
     PhotoIn,
@@ -52,7 +53,8 @@ from angatlo.agent.india_time import india_date
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.questions import QUESTIONS
 from angatlo.agent.state import Case, Stage
-from angatlo.runtime.compose import compose, is_english
+from angatlo.languages import script_language
+from angatlo.runtime.compose import ENGLISH, compose, is_english
 from angatlo.runtime.ports import (
     AnswerParser,
     AuditLog,
@@ -78,7 +80,7 @@ from angatlo.runtime.ports import (
 
 LOG = logging.getLogger(__name__)
 MAX_EVENTS_PER_TURN = 25  # a loop guard; a real turn needs fewer than ten
-BEFORE_CONSENT = (Stage.NEW, Stage.CONSENT)
+BEFORE_CONSENT = (*FIRST_CONTACT, Stage.CONSENT)  # she has not agreed: not yet asked, being asked, or said no
 VALIDATOR_ERROR = "validator_error"  # the validator refused the request itself; a helper looks
 
 
@@ -216,12 +218,39 @@ class Runtime:
             self._s.meter.record(case.case_id, "sarvam_stt", "calls", 1)
             case = replace(case, language=transcript.language or case.language)
             return case, self._text_event(case, transcript.english or transcript.text)
-        return case, self._text_event(case, inbound.text)
+        return self._typed(case, inbound.text)
 
-    def _text_event(self, case: Case, text: str) -> TextIn:
+    def _typed(self, case: Case, text: str) -> tuple[Case, TextIn]:
+        """Her typed words. Her language follows the script she writes in (languages.py). Once she has agreed
+        to start, words in an Indian script are read in English through Sarvam, as her voice notes are;
+        before that, none of her words leave this laptop."""
+        written = script_language(text)
+        if not written:
+            return case, self._text_event(case, text)
+        case = replace(case, language=written)
+        if case.stage in BEFORE_CONSENT:
+            return case, self._text_event(case, text)
+        return case, self._text_event(case, text, self._english(case, text, written))
+
+    def _english(self, case: Case, text: str, language: str) -> str:
+        """Her words in English, or "" when they could not be translated: they are then read as typed, and
+        the words the bot knows in her language (yes, no, delete...) still work."""
+        try:
+            english = self._s.translator.translate(text, language, ENGLISH)
+        except ServiceError as error:
+            LOG.warning("her words were not translated", extra={"error": type(error).__name__})
+            return ""
+        self._s.meter.record(case.case_id, "sarvam_translate", "characters", len(text))
+        return english
+
+    def _text_event(self, case: Case, text: str, english: str = "") -> TextIn:
         question = QUESTIONS.get(case.pending) if case.pending else None
-        answer = self._s.parser.parse(text, question, india_date(self._clock()))  # her "today" is India's
-        return TextIn(text=text, answer=answer, intent=self._s.parser.intent(text))
+        read = english or text
+        answer = self._s.parser.parse(read, question, india_date(self._clock()))  # her "today" is India's
+        intent = self._s.parser.intent(text)
+        if intent == Intent.ANSWER and english:
+            intent = self._s.parser.intent(english)
+        return TextIn(text=read, answer=answer, intent=intent)
 
     # ---------- commands to the outside world ----------
 

@@ -40,7 +40,7 @@ from angatlo.agent.events import (
 )
 from angatlo.agent.hashing import short
 from angatlo.agent.india_time import india_date
-from angatlo.agent.messages import topic
+from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
     StepResult,
     advance,
@@ -64,6 +64,7 @@ VALIDATE_RETRY = "validate_retry"
 TIMER_STAGES = MappingProxyType({PHOTOS_SETTLED: Stage.PHOTOS, VALIDATE_RETRY: Stage.VALIDATING})  # where each is wanted
 BATCH_CODES = MappingProxyType({"spice_mix": "SP", "pickle": "PK", "snack": "SN"})
 READBACK_UNITS = MappingProxyType({"shelf_life_days": "{} days"})  # she may have said months: show the days
+FIRST_CONTACT = (Stage.NEW, Stage.CLOSED)  # she has not agreed to start, or said no: she gets the guide first
 
 # Validator error fields -> the facts to ask for again.
 LISTING_ERROR_FACTS = (
@@ -86,9 +87,17 @@ def _say(message: str, **params: str) -> Say:
 
 # ---------- resending the current prompt (stale buttons, spoken "yes" at a gate) ----------
 
+def _first_contact(case: Case, policy: Policy) -> StepResult:
+    """How Angatlo works, then the consent question. For her first message, and for her first since she said
+    no at the start: a case closed that way holds nothing of hers, so it just asks again."""
+    return StepResult(replace(case, stage=Stage.CONSENT), (_say(GUIDE), consent_say(policy)))
+
+
 def resend(case: Case, policy: Policy) -> StepResult:
-    if case.stage in (Stage.NEW, Stage.CONSENT):
-        return StepResult(replace(case, stage=Stage.CONSENT), (consent_say(policy),))
+    if case.stage in FIRST_CONTACT:
+        return _first_contact(case, policy)
+    if case.stage == Stage.CONSENT:
+        return StepResult(case, (consent_say(policy),))
     if case.stage == Stage.ASKING and case.pending:
         if case.proposed is not None:
             return StepResult(case, (_readback(QUESTIONS[case.pending], case.proposed),))
@@ -98,7 +107,7 @@ def resend(case: Case, policy: Policy) -> StepResult:
     if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW):
         return advance(case, policy)
     fixed = {Stage.PHOTOS: "ask_photos", Stage.READING: "reading", Stage.RENDERING: "rendering",
-             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting", Stage.CLOSED: "closed"}
+             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting"}
     if case.stage in fixed:
         return StepResult(case, (_say(fixed[case.stage]),))
     if case.stage == Stage.SUBMITTED:
@@ -145,8 +154,13 @@ def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
         return _helper_resolved(case, event, policy)
     if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
         return StepResult(case, ())  # set in an earlier stage and she has moved on: nothing to say
-    if case.stage == Stage.CLOSED:
-        return None
+    if isinstance(event, TextIn) and event.intent == Intent.HELP:
+        again = resend(case, policy)
+        if case.stage in FIRST_CONTACT:  # the guide goes out with the consent question anyway
+            return again
+        return StepResult(again.case, (_say(GUIDE), *again.commands))
+    if isinstance(event, TextIn) and event.intent == Intent.START:
+        return resend(case, policy)
     if isinstance(event, TextIn) and event.intent == Intent.DELETE:
         buttons = (Button("DEL:yes", "btn_delete"), Button("DEL:no", "btn_keep"))
         return StepResult(case, (Say("confirm_delete", buttons=buttons),))
@@ -164,7 +178,7 @@ def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
 # ---------- stage handlers ----------
 
 def _new(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    return StepResult(replace(case, stage=Stage.CONSENT), (consent_say(policy),))
+    return _first_contact(case, policy)  # whatever she sent: a photo before she agrees is not kept
 
 
 def _consent(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -362,7 +376,7 @@ HANDLERS: MappingProxyType[Stage, Handler] = MappingProxyType({
     Stage.ASKING: _asking, Stage.WAITING: _resend_only, Stage.RENDERING: _rendering,
     Stage.LABEL_REVIEW: _label_review, Stage.PRICE_REVIEW: _price_review, Stage.VALIDATING: _validating,
     Stage.SUBMIT_REVIEW: _submit_review, Stage.SUBMITTING: _submitting, Stage.SUBMITTED: _resend_only,
-    Stage.CLOSED: _resend_only,
+    Stage.CLOSED: _new,
 })
 
 

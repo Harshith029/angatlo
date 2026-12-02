@@ -159,7 +159,7 @@ def test_a_maker_goes_from_hi_to_her_label_summary_on_every_real_part(live):
     assert live.wait(7.5) == 0  # she may still be sending photos
     assert live.wait(0.5) == 1
     assert live.case().stage == Stage.ASKING
-    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+    assert live.said()[:5] == ["guide", "welcome_consent", "ask_photos", "reading", "summary"]
     assert [request.url.path.rsplit("/", 1)[-1] for request in live.outside.to("api.sarvam.ai")] == [
         "extract", "status", "results"]
     assert live.bot.guard.spent_today() == 200  # one page, charged for the two jobs a read may take
@@ -173,7 +173,7 @@ def test_a_restart_before_the_photos_are_read_keeps_her_case_and_her_timer(live)
     live.restart()
     assert live.wait(8) == 1
     assert live.case().stage == Stage.ASKING
-    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+    assert live.said()[:5] == ["guide", "welcome_consent", "ask_photos", "reading", "summary"]
 
 
 def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
@@ -183,7 +183,7 @@ def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
     live.restart()
     with TestClient(live.app):  # the server starts
         pass
-    assert live.said() == ["welcome_consent"]
+    assert live.said() == ["guide", "welcome_consent"]
     assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]
 
 

@@ -20,6 +20,7 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
 
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
+from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Stage
 from angatlo.catalogue import FoodMark, seller_code
@@ -134,7 +135,7 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     said = world.audit.said(case.case_id)
     assert case.stage == Stage.SUBMITTED
     assert case.submission_ref == "SANDBOX-1"
-    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
+    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert "not_understood" in said and "listing_passes" in said
     assert said[-1] == "submitted"
     assert world.reader.calls == [("p2", "p3")]
@@ -156,6 +157,80 @@ def test_official_ondc_validator_accepts_the_listing_the_conversation_built(chec
     assert reply["response"]["report"] == {}
 
 
+def test_a_maker_who_writes_in_kannada_is_answered_in_kannada():
+    """2 Dec: replies stayed English until her first voice note, and typing Kannada changed nothing; the
+    presentation is in Bengaluru."""
+    world = make_world()
+    Phone(world).text("ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ")  # the Kannada suggested first message
+    assert world.case(MAKER).language == "kn-IN"
+    assert {target for _, _, target in world.translator.calls} == {"kn-IN"}  # her welcome went out in Kannada
+    assert world.tts.languages == {"kn-IN"}
+
+
+def test_her_typed_kannada_is_read_through_translation_but_only_after_she_agrees():
+    world = make_world()
+    world.translator.will_translate("ಉಪ್ಪಿನಕಾಯಿ", "pickle")
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    assert not [call for call in world.translator.calls if call[1] == "kn-IN"]  # none of her words left yet
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.text("ಉಪ್ಪಿನಕಾಯಿ")  # "pickle", typed in Kannada
+    assert world.case(MAKER).fact("category") == "pickle"
+    assert ("ಉಪ್ಪಿನಕಾಯಿ", "kn-IN", "en-IN") in world.translator.calls
+
+
+def test_english_words_or_numbers_typed_in_a_kannada_chat_keep_it_in_kannada():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.text("ok 200 g")
+    assert world.case(MAKER).language == "kn-IN"
+
+
+def test_a_kannada_voice_note_sets_her_language_as_before():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    world.stt.will_hear("v-kn", Transcript(text="(Kannada speech)", language="kn-IN", english="hello"))
+    phone._send(InboundKind.AUDIO, media_id="v-kn")
+    assert world.case(MAKER).language == "kn-IN" and "kn-IN" in world.tts.languages
+
+
+def test_her_first_message_gets_the_guide_with_a_line_in_each_language_then_the_consent_question():
+    world = make_world()
+    Phone(world).text("hi")
+    guide, consent = world.messenger.texts(MAKER)
+    assert guide.startswith(MESSAGES[GUIDE]) and all(line in guide for line in LANGUAGE_HINTS.values())
+    assert consent == MESSAGES["welcome_consent"]
+
+
+def test_help_in_a_kannada_chat_sends_the_guide_in_kannada_then_her_step():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.text("/help")
+    case = world.case(MAKER)
+    assert world.audit.said(case.case_id)[-2:] == ["guide", "ask_photos"]
+    assert (MESSAGES[GUIDE], "en-IN", "kn-IN") in world.translator.calls
+    assert (case.stage, case.language) == (Stage.PHOTOS, "kn-IN")
+
+
+@pytest.mark.parametrize("command, reply, handoffs", [
+    ("/delete", "confirm_delete", []), ("/helper", "human_requested", ["maker_asked"])])
+def test_the_delete_and_helper_commands_work_as_the_words_do(command, reply, handoffs):
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.text(command)
+    assert world.audit.said(world.case(MAKER).case_id)[-1] == reply
+    assert [opened[1] for opened in world.handoffs.opened] == handoffs
+
+
 def test_replies_after_a_voice_note_are_spoken_in_her_language():
     world = make_world()
     run_demo(world)
@@ -168,7 +243,7 @@ def test_the_same_webhook_message_twice_is_handled_once():
     message = Inbound(message_id="wamid.X", maker_id=MAKER, kind=InboundKind.TEXT, text="hi")
     world.runtime.handle(message)
     world.runtime.handle(message)
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
 
 
 def test_label_reader_failing_twice_hands_over_to_a_helper():
@@ -220,8 +295,9 @@ def test_the_real_photo_check_sends_a_blurry_photo_back_before_any_ai_sees_it():
     for photo in ("p1", "p2", "p3"):
         phone.photo(photo)
     world.runtime.fire_timer(MAKER, "photos_settled")
-    assert world.audit.said(world.case(MAKER).case_id)[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
-    assert world.messenger.texts(MAKER)[2].startswith("This photo is blurry.")
+    assert world.audit.said(world.case(MAKER).case_id)[:4] == ["guide", "welcome_consent", "ask_photos",
+                                                               "photo_problem"]
+    assert world.messenger.texts(MAKER)[3].startswith("This photo is blurry.")
     assert world.reader.calls == [("p2", "p3")]  # only the sharp photos reach the label reader
 
 
@@ -243,7 +319,23 @@ def test_a_voice_note_before_consent_is_never_transcribed():
     world = make_world()
     Phone(world).voice("v9", english="my name is Savitri")
     assert world.meter.total("sarvam_stt", "calls") == 0
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
+
+
+def test_after_she_says_no_nothing_she_sends_leaves_this_laptop():
+    """Review, 2 Dec: "No" at the start leaves her case CLOSED, and she has still not agreed. Her next message
+    gets the guide again; her voice is not transcribed and her Kannada is not sent to be translated."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap("G0:no")
+    phone.voice("v9", english="my name is Savitri")
+    phone.tap("G0:no")
+    phone.text("ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ")
+    assert world.meter.total("sarvam_stt", "calls") == 0
+    assert not [call for call in world.translator.calls if call[1] == "kn-IN"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent", "goodbye"] * 2 + [
+        "guide", "welcome_consent"]
 
 
 def test_a_helper_resolving_twice_does_not_reset_her_case():

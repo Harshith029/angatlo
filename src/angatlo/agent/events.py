@@ -17,6 +17,8 @@ class Intent(str, Enum):
     ANSWER = "answer"
     DELETE = "delete"
     HUMAN = "human"
+    HELP = "help"  # the guide again, then her current step
+    START = "start"  # the /start command: her current step again, never read as an answer
 
 
 # ---------- events (outside world -> core) ----------

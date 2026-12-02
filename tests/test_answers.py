@@ -184,3 +184,27 @@ def test_dont_delete_is_not_a_delete_request():
 ])
 def test_intent(text, intent):
     assert PARSER.intent(text) == intent
+
+
+@pytest.mark.parametrize("text", ["help", "Help!", "HELP?", "/help", "help me please", "help pls", "/help please"])
+def test_help_or_the_help_command_asks_for_the_guide(text):
+    assert PARSER.intent(text) == Intent.HELP
+
+
+@pytest.mark.parametrize("text", [
+    "Sri Lakshmi Self Help Group, 4-12 Temple Street, Guntur 522002",  # many home food makers sell as an SHG
+    "Self Help Group",
+    "helpline 9876543210",
+    "Help Foods",  # review, 2 Dec: a shop name that starts with "help" is her answer, not a call for the guide
+    "Help Group Pickles",
+])
+def test_help_inside_her_answer_stays_her_answer(text):
+    assert PARSER.intent(text) == Intent.ANSWER
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("/start", Intent.START), ("/delete", Intent.DELETE), ("/helper", Intent.HUMAN),
+    ("madad", Intent.HUMAN), ("sahayam", Intent.HUMAN), ("ಸಹಾಯ", Intent.HUMAN),  # her words for help reach a helper
+])
+def test_the_whatsapp_commands_and_her_own_words_for_help(text, intent):
+    assert PARSER.intent(text) == intent

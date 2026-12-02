@@ -317,7 +317,7 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     case = SqliteCaseStore(again).load(MAKER)
     said = [name for kind, name in SqliteAudit(again).rows(case.case_id) if kind == "say"]
     assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
-    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"] and said[-1] == "submitted"
+    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"] and said[-1] == "submitted"
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()

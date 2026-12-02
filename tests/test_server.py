@@ -111,7 +111,7 @@ def test_a_signed_message_reaches_the_runtime():
     client, world = server()
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 200
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
 
 
 @pytest.mark.parametrize("body", [b"{not json", b"[" * 100_000, b"\xff\xfe"],
@@ -207,7 +207,7 @@ def test_giving_up_tells_her_to_send_her_message_again():
     world = FakeWorld(clock=lambda: NOW)
     world.runtime.handle(Inbound("wamid.T1", MAKER, InboundKind.TEXT, text="hi"))
     world.runtime.give_up(Inbound("wamid.T2", MAKER, InboundKind.TEXT, text="hello"))
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent", "try_again"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent", "try_again"]
 
 
 def test_when_she_cannot_be_told_a_helper_is_asked_to_reach_her():
@@ -250,7 +250,7 @@ def test_the_real_worker_handles_the_message_before_the_server_stops():
     body = json.dumps(webhook(TEXT)).encode()
     with TestClient(create_app(SETTINGS, world.runtime)) as client:
         assert post(client, body, signed(body)).status_code == 200
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
 
 
 def test_settings_name_every_missing_variable():

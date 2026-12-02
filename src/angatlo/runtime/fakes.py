@@ -94,6 +94,25 @@ class IdentityTranslator:
         return text
 
 
+class RecordingTranslator:
+    """Gives the text back unchanged, unless a test scripted its English; records every call, so a test can
+    show what was sent to translation and when."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._english: dict[str, str] = {}
+        self.calls: list[tuple[str, str, str]] = []  # (text, source, target)
+
+    def will_translate(self, text: str, english: str) -> None:
+        with self._lock:
+            self._english[text] = english
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        with self._lock:
+            self.calls.append((text, source, target))
+            return self._english.get(text, text) if target.startswith("en") else text
+
+
 class FakePhotoQuality:
     def __init__(self) -> None:
         self._problems: dict[str, str] = {}
@@ -268,13 +287,14 @@ class FakeWorld:
     def __init__(self, clock: Callable[[], datetime], checker: ListingChecker | None = None,
                  policy: Policy = DEFAULT_POLICY, photo_quality: PhotoQuality | None = None) -> None:
         self.messenger, self.stt, self.tts = FakeMessenger(), FakeSpeechToText(), FakeTextToSpeech()
+        self.translator = RecordingTranslator()
         self.photo_quality, self.reader, self.renderer = FakePhotoQuality(), ScriptedLabelReader(), FakeRenderer()
         self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
         self.store, self.inbox, self.handoffs = InMemoryCaseStore(), InMemoryInbox(), RecordingHandoffs()
         self.timers, self.audit, self.meter = ManualTimers(), RecordingAudit(), RecordingMeter()
         case_ids = itertools.count(1)
         services = Services(
-            messenger=self.messenger, stt=self.stt, tts=self.tts, translator=IdentityTranslator(),
+            messenger=self.messenger, stt=self.stt, tts=self.tts, translator=self.translator,
             photo_quality=photo_quality or self.photo_quality, reader=self.reader, parser=RuleAnswerParser(),
             renderer=self.renderer,
             checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,

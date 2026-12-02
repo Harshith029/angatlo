@@ -96,11 +96,33 @@ def confirmed(case, value):
     return run(case, answer(value), ButtonIn("RB:yes"))
 
 
-def test_first_message_asks_for_consent_with_two_buttons():
+def test_first_message_gets_the_guide_then_the_consent_question_with_two_buttons():
+    """WhatsApp no longer tells a bot that a chat was opened (Meta removed that event in March 2026), so the
+    guide answers her first message, whatever it is."""
     case, commands = run(start(), TextIn(text="hi"))
     assert case.stage == Stage.CONSENT
-    assert said(commands) == ["welcome_consent"]
+    assert said(commands) == ["guide", "welcome_consent"]
     assert last_buttons(commands) == [f"G0:yes:{DEFAULT_POLICY.consent_version}", "G0:no"]
+
+
+def test_help_sends_the_guide_then_her_current_question_and_keeps_her_place():
+    case = read_and_categorised()
+    again, commands = run(case, TextIn(text="help", intent=Intent.HELP))
+    assert said(commands) == ["guide", "ask_fssai"]
+    assert (again.pending, again.facts, again.misreads) == (case.pending, case.facts, case.misreads)
+
+
+def test_help_as_her_first_message_sends_the_guide_once():
+    case, commands = run(start(), TextIn(text="help", intent=Intent.HELP))
+    assert case.stage == Stage.CONSENT
+    assert said(commands) == ["guide", "welcome_consent"]
+
+
+def test_start_repeats_her_current_step_and_is_never_taken_as_her_answer():
+    case = read_and_categorised()
+    again, commands = run(case, TextIn(text="/start", answer="/start", intent=Intent.START))
+    assert said(commands) == ["ask_fssai"]
+    assert (again.pending, again.proposed, again.misreads) == (case.pending, None, case.misreads)
 
 
 def test_saying_no_to_consent_closes_the_case():
@@ -458,10 +480,22 @@ def test_failed_render_hands_over_to_a_helper():
     assert any(isinstance(c, OpenHandoff) and c.kind == "render_failed" for c in commands)
 
 
-def test_a_closed_case_only_says_it_is_closed():
-    case, commands = run(Case(case_id="c1", maker_id="m1", stage=Stage.CLOSED), TextIn(text="hello"))
-    assert case.stage == Stage.CLOSED
-    assert said(commands) == ["closed"]
+def test_a_maker_who_said_no_at_the_start_can_start_again():
+    """It told her "Send 'hi' to start a new one", and 'hi' only repeated that."""
+    closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    case, commands = run(closed, TextIn(text="hi"))
+    assert case.stage == Stage.CONSENT
+    assert said(commands) == ["guide", "welcome_consent"]
+    case, _ = run(case, ButtonIn(f"G0:yes:{DEFAULT_POLICY.consent_version}"))
+    assert case.stage == Stage.PHOTOS
+
+
+def test_she_can_delete_her_data_after_saying_no_at_the_start():
+    closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    case, commands = run(closed, TextIn(text="delete", intent=Intent.DELETE))
+    assert said(commands) == ["confirm_delete"]
+    _, commands = run(case, ButtonIn("DEL:yes"))
+    assert Purge() in commands
 
 
 def test_failed_submission_goes_to_a_helper():

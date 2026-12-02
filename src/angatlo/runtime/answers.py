@@ -31,6 +31,12 @@ MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself,
 
 DELETE_WORDS = ("delete", "erase", "mitao", "mita do", "hatao", "తొలగించు", "తొలగించండి", "हटाओ", "मिटाओ", "ಅಳಿಸಿ")
 HUMAN_WORDS = ("helper", "human", "real person", "madad", "sahayam", "సహాయం", "मदद", "ಸಹಾಯ")
+# A request for the guide or a command opens a short message ("help", "help me please", "/start"). Anywhere
+# else "help" is part of her answer: many home food makers sell as a "Self Help Group".
+HELP_WORDS = frozenset({"help", "/help"})
+HELP_POLITE = frozenset({"me", "please", "pls", "plz"})  # "help me please" asks for the guide; "Help Foods" is a name
+START_COMMAND = "/start"
+MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
@@ -213,6 +219,13 @@ class RuleAnswerParser:
             return Intent.DELETE
         if any(_says(clean, word) for word in HUMAN_WORDS):
             return Intent.HUMAN
+        tokens = _tokens(clean)
+        if not tokens or len(tokens) > MAX_COMMAND_WORDS:
+            return Intent.ANSWER
+        if tokens[0] == START_COMMAND:
+            return Intent.START
+        if tokens[0] in HELP_WORDS and set(tokens[1:]) <= HELP_POLITE:
+            return Intent.HELP
         return Intent.ANSWER
 
     @staticmethod

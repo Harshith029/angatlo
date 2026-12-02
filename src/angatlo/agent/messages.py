@@ -1,5 +1,5 @@
-"""English source text for every message and button. Reviewed Telugu and Hindi catalogues
-mirror these ids; other languages are translated at send time.
+"""English source text for every message and button, translated into her language at send time
+(runtime/compose.py). LANGUAGE_HINTS is the one text written in other scripts.
 
 WhatsApp rejects a whole message when a reply button title is over 20 characters or there
 are more than 3 buttons, so tests enforce both limits on every catalogue.
@@ -8,12 +8,22 @@ from types import MappingProxyType
 
 MAX_BUTTONS = 3
 MAX_TITLE = 20
+GUIDE = "guide"
 
 MESSAGES = MappingProxyType({
-    # consent and photos
-    "welcome_consent": ("Namaste! I am Angatlo. I help you fix your food label and get your product listed "
-                        "online. I keep your label photos and answers only to help you, and you can say "
-                        "'delete' at any time. Shall we start?"),
+    # how it works, then consent: her first message gets both (WhatsApp no longer tells a bot that a chat was
+    # opened). The commands it names are the ones set on the number (cli/whatsapp_profile.py).
+    GUIDE: ("Namaste! I am Angatlo. I help home food makers get their food label right and get ready to sell "
+            "online.\n\n"
+            "How it works:\n"
+            "1. Send clear photos of your label: the front, the back and every side with writing.\n"
+            "2. Answer my questions by voice note or text, in your own language, or tap the buttons.\n"
+            "3. Check the corrected label I make, and approve it.\n"
+            "4. I check your online listing against ONDC's rules.\n\n"
+            "Any time, send /help to see this again, /helper to talk to a JanAI Café helper, or /delete to "
+            "delete your data."),
+    "welcome_consent": ("I keep your label photos and answers only to help you, and you can say 'delete' at any "
+                        "time. Shall we start?"),
     "goodbye": "Okay. Message me any time if you change your mind.",
     "ask_photos": ("Please send clear photos of your label: the front, the back, and every side with "
                    "writing. Hold the phone steady, in good light."),
@@ -89,7 +99,6 @@ MESSAGES = MappingProxyType({
     "confirm_delete": "Do you want me to delete everything about your case? This cannot be undone.",
     "kept": "Okay, nothing was deleted.",
     "deleted": "Done. Everything about your case is deleted. Thank you for trying Angatlo.",
-    "closed": "This case is closed. Send 'hi' to start a new one.",
     # button titles (20 characters or fewer)
     "btn_yes": "Yes",
     "btn_no": "No",
@@ -113,6 +122,16 @@ MESSAGES = MappingProxyType({
     "btn_approve_label": "Approve label",
     "btn_use_price": "Use this price",
     "btn_submit": "Submit",
+})
+
+# Under the guide while her language is not known yet (she has written only in Latin letters, or sent only a
+# photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns every
+# reply into her language (languages.py). Sent as written, never translated; a Kannada speaker still has to
+# check the Kannada line.
+LANGUAGE_HINTS = MappingProxyType({
+    "kn-IN": "ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರ ಬೇಕಾದರೆ, ಕನ್ನಡದಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ.",
+    "te-IN": "తెలుగులో జవాబులు కావాలంటే, తెలుగులో టైప్ చేయండి.",
+    "hi-IN": "हिन्दी में जवाब चाहिए, तो हिन्दी में लिखें।",
 })
 
 HANDOFF_TOPICS = MappingProxyType({
