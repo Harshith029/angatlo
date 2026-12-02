@@ -14,7 +14,9 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
+from angatlo.areas import pin_ranges, pincodes_in, state_named
 from angatlo.catalogue import (
+    ALL_INDIA,
     Catalogue,
     CatalogueItem,
     ConsumerCare,
@@ -23,6 +25,7 @@ from angatlo.catalogue import (
     ProductCode,
     SearchRequest,
     SellerApp,
+    ServiceArea,
     Shop,
     Unit,
     build_on_search,
@@ -31,6 +34,8 @@ from angatlo.catalogue import (
 )
 
 NO_PROFILE = "seller_profile"  # no café helper has onboarded her shop yet
+ALL_OF_INDIA = "india"  # the listing's radius once she has GST registration (agent/planner._where_to_sell)
+UNKNOWN_STATE = "state"  # her shop's state is not one India Post knows: a helper corrects her shop profile
 NOT_APPLICABLE = "NA"
 UNIT_BY_LABEL = {"g": Unit.GRAM, "kg": Unit.KILOGRAM, "ml": Unit.MILLILITRE, "l": Unit.LITRE}
 FOOD_MARK = {"veg": FoodMark.VEG, "non-veg": FoodMark.NON_VEG}
@@ -119,10 +124,24 @@ def catalogue_item(listing: Mapping[str, str], profile: SellerProfile) -> Catalo
     )
 
 
+def service_area(listing: Mapping[str, str], shop: Shop) -> ServiceArea:
+    """All of India once she has GST registration; until then her own state's PIN codes, since selling to
+    another state needs it (CGST Act, section 24(i)). Raises ValueError("state") for a state India Post does
+    not know, so a helper sees what to correct, and nothing is ever listed beyond her state by a guess."""
+    if listing.get("radius") == ALL_OF_INDIA:
+        return ALL_INDIA
+    state = state_named(shop.address.state)
+    codes = pincodes_in(state) if state else ()
+    if not codes:
+        raise ValueError(UNKNOWN_STATE)
+    return ServiceArea(pin_ranges(codes))
+
+
 def on_search_for(listing: Mapping[str, str], profile: SellerProfile, search: SearchRequest,
                   responded_at: datetime) -> dict[str, Any]:
     """The on_search reply a seller app would publish for this one listing."""
-    catalogue = Catalogue(profile.seller_app, profile.shop, (catalogue_item(listing, profile),))
+    catalogue = Catalogue(profile.seller_app, profile.shop, (catalogue_item(listing, profile),),
+                          area=service_area(listing, profile.shop))
     return build_on_search(catalogue, search, responded_at)
 
 

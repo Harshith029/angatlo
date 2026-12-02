@@ -1,6 +1,8 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -30,7 +32,7 @@ from angatlo.agent.events import (
     ValidateListing,
     ValidatorDown,
 )
-from angatlo.agent.messages import ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
+from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Stage
 from angatlo.models import LabelReading
@@ -343,6 +345,66 @@ def test_full_spice_journey_ends_submitted_in_test_mode():
     case, commands = run(case, Submitted("SANDBOX-1"))
     assert case.stage == Stage.SUBMITTED
     assert said(commands)[-1] == "submitted"
+
+
+def run_with(policy, case, *events):
+    commands = []
+    for event in events:
+        result = step(case, event, NOW, policy)
+        case = result.case
+        commands.extend(result.commands)
+    _assert_whatsapp_limits(commands)
+    return case, commands
+
+
+def _where_to_sell(sales, other_states, registered):
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, sales)
+    return run(case, ButtonIn(f"A:q_other_states:{other_states}"), ButtonIn(f"A:q_gst_registered:{registered}"))
+
+
+@pytest.mark.parametrize("sales, other_states, registered, message", [
+    ("300000", "yes", "yes", "radius_registered"),
+    ("300000", "yes", "no", "radius_other_states"),
+    ("5000000", "no", "no", "radius_over_threshold"),
+    ("300000", "no", "no", "radius_pan_enrolment"),
+])
+def test_she_is_told_in_her_own_words_where_her_listing_can_reach(sales, other_states, registered, message):
+    _, commands = _where_to_sell(sales, other_states, registered)
+    assert message in said(commands)
+
+
+def test_she_is_told_in_her_own_words_that_she_needs_an_fssai_licence():
+    case, commands = _where_to_sell("20000000", "no", "no")
+    assert "fssai_licence_needed" in said(commands)
+    assert "fssai_licence" in case.open_handoffs
+
+
+THIRD_PERSON = re.compile(r"\b(she|her|hers|herself)\b", re.IGNORECASE)
+
+
+def test_no_message_to_her_speaks_of_her_as_she():
+    """Live test, 2 Dec: she was told "Until then, listings stay in her state", a reason written for helpers
+    and sent to her through a "{reason}" message."""
+    texts = [*MESSAGES.values(), *HANDOFF_TOPICS.values(), *ITEM_TOPICS.values()]
+    assert [text for text in texts if THIRD_PERSON.search(text)] == []
+    assert [name for name, text in MESSAGES.items() if "{reason}" in text] == []
+
+
+@pytest.mark.parametrize("courier, message", [(Decimal("0"), "price_review"), (Decimal("15"), "price_review_courier")])
+def test_the_price_message_names_a_courier_cost_only_when_one_is_counted(courier, message):
+    """Live test, 2 Dec: it said "after the app's commission and courier" though no courier cost was counted."""
+    policy = replace(DEFAULT_POLICY, courier_per_unit=courier)
+    case, _ = _approved_label()
+    case, _ = run_with(policy, case, answer("40"), ButtonIn("RB:yes"), answer("85"))
+    case, commands = run_with(policy, case, ButtonIn("RB:yes"))
+    [review] = [c for c in commands if isinstance(c, Say) and c.message.startswith("price_review")]
+    assert review.message == message
+    assert ("courier" in review.params) == (courier > 0)
+    assert "courier" not in MESSAGES["price_review"]
 
 
 def test_known_listing_error_re_asks_the_matching_question():

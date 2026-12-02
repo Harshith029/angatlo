@@ -10,9 +10,9 @@ from conftest import GOOD_LABEL
 from angatlo.agent.draft import merge
 from angatlo.agent.state import Case, Fact, Source
 from angatlo.catalogue import WorkingHours
-from angatlo.console_forms import FOSCOS, form_for, read_form, read_shop
+from angatlo.console_forms import FOSCOS, current_answers, form_for, read_form, read_shop
 from angatlo.runtime.shops import TEST_SELLER_APP
-from angatlo.models import Product, Status
+from angatlo.models import LabelReading, Product, Status
 from angatlo.rules.label_rules import check_label
 
 TODAY = date(2026, 12, 3)
@@ -59,6 +59,28 @@ def test_a_shop_form_makes_her_profile_in_the_shape_ondc_wants():
 def test_a_shop_form_with_a_mistake_says_what_to_fix(field, value, says):
     profile, problems = read_shop({**SHOP_FORM, field: value}, NOW)
     assert profile is None and any(says.lower() in problem.lower() for problem in problems), problems
+
+
+def test_her_state_is_saved_as_india_post_spells_it(pin_directory):
+    """Her listing's delivery area is her state's PIN codes, found by India Post's name for her state."""
+    profile, problems = read_shop({**SHOP_FORM, "state": " ap "}, NOW)
+    assert problems == [] and profile.shop.address.state == "Andhra Pradesh"
+
+
+def test_a_state_india_post_does_not_know_is_refused_never_guessed(pin_directory):
+    profile, problems = read_shop({**SHOP_FORM, "state": "Andhra"}, NOW)
+    assert profile is None and any(problem.startswith("State:") for problem in problems), problems
+
+
+def test_a_pin_code_india_post_lists_only_in_another_state_is_refused(pin_directory):
+    profile, problems = read_shop({**SHOP_FORM, "pin_code": "500001"}, NOW)
+    assert profile is None and any("Telangana" in problem for problem in problems), problems
+
+
+def test_a_new_pin_code_india_post_does_not_list_yet_is_kept(pin_directory):
+    """India Post's list is a month old at most; a code it lacks is no sign of another state."""
+    profile, problems = read_shop({**SHOP_FORM, "pin_code": "522999"}, NOW)
+    assert problems == [] and profile.shop.address.pin_code == "522999"
 
 
 def test_a_shop_name_in_telugu_still_gets_a_sound_provider_id():
@@ -176,9 +198,68 @@ def test_a_shelf_life_test_records_its_basis_and_days():
         "shelf_life_basis": "lab", "shelf_life_days": "90"}
 
 
+# Her label as the reader left it in the live test of 2 Dec: Chilli was lost from "Mustard, Chilli Powder".
+MISREAD = replace(GOOD_LABEL, food_name_front="mango pickle",
+                  ingredients=("Green Mango (66.5%)", "Edible Common Salt", "Mustard Powder", "Preservative (INS 211)"),
+                  allergen_statement="", address_prefix="Manufactured by",
+                  address_text="Lakshmi Home Foods, 2-14 Main Road, Guntur 522002")
+LINES = {"food_name": "mango pickle",
+         "ingredients": "Green Mango (66.5%), Edible Common Salt, Mustard Powder, Preservative (INS 211)",
+         "allergen_line": "", "maker_address": "Lakshmi Home Foods, 2-14 Main Road, Guntur 522002"}
+
+
+def label_case(reading: LabelReading = MISREAD, facts: dict | None = None) -> Case:
+    return Case("c1", "m1", reading=reading,
+                facts=MappingProxyType({k: Fact(v, Source.HELPER) for k, v in (facts or {}).items()}))
+
+
+def changed(submitted: dict, current: dict = LINES) -> tuple[dict, list]:
+    return read_form(form_for("label_change", {}), submitted, TODAY, current)
+
+
+def test_a_label_change_shows_every_line_the_reader_copied_as_her_label_has_it_now():
+    """Live test, 2 Dec: the reader lost Chilli from "Mustard, Chilli Powder", and "Change" let the helper
+    edit only the allergen line, so the wrong ingredients could not be fixed."""
+    form = form_for("label_change", {})
+    assert [field.name for field in form.fields] == ["food_name", "ingredients", "allergen_line", "maker_address"]
+    assert current_answers(form, label_case()) == LINES
+
+
+def test_only_the_lines_a_helper_changes_are_saved_and_reach_her_label():
+    fixed = {**LINES, "ingredients": "Green Mango (66.5%), Edible Common Salt, Mustard, Chilli Powder, "
+                                     "Preservative (INS 211)"}
+    assert changed(fixed) == ({"ingredients": fixed["ingredients"]}, [])
+    assert "Chilli Powder" in merge(label_case(facts={"ingredients": fixed["ingredients"]})).ingredients
+
+
+@pytest.mark.parametrize("submitted", [LINES, {**LINES, "food_name": "  mango   pickle "}], ids=["as-is", "spaces"])
+def test_a_label_change_saved_with_nothing_changed_saves_nothing(submitted):
+    assert changed(submitted) == ({}, [])
+
+
+def test_emptying_the_allergen_line_takes_it_off_her_label():
+    current = {**LINES, "allergen_line": "Contains: milk"}
+    assert changed({**current, "allergen_line": ""}, current) == ({"allergen_line": "none"}, [])
+    case = label_case(replace(MISREAD, allergen_statement="Contains: milk"), {"allergen_line": "none"})
+    assert merge(case).allergen_statement == ""
+
+
 def test_a_changed_allergen_line_is_kept_as_typed():
-    assert facts_from("label_change", {"allergen_line": " Contains: peanut, milk "}) == {
-        "allergen_line": "Contains: peanut, milk"}
+    assert changed({**LINES, "allergen_line": " Contains: peanut, milk "}) == (
+        {"allergen_line": "Contains: peanut, milk"}, [])
+
+
+@pytest.mark.parametrize("line", ["Mustard", "Containsx: milk", "Contained milk"])
+def test_an_allergen_line_starts_with_the_word_contains(line):
+    facts, problems = changed({**LINES, "allergen_line": line})
+    assert facts == {} and len(problems) == 1 and "Contains" in problems[0]
+
+
+def test_her_ingredients_get_room_for_a_long_list_but_not_an_endless_one():
+    long_list = ", ".join(f"Spice number {n}" for n in range(50))  # about 840 characters
+    assert changed({**LINES, "ingredients": long_list}) == ({"ingredients": long_list}, [])
+    facts, problems = changed({**LINES, "ingredients": "x" * 1001})
+    assert facts == {} and "1000 characters" in problems[0]
 
 
 @pytest.mark.parametrize("kind", ["unreadable_label", "maker_asked", "message_lost", "fssai_licence",
@@ -191,8 +272,8 @@ def test_tasks_done_outside_the_bot_only_need_marking_done(kind):
 
 @pytest.mark.parametrize("typed", ["", "   ", "x" * 301, "bad\x00byte"])
 def test_empty_overlong_or_odd_text_is_refused_with_a_plain_message(typed):
-    facts, problems = read_form(form_for("label_change", {}), {"allergen_line": typed}, TODAY)
-    assert facts == {} and len(problems) == 1 and "Allergen line" in problems[0]
+    facts, problems = changed({**LINES, "food_name": typed})
+    assert facts == {} and len(problems) == 1 and "name on the front" in problems[0]
 
 
 def test_a_task_naming_an_unknown_question_falls_back_to_marking_done():

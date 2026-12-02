@@ -73,6 +73,13 @@ def test_only_additives_her_ingredients_fully_declare_count_as_hers(ingredients,
     assert merge(case_with({**FACTS, "ingredients": ingredients})).additives == expected
 
 
+def test_an_ingredient_with_two_ins_numbers_in_brackets_stays_one_ingredient():
+    """Planning, 2 Dec: her ingredients were split at every comma, so "Emulsifier (INS 322, 471)" became two."""
+    merged = merge(case_with({**FACTS, "ingredients": "Oil, Emulsifier (INS 322, 471); Salt"}))
+    assert merged.ingredients == ("Oil", "Emulsifier (INS 322, 471)", "Salt")
+    assert merged.ingredients_text == "Oil, Emulsifier (INS 322, 471), Salt"
+
+
 def test_her_own_additives_answer_wins_over_her_ingredients():
     case = case_with({**FACTS, "ingredients": "Mango, salt, preservative INS 211", "additives": "none"})
     assert merge(case).additives == ()

@@ -58,12 +58,22 @@ MESSAGES = MappingProxyType({
     "rendering": "Your corrected label is being made now.",
     "label_ready": "Here is your corrected label. Please check it carefully. Shall I use this label?",
     # price and where to sell
-    "price_review": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and courier, "
-                     "the lowest safe price is Rs {floor}. You chose Rs {price}. Shall I use Rs {price}?"),
+    "price_review": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission, the lowest "
+                     "safe price is Rs {floor}. You chose Rs {price}. Shall I use Rs {price}?"),
+    "price_review_courier": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and "
+                             "Rs {courier} for the courier, the lowest safe price is Rs {floor}. You chose "
+                             "Rs {price}. Shall I use Rs {price}?"),
     "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
                           "Rs {floor}. Please choose a higher price."),
-    "radius_result": "{reason}",
-    "fssai_licence_needed": "{reason}",
+    # where she may sell, one message for each GST reason (registration.GstReason)
+    "radius_registered": "You have GST registration, so your listing can reach buyers in every state.",
+    "radius_other_states": ("Selling to buyers in other states needs GST registration (CGST Act, section "
+                            "24(i)). Until you register, your listing stays in your own state."),
+    "radius_over_threshold": "Your yearly sales are above the GST limit, so you need GST registration.",
+    "radius_pan_enrolment": ("You can sell online inside your own state once you enrol on the GST portal with "
+                             "your PAN (Notification 34/2023-Central Tax). Your listing stays in your state."),
+    "fssai_licence_needed": ("Your yearly sales are above Rs 1.5 crore, so you need an FSSAI licence, not a "
+                             "registration. A café helper will check whether it is a state or a central licence."),
     # listing
     "checking_listing": "I am now checking your online listing against ONDC's rules.",
     "validator_down": "The ONDC checker is not answering. I will try again in a minute.",

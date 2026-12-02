@@ -15,6 +15,7 @@ from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NA
 
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
+NO_ALLERGEN_LINE = "none"  # a helper emptied her allergen line, so her label prints none
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
 NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
 
@@ -138,13 +139,15 @@ def _simple_overrides(case: Case) -> dict[str, object]:
         value = case.fact(fact_name)
         if value:
             fields[reading_field] = value
+    if case.fact("allergen_line") == NO_ALLERGEN_LINE:
+        fields["allergen_statement"] = ""
     return fields
 
 
 def _structured_overrides(case: Case) -> dict[str, object]:
     fields: dict[str, object] = {}
     if case.fact("ingredients"):
-        items = tuple(i.strip() for i in re.split(r"[,;]", case.fact("ingredients") or "") if i.strip())
+        items = tuple(_entries(case.fact("ingredients") or ""))  # "Emulsifier (INS 322, 471)" stays one
         fields.update(ingredients=items, ingredients_text=", ".join(items))
     if case.fact("additives") is not None:
         fields["additives"] = _additives(case.fact("additives") or "")

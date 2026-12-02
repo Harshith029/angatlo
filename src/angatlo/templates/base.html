@@ -27,7 +27,8 @@
   .field > span { display: block; font-weight: 600; }
   .choice { display: block; margin: 4px 0; }
   .hint, .muted { font-size: 14px; color: var(--muted); }
-  input[type=text] { width: 100%; max-width: 440px; padding: 7px 9px; font: inherit; border: 1px solid #b9c0bd; }
+  input[type=text], textarea { width: 100%; max-width: 440px; padding: 7px 9px; font: inherit; border: 1px solid #b9c0bd; }
+  textarea { max-width: 640px; resize: vertical; }
   button { background: var(--brand); color: var(--brand-ink); border: 0; padding: 9px 18px; font: inherit;
            border-radius: 4px; cursor: pointer; }
   @media (max-width: 600px) { th, td { padding: 6px; } }

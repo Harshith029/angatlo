@@ -1,6 +1,6 @@
 import pytest
 
-from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
+from angatlo.registration import FssaiTier, GstReason, GstRoute, fssai_tier, gst_route
 
 
 def test_small_turnover_needs_basic_registration():
@@ -49,3 +49,15 @@ def test_small_in_state_seller_can_enrol_with_pan():
 def test_turnover_above_the_gst_threshold_needs_registration():
     result = gst_route(annual_turnover_rupees=5_000_000, sells_to_other_states=False, gst_registered=False)
     assert result.route == GstRoute.NEEDS_REGISTRATION
+
+
+@pytest.mark.parametrize("sales, other_states, registered, reason", [
+    (1_000_000, True, True, GstReason.REGISTERED),
+    (1_000_000, True, False, GstReason.OTHER_STATES),
+    (5_000_000, False, False, GstReason.OVER_THRESHOLD),
+    (1_000_000, False, False, GstReason.PAN_ENROLMENT),
+])
+def test_each_gst_answer_names_its_reason_so_she_is_told_it_in_her_own_words(sales, other_states, registered, reason):
+    """Live test, 2 Dec: the reason was sent to her as written for helpers ("listings stay in her state")."""
+    result = gst_route(annual_turnover_rupees=sales, sells_to_other_states=other_states, gst_registered=registered)
+    assert result.code == reason

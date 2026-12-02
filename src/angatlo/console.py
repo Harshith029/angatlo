@@ -35,8 +35,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from angatlo.agent.draft import listing_facts
 from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import topic
-from angatlo.agent.state import Case
-from angatlo.console_forms import SHOP_FIELDS, Form, form_for, read_form, read_shop, shop_answers
+from angatlo.console_forms import SHOP_FIELDS, current_answers, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
 from angatlo.runtime.listing import NO_PROFILE
 from angatlo.runtime.ports import ListingChecker, PermanentError, ServiceError, TemporaryError
@@ -57,7 +56,7 @@ LOCAL_NAMES = ("127.0.0.1", "localhost")
 TEMPLATES = Path(__file__).parent / "templates"
 SAME_SITE_FETCHES = ("same-origin", "none")  # Sec-Fetch-Site values a form from this console can carry
 HIDDEN_ORIGIN = "null"  # the Origin a browser sends when it will not say where a request came from
-MAX_FORM_BYTES = 16_000  # the largest form, nutrition, is well under 1 KB
+MAX_FORM_BYTES = 32_000  # the largest, a label change: two lines of 1000 letters, nine bytes a Telugu letter
 SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes in a posted form
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
@@ -218,10 +217,11 @@ def create_console(console: Console, port: int) -> FastAPI:
             return page(request, "task.html", 409, **_task_context(
                 console, found, ["This task changed after the page was opened. Check it again, then save."]))
         form = form_for(found.kind, found.detail)
-        facts, problems = read_form(form, submitted, india_date(console.clock()))
+        case = console.cases.find(found.case_id)
+        facts, problems = read_form(form, submitted, india_date(console.clock()), current_answers(form, case))
         if problems:
             return page(request, "task.html", 400, **_task_context(console, found, problems, submitted))
-        case, outcome = console.cases.find(found.case_id), _Outcome()
+        outcome = _Outcome()
         if case is None and form.fields:  # what the helper typed would be lost: keep the task open
             return page(request, "task.html", 409, **_task_context(
                 console, found, ["Her case is no longer here, so there is nowhere to save this."], submitted))
@@ -409,20 +409,13 @@ def _listing_check(console: Console, task: Handoff) -> str:
     return f"Her listing check still finds: {', '.join(dict.fromkeys(words))}."
 
 
-def _answers_so_far(form: Form, case: Case | None) -> dict[str, str]:
-    """Her answers so far, so a helper corrects them instead of typing them all again."""
-    if case is None:
-        return {}
-    return {item.name: value for item in form.fields if (value := case.fact(item.name)) is not None}
-
-
 def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[str, ...] = (),
                   submitted: Mapping[str, str] | None = None) -> dict[str, Any]:
     case = console.cases.find(task.case_id)
     form = form_for(task.kind, task.detail)
     return {
         "task": task, "topic": _heading(task.kind), "form": form, "problems": problems,
-        "submitted": dict(submitted) if submitted is not None else _answers_so_far(form, case),
+        "submitted": dict(submitted) if submitted is not None else current_answers(form, case),
         "maker": case.maker_id if case else task.detail.get("maker_id", ""),
         "stage": case.stage.value if case else "no case yet", "language": (case.language if case else "") or "English",
         "detail": [(name, value) for name, value in task.detail.items() if name != "maker_id"],

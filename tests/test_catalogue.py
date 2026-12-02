@@ -30,6 +30,7 @@ from angatlo.catalogue import (
     ProductCode,
     SearchRequest,
     SellerApp,
+    ServiceArea,
     Shop,
     Unit,
     WorkingHours,
@@ -38,6 +39,7 @@ from angatlo.catalogue import (
     seller_code,
     validate_on_search,
 )
+from angatlo import areas
 from angatlo.ondc import CONSUMER_CARE, FOOD_BLOCK, PACKAGED_BLOCK
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ondc"
@@ -333,6 +335,57 @@ def test_each_item_sits_in_a_variant_group_as_the_validator_requires():
     group = provider["categories"][0]
     assert provider["items"][0]["parent_item_id"] == group["id"]
     assert {"code": "type", "list": [{"code": "type", "value": "variant_group"}]} in group["tags"]
+
+
+def serviceability(envelope: dict[str, Any]) -> list[dict[str, Any]]:
+    return [tag for tag in first_provider(envelope)["tags"] if tag["code"] == "serviceability"]
+
+
+def area_of(tag: dict[str, Any]) -> list[str]:
+    return [tag_value(tag, code) for code in ("type", "val", "unit")]
+
+
+def test_an_empty_pin_code_area_is_refused_never_read_as_all_of_india():
+    """Review, 2 Dec: an empty list of PIN codes read as all of India, so a slip would widen her listing."""
+    with pytest.raises(ValueError, match="PIN code"):
+        ServiceArea("")
+
+
+def test_all_of_india_is_ondc_type_12():
+    [tag] = serviceability(on_search(SAMBAR_CATALOGUE))
+    assert area_of(tag) == ["12", "IND", "country"]
+
+
+def test_her_states_pin_codes_are_ondc_type_11_and_pass_the_in_house_check():
+    """Live test, 2 Dec: she was told her listing stays in her state, but the listing said all of India."""
+    envelope = on_search(replace(SAMBAR_CATALOGUE, area=ServiceArea("522001-522003,522005")))
+    [tag] = serviceability(envelope)
+    assert area_of(tag) == ["11", "522001-522003,522005", "pincode"]
+    assert validate_on_search(envelope) == ()
+
+
+@pytest.mark.parametrize("code, value", [("val", "52200"), ("val", "522001-52200x"), ("val", ""),
+                                         ("unit", "km"), ("type", "13")])
+def test_the_in_house_check_refuses_a_delivery_area_the_validator_would(code, value):
+    envelope = on_search(replace(SAMBAR_CATALOGUE, area=ServiceArea("522001")))
+    [tag] = serviceability(envelope)
+    next(entry for entry in tag["list"] if entry["code"] == code)["value"] = value
+    assert any(path.startswith(f"{PROVIDER}.tags[0].") for path in paths(validate_on_search(envelope)))
+
+
+def test_the_in_house_check_wants_one_delivery_area_for_each_product_category():
+    envelope = on_search(SAMBAR_CATALOGUE)
+    first_provider(envelope)["tags"] = [tag for tag in first_provider(envelope)["tags"]
+                                        if tag["code"] != "serviceability"]
+    assert f"{PROVIDER}.tags" in paths(validate_on_search(envelope))
+
+
+@pytest.mark.parametrize("code", ["location", "category"])
+def test_the_in_house_check_wants_the_area_to_name_this_shop_and_its_category(code):
+    envelope = on_search(SAMBAR_CATALOGUE)
+    [tag] = serviceability(envelope)
+    next(entry for entry in tag["list"] if entry["code"] == code)["value"] = "elsewhere"
+    assert f"{PROVIDER}.tags[0]" in paths(validate_on_search(envelope))
 
 
 def test_serviceability_names_each_item_category_once():
@@ -712,3 +765,34 @@ def test_official_validator_gives_the_expected_verdict(name, checked_validator_u
     report = json.dumps(response["response"].get("report"), indent=2)
     assert old_validator_errors(response) == OLD_VALIDATOR_ERRORS[name], report
     assert response["success"] is (not OLD_VALIDATOR_ERRORS[name]), report
+
+
+@pytest.mark.ondc_live
+def test_official_validator_accepts_every_states_real_delivery_area(checked_validator_url):
+    """India Post's codes for each of the 36 states and union territories (india_post/state_pincodes.csv), written
+    as Angatlo writes them; the largest, Gujarat's, is about 6,400 characters."""
+    search, refused = load_json(BUYER_SEARCH), {}
+    for state in areas.directory().states:
+        area = ServiceArea(areas.pin_ranges(areas.pincodes_in(state)))
+        reply = post_to_validator(checked_validator_url,
+                                  {SEARCH_KEY: search, ON_SEARCH_KEY: on_search(replace(SAMBAR_CATALOGUE, area=area))})
+        if reply["success"] is not True:
+            refused[state] = reply["response"].get("report")
+    assert len(areas.directory().states) == 36 and refused == {}, json.dumps(refused, indent=2)[:2000]
+
+
+@pytest.mark.ondc_live
+def test_official_validator_accepts_her_area_by_pin_code_and_refuses_a_broken_one(checked_validator_url):
+    """2 Dec: until she has GST registration her listing names her state's PIN codes (type 11), not all of
+    India. ONDC's validator must accept that area as Angatlo writes it, ranges and single codes together, and
+    must refuse a code that is not 6 digits, so that its acceptance means something."""
+    search = load_json(BUYER_SEARCH)
+    good = on_search(replace(SAMBAR_CATALOGUE, area=ServiceArea("522001-522003,522005,522007-522009")))
+    reply = post_to_validator(checked_validator_url, {SEARCH_KEY: search, ON_SEARCH_KEY: good})
+    assert reply["success"] is True, json.dumps(reply["response"].get("report"), indent=2)
+    broken = copy.deepcopy(good)
+    [tag] = serviceability(broken)
+    next(entry for entry in tag["list"] if entry["code"] == "val")["value"] = "522001-52200"
+    control = post_to_validator(checked_validator_url, {SEARCH_KEY: search, ON_SEARCH_KEY: broken})
+    report = control["response"]["report"][ON_SEARCH_KEY]
+    assert control["success"] is False and any("pincode" in str(message) for message in report.values()), report

@@ -26,9 +26,12 @@
         <label class="choice"><input type="radio" name="{{ field.name }}" value="{{ value }}"
           {% if submitted.get(field.name) == value %}checked{% endif %}> {{ text }}</label>
         {% endfor %}
+      {% elif field.kind == "long_text" %}
+        <textarea name="{{ field.name }}" rows="4" maxlength="{{ field.max_length }}"
+                  aria-label="{{ field.label }}">{{ submitted.get(field.name, '') }}</textarea>
       {% else %}
-        <input type="text" name="{{ field.name }}" value="{{ submitted.get(field.name, '') }}" maxlength="300"
-               aria-label="{{ field.label }}">
+        <input type="text" name="{{ field.name }}" value="{{ submitted.get(field.name, '') }}"
+               maxlength="{{ field.max_length }}" aria-label="{{ field.label }}">
       {% endif %}
       {% if field.hint %}<div class="hint">{{ field.hint }}</div>{% endif %}
     </div>

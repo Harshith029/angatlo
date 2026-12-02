@@ -89,7 +89,7 @@
 
 ### Claude builds
 
-- [ ] GST radius: an in-state delivery area (pincode lists or a circle), with an envelope that also passes ONDC's validator
+- [x] GST radius: an in-state delivery area (pincode lists or a circle), with an envelope that also passes ONDC's validator. Done 2 Dec: her state's PIN codes (type 11) from India Post's directory; ONDC's official validator accepted every state's area.
 - [ ] Freshness windows
 - [ ] Price floor
 - [ ] `/trace/{case}`

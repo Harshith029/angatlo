@@ -12,7 +12,7 @@ from test_server import SETTINGS
 from test_sqlite_store import raw_sql, sqlite_runtime
 
 from angatlo.agent.state import Case, Fact, Source, Stage
-from angatlo.console import Console, ConsoleServer, create_console
+from angatlo.console import MAX_FORM_BYTES, Console, ConsoleServer, create_console
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.shops import TEST_SEARCH
@@ -217,6 +217,29 @@ def test_a_choice_she_already_made_starts_selected(desk):
     desk.handoffs.open("c1", "resolve:veg_mark", {"item": "veg_mark"})
     page = desk.client.get(f"/handoffs/{desk.open_task()}").text
     assert re.search(r'value="veg"\s+checked', page) and not re.search(r'value="non-veg"\s+checked', page)
+
+
+SAMBAR_LINES = {"food_name": "Sambar Podi", "ingredients": "Coriander, Red chilli, Toor dal, Chana dal, Cumin, Asafoetida",
+                "allergen_line": "", "maker_address": "Savitri Home Masala, 7-3 Arundelpet 4th Line, Guntur 522002"}
+
+
+def test_a_label_change_opens_with_her_label_and_her_case_takes_only_the_changed_line(desk):
+    """Live test, 2 Dec: "Change" let the helper edit only the allergen line, so a misread ingredient stayed."""
+    phone = run_demo(desk.world)
+    desk.close(desk.open_task(), {"fssai_verified": "yes"})
+    first = desk.cases.load(MAKER).label_hash
+    phone.tap("CHANGE:label")
+    task_id = desk.open_task()
+    page = desk.client.get(f"/handoffs/{task_id}").text
+    assert '<textarea name="ingredients"' in page and SAMBAR_LINES["ingredients"] in page
+    fixed = {**SAMBAR_LINES, "ingredients": SAMBAR_LINES["ingredients"] + ", Curry leaves"}
+    assert desk.close(task_id, fixed).status_code == 303
+    case = desk.cases.load(MAKER)
+    assert case.stage == Stage.LABEL_REVIEW and case.label_hash != first  # drawn again, for her to approve
+    assert {name for name, fact in case.facts.items() if fact.source == Source.HELPER} == {"fssai_verified",
+                                                                                           "ingredients"}
+    phone.tap(phone.last_buttons()[0])
+    assert desk.cases.load(MAKER).pending == "q_unit_cost"
 
 
 def test_a_task_links_to_her_shop_profile(waiting):
@@ -446,7 +469,7 @@ def test_a_task_with_facts_is_not_closed_when_her_case_is_gone(desk):
 
 def test_an_oversized_form_is_refused_before_it_is_read(waiting):
     task_id = waiting.open_task()
-    page = waiting.close(task_id, {"fssai_verified": "yes", "padding": "x" * 20_000})
+    page = waiting.close(task_id, {"fssai_verified": "yes", "padding": "x" * (MAX_FORM_BYTES + 1)})
     assert page.status_code == 413 and len(waiting.handoffs.waiting()) == 1
 
 

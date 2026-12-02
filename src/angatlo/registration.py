@@ -27,6 +27,15 @@ class GstRoute(str, Enum):
     ENROL_WITH_PAN = "enrol_with_pan"
 
 
+class GstReason(str, Enum):
+    """Why the route applies. The agent tells her each reason in a message of its own, written to her."""
+
+    REGISTERED = "registered"
+    OTHER_STATES = "other_states"
+    OVER_THRESHOLD = "over_threshold"
+    PAN_ENROLMENT = "pan_enrolment"
+
+
 @dataclass(frozen=True)
 class FssaiResult:
     tier: FssaiTier
@@ -37,8 +46,9 @@ class FssaiResult:
 @dataclass(frozen=True)
 class GstResult:
     route: GstRoute
-    reason: str
+    reason: str  # for helpers and the record; she is told the code's own message
     keep_listings_in_state: bool
+    code: GstReason
 
 
 def _check_not_negative(name: str, value: float | None) -> None:
@@ -66,14 +76,17 @@ def gst_route(annual_turnover_rupees: int, sells_to_other_states: bool, gst_regi
     """Work out whether she can sell online without GST registration, and where."""
     _check_not_negative("annual_turnover_rupees", annual_turnover_rupees)
     if gst_registered:
-        return GstResult(GstRoute.REGISTERED, "She has GST registration, so she can sell in any state.", False)
+        return GstResult(GstRoute.REGISTERED, "She has GST registration, so she can sell in any state.", False,
+                         GstReason.REGISTERED)
     if sells_to_other_states:
         return GstResult(GstRoute.NEEDS_REGISTRATION,
                          "Selling to buyers in another state needs GST registration "
-                         "(CGST Act, section 24(i)). Until then, listings stay in her state.", True)
+                         "(CGST Act, section 24(i)). Until then, listings stay in her state.", True,
+                         GstReason.OTHER_STATES)
     if annual_turnover_rupees > GST_GOODS_THRESHOLD_RUPEES:
         return GstResult(GstRoute.NEEDS_REGISTRATION,
-                         "Turnover is above the GST threshold, so she needs GST registration.", True)
+                         "Turnover is above the GST threshold, so she needs GST registration.", True,
+                         GstReason.OVER_THRESHOLD)
     return GstResult(GstRoute.ENROL_WITH_PAN,
                      "She can sell online inside her own state after enrolling with her PAN "
-                     "(Notification 34/2023-Central Tax).", True)
+                     "(Notification 34/2023-Central Tax).", True, GstReason.PAN_ENROLMENT)

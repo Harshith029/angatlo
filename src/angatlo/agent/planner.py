@@ -204,23 +204,25 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
         return None
     params = {"unit_cost": money(sheet.unit_cost), "commission": str(policy.commission_pct),
               "floor": money(sheet.floor_price), "price": money(price)}
+    message = "price_review"
+    if policy.courier_per_unit > 0:  # name a courier cost only when the lowest safe price counts one
+        message, params = "price_review_courier", {**params, "courier": money(policy.courier_per_unit)}
     buttons = (Button(f"G2:{price_key(case)}", "btn_use_price"), Button("CHANGE:price", "btn_change"))
     review = replace(case, stage=Stage.PRICE_REVIEW, pending=None)
-    return StepResult(review, (Say("price_review", MappingProxyType(params), buttons),))
+    return StepResult(review, (Say(message, MappingProxyType(params), buttons),))
 
 
 def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
     sales = int(to_decimal(case.fact("annual_sales")) or 0)
     tier = fssai_tier(annual_turnover_rupees=sales)
     if tier.tier == FssaiTier.LICENCE and "fssai_licence" not in case.done_handoffs:
-        note = Say("fssai_licence_needed", MappingProxyType({"reason": tier.reason}))
-        return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (note,))
+        return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (Say("fssai_licence_needed"),))
     gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
                     gst_registered=case.fact("gst_registered") == "yes")
     radius = "india" if gst.route == GstRoute.REGISTERED else "state"
     if case.fact("radius") == radius:
         return case, ()
-    return with_fact(case, "radius", radius, Source.ANGATLO), (Say("radius_result", MappingProxyType({"reason": gst.reason})),)
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(f"radius_{gst.code.value}"),)
 
 
 def _after_label(case: Case, policy: Policy) -> StepResult:

@@ -48,7 +48,10 @@ SAMPLE_LISTING = MappingProxyType({
 def shop_problems(profile: SellerProfile, now: datetime) -> list[str]:
     """What ONDC's checks find wrong with her shop, in the catalogue's own words, found by listing the
     sample through it. Empty when her shop would pass."""
-    envelope = on_search_for(SAMPLE_LISTING, profile, search_for(TEST_SEARCH, profile), now)
+    try:
+        envelope = on_search_for(SAMPLE_LISTING, profile, search_for(TEST_SEARCH, profile), now)
+    except ValueError as error:  # a fact the catalogue cannot use, such as a state India Post does not know
+        return [f"Her shop cannot be listed yet: check her {error}."]
     return list(dict.fromkeys(issue.problem for issue in validate_on_search(envelope)))
 
 

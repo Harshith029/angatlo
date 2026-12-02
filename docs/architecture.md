@@ -128,7 +128,8 @@ sequenceDiagram
   |---|---|
   | `questions.py` | Maps each gap to a question: the answer type, the buttons, and which draft field the answer fills |
   | `draft.py` | A `LabelDraft` that records where each field came from. It is merged into the `LabelReading` before every re-check. |
-  | `channels.py` | Freshness windows per channel, and the sales radius |
+  | `channels.py` | Freshness windows per channel (not built yet) |
+  | `areas.py` | The sales radius as ONDC delivery areas: her own state's PIN codes, from India Post's directory (built 2 Dec) |
   | `catalogue.py` | Builds the full ONDC `on_search` envelope (see below) |
 
 - `ItemSpec` gains an `effective_from` date, so a rule can be scheduled to start later ([ADR 0001](adr/0001-rules-decide-ai-reads.md)).
@@ -144,6 +145,13 @@ sequenceDiagram
 
 - **Freshness.** From her shelf life and packing date, it works out for each channel when a batch stops being sellable. ONDC needs 30% or 45 days left, and Amazon needs 3 months.
 - **Sales radius.** It follows `gst_route()`: in her state now, after a PAN enrolment (Notification 34/2023-Central Tax); across India after GST registration (CGST Act, section 24(i)). The ONDC item's delivery area is set to match.
+
+`areas.py` (built 2 Dec, after the first live run found her listing still said all of India):
+
+- **The data.** India Post's All India Pincode Directory (data.gov.in, Government Open Data Licence - India). `python -m angatlo.cli.pincodes --api` fetches it through data.gov.in's API with the team's key (`DATA_GOV_IN_API_KEY` in `.env`, never printed); a CSV from the site's download form also works. It keeps each state and PIN code pair once, in `india_post/state_pincodes.csv`, and refuses a fetch far smaller than India's whole directory. `india_post/README.md` records each refresh.
+- **Her area.** `runtime/listing.service_area` gives all of India (serviceability type 12) once she has GST registration. Until then it gives her state's PIN codes (type 11), written as ranges like "522001-522003,522005" that only join neighbouring codes.
+- **Never another state.** A PIN code India Post lists under two states is left out of both, even when it is her own shop's code: buyers there then do not see her listing, which is the safe side of the GST rule. So is a likely mistake: an Army Post Office code (starting with 9), or a code whose first two digits are rare in its state, such as Telangana's 799001 (Agartala, in Tripura). The data's own README lists them. A shop whose state India Post does not know gets no area at all: the listing check reports "state", and a café helper corrects her shop profile. The shop form saves the state as India Post spells it, and refuses a PIN code India Post lists only in another state.
+- **The check.** `validate_on_search` copies the validator's serviceability rules: one area per item category, naming this shop's location and category; type 11 values are 6-digit codes or ranges with the unit "pincode"; type 12 is "IND" with the unit "country".
 
 ### 4.2 What already exists
 
@@ -393,7 +401,7 @@ NEW → CONSENT (G0) → PHOTOS (quality gate, 8 s debounce) → READING → [RE
 | `ASKING(q)` | One question at a time, chosen from the gaps. Each answer is read back with [Correct] / [Change]. The rules re-check after every answer. | The next question; `HELPER` for an item a person must check; `RENDERING` when the rules find no gaps left |
 | `HELPER` | A café helper handles the item in `/helper`, for example by checking the FSSAI number on FoSCoS. | Back to `ASKING` |
 | `RENDERING` | The corrected label is drawn as a PNG and a PDF. | `LABEL_REVIEW` |
-| `LABEL_REVIEW` | She checks the label and approves it (**G1**). | `PRICE_REVIEW` |
+| `LABEL_REVIEW` | She checks the label and approves it (**G1**). "Change" opens a "Correct her label" task: a café helper corrects the name, ingredients, allergen line or maker's address, and only the changed lines are saved. The label is then drawn again for her to approve. | `PRICE_REVIEW`; `HELPER`, then `RENDERING`, after "Change" |
 | `PRICE_REVIEW` | From her costs, Angatlo works out the cost sheet. A warning shows if her price is below the lowest safe price. She approves the price (**G2**). | `RADIUS` |
 | `RADIUS` | `gst_route()` decides where she may sell, for example "in-state for now". The ONDC delivery area is set to match. | `VALIDATING` |
 | `VALIDATING` | The full `on_search` envelope goes to ONDC's validator and to our in-house check. | `SUBMIT_REVIEW` on a pass; `ASKING` on a known error (its reason becomes the next question); `HELPER` on an unknown error |
@@ -518,7 +526,13 @@ The plan leaves these for the code to settle:
    - A GS1 India barcode is an optional upgrade. It costs ₹50,200 for the first year, and micro makers can get 80% back.
    - Done on 29 Nov: ONDC's hosted Workbench accepted all three test listings, including the one without a barcode.
    - See the [research](research/ean-barcode-path.md) and [ADR 0002](adr/0002-ondc-official-validator.md).
-10. **The in-state delivery area.** So far, the catalogue builder lists items for all of India (serviceability type 12). The in-state radius from `gst_route()` needs pincode lists (type 11) or a circle around her location (type 10). That envelope must also pass the validator before the demo shows "in-state for now".
+10. **The in-state delivery area: built on 2 Dec.**
+    - The first live run found her listing said all of India while she was told it stays in her state.
+    - The team leader chose her whole state by PIN code over a circle around her shop, since a circle can cross a state border.
+    - Her listing now names her state's PIN codes (serviceability type 11) until she has GST registration, then all of India (type 12). See `areas.py` above.
+    - The pinned validator accepts type 11 as 6-digit codes or ranges with the unit "pincode", and polygons (type 13) not at all (`utils/Retail/Search/on_search.ts`).
+    - Checked on 2 Dec: the official validator (commit 4d13362, in Docker) accepted a type-11 area of sample codes, ranges and single codes together, and refused the same area with a 5-digit code (`pytest -m ondc_live`, `tests/test_catalogue.py`).
+    - Then, with India Post's real directory (fetched through data.gov.in's API), the validator accepted every one of the 36 states' areas, and the demo conversation's own listing for Andhra Pradesh. See `src/angatlo/india_post/README.md`.
 
 ## 14. Glossary
 

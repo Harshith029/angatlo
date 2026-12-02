@@ -15,15 +15,20 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
+from angatlo.agent.draft import NO_ALLERGEN_LINE, merge
+from angatlo.areas import state_named, states_of
 from angatlo.agent.messages import MESSAGES, topic
 from angatlo.agent.questions import LABEL_QUESTIONS, QUESTIONS, Kind, Question
+from angatlo.agent.state import Case
 from angatlo.catalogue import Address, Shop, WorkingHours
+from angatlo.models import LabelReading
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.shops import TEST_SELLER_APP, shop_problems
 
 FOSCOS = "https://foscos.fssai.gov.in/"
 MAX_TEXT = 300
+MAX_LONG_TEXT = 1000  # her ingredients or her address, which can run long
 FSSAI_DIGITS = 14
 MAX_NUTRIENT = Decimal("10000")  # per 100 g: even pure fat is about 900 kcal
 NUTRIENTS = MappingProxyType({  # form field -> (the name the label rules read, its unit)
@@ -55,10 +60,12 @@ _PLAIN_AMOUNT = re.compile(r"\d{1,5}(?:\.\d{1,2})?")
 class FormField:
     name: str  # the fact it fills; for a nutrient, its key in NUTRIENTS
     label: str  # what the helper sees
-    kind: str  # "choice", "question", "fssai", "nutrient" or "text"
+    kind: str  # "choice", "question", "fssai", "nutrient", "allergen_line", "text" or "long_text" (a large box)
     choices: tuple[tuple[str, str], ...] = ()  # (value, what the helper sees)
     question: str = ""  # for "question": the question whose parser reads the answer
     hint: str = ""  # the form it is read in, shown under the field and with a problem
+    max_length: int = MAX_TEXT
+    empty_means: str | None = None  # the fact saved when the helper empties it; None: it must be filled
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,20 @@ class Form:
     fields: tuple[FormField, ...] = ()
     link: str = ""  # where the helper checks something, such as FoSCoS
     always: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))  # saved with every answer
+    only_changes: bool = False  # save only the answers that differ from what her case says now
+
+
+# The lines of her label a reader copies, which a helper corrects when she presses "Change" on her label.
+# Each fills a fact that agent/draft.merge prints over the reading.
+LABEL_LINES = (
+    FormField("food_name", "The name on the front", "text"),
+    FormField("ingredients", "Ingredients, heaviest first", "long_text", max_length=MAX_LONG_TEXT,
+              hint="Separated by commas, with any percentages and INS numbers, such as Mango (60%), Salt."),
+    FormField("allergen_line", "Allergen line", "allergen_line", empty_means=NO_ALLERGEN_LINE,
+              hint='Such as "Contains: milk, peanuts". Leave it empty if her label needs none.'),
+    FormField("maker_address", "Her business name and full address", "long_text", max_length=MAX_LONG_TEXT,
+              hint="With the PIN code."),
+)
 
 
 def form_for(kind: str, detail: Mapping[str, str]) -> Form:
@@ -101,9 +122,26 @@ def form_for(kind: str, detail: Mapping[str, str]) -> Form:
                                                                            ("own_trial", "her own trial"))),
                      *_fields_for((QUESTIONS["q_shelf_days"],))))
     if kind == "label_change":
-        return Form(kind, "She wants a different allergen line. Type the line she agrees to, starting with "
-                          "\"Contains:\".", (FormField("allergen_line", "Allergen line", "text"),))
+        return Form(kind, "She wants to change her label. Call her, ask what is wrong, and correct only those "
+                          "lines. Everything else on her label stays as it is.", LABEL_LINES, only_changes=True)
     return Form(kind, DONE_TASKS.get(kind, f"Finish \"{topic(kind)}\" with her, then mark this done."))
+
+
+def label_lines(reading: LabelReading) -> dict[str, str]:
+    """The lines of her label in LABEL_LINES, as her label has them now."""
+    return {"food_name": reading.food_name_front,
+            "ingredients": ", ".join(reading.ingredients) or reading.ingredients_text,
+            "allergen_line": reading.allergen_statement, "maker_address": reading.address_text}
+
+
+def current_answers(form: Form, case: Case | None) -> dict[str, str]:
+    """Her answers as they stand, so a helper corrects them instead of typing them all again. A label change
+    starts from her label as it is now, whether the reader copied a line or she gave it."""
+    if case is None:
+        return {}
+    if form.kind == "label_change":
+        return label_lines(merge(case))
+    return {item.name: value for item in form.fields if (value := case.fact(item.name)) is not None}
 
 
 # Her shop as ONDC needs it, filled once by a café helper. Each hint shows the form an answer is read in.
@@ -157,6 +195,9 @@ def read_shop(submitted: Mapping[str, str], now: datetime,
                 values[item.name] = value
     if not problems and values["closes_at"] <= values["opens_at"]:
         problems.append("Closes at: it must be after the time she opens.")
+    if not problems and (listed := states_of(values["pin_code"])) and values["state"] not in listed:
+        problems.append(f"PIN code: India Post lists {values['pin_code']} in {', '.join(sorted(listed))}, "
+                        f"not {values['state']}. Check both.")  # a new code India Post lacks is kept
     if problems:
         return None, problems
     profile = _profile(values, provider_id or _new_provider_id(values["shop_name"]))
@@ -181,6 +222,8 @@ def _shop_value(name: str, raw: str) -> tuple[str | None, str]:
     digits = re.sub(r"[\s-]", "", raw)
     if name == "pin_code":
         return (digits if re.fullmatch(r"\d{6}", digits) else None), "a PIN code has 6 digits."
+    if name == "state":  # saved as India Post spells it, so her listing's area can find its PIN codes
+        return state_named(raw), "type her state's full name, such as Andhra Pradesh."
     if name == "std_code":
         code = digits if digits.startswith("0") else f"0{digits}"
         return (code if re.fullmatch(r"0\d{2,4}", code) else None), "type the city's STD code, such as 0863."
@@ -243,13 +286,20 @@ def _profile(values: Mapping[str, str], provider_id: str) -> SellerProfile:
                          std_code=values["std_code"])
 
 
-def read_form(form: Form, submitted: Mapping[str, str], today: date) -> tuple[dict[str, str], list[str]]:
-    """The facts for her case, or no facts and the problems to show the helper."""
+def read_form(form: Form, submitted: Mapping[str, str], today: date,
+              current: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """The facts for her case, or no facts and the problems to show the helper. A form that keeps only
+    changes saves only the answers that differ from `current`, her case as it is now (current_answers)."""
     facts, problems, nutrients = dict(form.always), [], []
     for item in form.fields:
         raw = submitted.get(item.name, "").strip()
-        if not raw or len(raw) > MAX_TEXT or _ODD_CHARACTERS.search(raw):
-            problems.append(f"{item.label}: please type it, in {MAX_TEXT} characters or fewer.")
+        if form.only_changes and _same(raw, (current or {}).get(item.name, "")):
+            continue
+        if not raw and item.empty_means is not None:
+            facts[item.name] = item.empty_means
+            continue
+        if not raw or len(raw) > item.max_length or _ODD_CHARACTERS.search(raw):
+            problems.append(f"{item.label}: please type it, in {item.max_length} characters or fewer.")
             continue
         value, hint = _read(item, raw, today)
         if value is None:
@@ -292,12 +342,20 @@ def _read(item: FormField, raw: str, today: date) -> tuple[str | None, str]:
                 f"an FSSAI number has {FSSAI_DIGITS} digits.")
     if item.kind == "nutrient":
         return _amount(raw), "type a plain amount, such as 2.5."
+    if item.kind == "allergen_line":
+        starts_right = re.match(r"contains\b", raw, re.IGNORECASE) is not None
+        return (raw if starts_right else None), 'start it with "Contains:", or leave it empty.'
     if item.kind == "question":
         value = _PARSER.parse(raw, QUESTIONS[item.question], today)
         if value in BOT_ONLY_ANSWERS.get(item.question, ()):
             return None, item.hint  # read, but not hers to save: only her own button acts on it
         return value, f"the bot could not read that. {item.hint or 'Type it plainly.'}"
     return raw, ""
+
+
+def _same(typed: str, now: str) -> bool:
+    """Whether an answer says what her case says now: spaces alone are no change."""
+    return " ".join(typed.split()) == " ".join(now.split())
 
 
 def _amount(raw: str) -> str | None:
