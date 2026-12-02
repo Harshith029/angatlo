@@ -15,6 +15,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pillow>=13.0",  # 13.0 fixed 62 advisories, among them a heap overflow in the JPEG decoder (GHSA-8g5g-8vmr-9782)
     "playwright>=1.65,<2",  # draws her label with the Edge already on the laptop (ADR 0003); no browser download
+    "segno>=1.6.6,<2",  # the QR code on the printed guide (cli/whatsapp_guide.py); pure Python, no dependencies
 ]
 
 [project.optional-dependencies]
@@ -25,7 +26,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 angatlo = ["templates/*.html", "label_assets/*.md", "label_assets/*.png", "label_assets/fonts/*", "india_post/*.csv",
-           "india_post/*.md"]
+           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
