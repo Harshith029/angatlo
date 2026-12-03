@@ -23,7 +23,7 @@ Claude is building the code. These are the things only you can do, because they 
 - Never paste keys into chat, WhatsApp groups or GitHub.
 - Put them in a file named `.env` in the `angatlo` folder on the laptop. Copy `.env.example`, which lists each name, and fill in the values. `.env` never goes to GitHub.
 - For `WHATSAPP_VERIFY_TOKEN`, make up any long random string. On the day of the first phone run you type the same string into the webhook settings of the Meta app.
-- To check the keys, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.check` in PowerShell from the `angatlo` folder. It says what is missing or wrong, tests each key with one free call, and never shows a key.
+- To check the keys, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.check` in PowerShell from the `angatlo` folder. It says what is missing or wrong, tests each key with one free call, asks Meta whether it will deliver the bot's replies, and never shows a key. Even when everything passes, send the bot one message from a phone: Meta can hold back replies in ways the check can't see, as it did on 2–3 December.
 
 ## 4. Label photos for the accuracy test (by 1 December)
 - Photograph **20 real packaged-food labels** from shops: pickles, masalas and snacks.

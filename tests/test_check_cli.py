@@ -1,8 +1,10 @@
-"""The key check: each key's form, then one free call per service, and never a key on the screen."""
+"""The key check: each key's form, then one free call per service, and never a key on the screen.
+WhatsApp gets a second free call: does Meta deliver what the bot sends?"""
 import hashlib
 import hmac
 
 import httpx
+import pytest
 
 from angatlo.cli import check
 from angatlo.cli.check import main
@@ -11,13 +13,36 @@ GOOD = {"WHATSAPP_TOKEN": "EAAtoken123", "WHATSAPP_PHONE_NUMBER_ID": "1234567890
         "WHATSAPP_APP_SECRET": "appsecret42", "WHATSAPP_VERIFY_TOKEN": "verify-me-please",
         "SARVAM_API_KEY": "sk_sarvam_999", "GEMINI_TEST_API_KEY": "AIzaGemini77"}
 SECRETS = ("EAAtoken123", "appsecret42", "verify-me-please", "sk_sarvam_999", "AIzaGemini77")
+DELIVERS = {"health_status": {"can_send_message": "AVAILABLE", "entities": [
+    {"entity_type": "PHONE_NUMBER", "id": "1234567890", "can_send_message": "AVAILABLE"},
+    {"entity_type": "WABA", "id": "2222222222", "can_send_message": "AVAILABLE"}]}, "id": "1234567890"}
+# Meta's answer on 2 Dec, in its own words (the ids are made up). Every key worked, and Meta took each reply,
+# then dropped it (131031): the account's payment method blocks it. The unverified business only limits it.
+HELD_BACK = {"health_status": {"can_send_message": "BLOCKED", "entities": [
+    {"entity_type": "PHONE_NUMBER", "id": "1234567890", "can_send_message": "AVAILABLE",
+     "can_receive_call_sip": "BLOCKED",  # errors on a part that can send are about calls, not messages
+     "errors": [{"error_code": 138024,
+                 "error_description": "WhatsApp Business calling cannot use SIP because it is not enabled",
+                 "possible_solution": "Configure SIP using {PHONE_NUMBER_ID}/settings API"}]},
+    {"entity_type": "WABA", "id": "2222222222", "can_send_message": "BLOCKED",
+     "errors": [{"error_code": 141006,
+                 "error_description": "There is an error with the payment method. This will block business "
+                                      "initiated conversations.",
+                 "possible_solution": "There was an error with your payment method. Please add a new payment "
+                                      "method to the account."}]},
+    {"entity_type": "BUSINESS", "id": "3333333333", "can_send_message": "LIMITED",
+     "errors": [{"error_code": 141010, "error_description": "The Business has not passed business verification.",
+                 "possible_solution": "Visit business settings and start or resolve the business verification "
+                                      "request."}]},
+    {"entity_type": "APP", "id": "4444444444", "can_send_message": "AVAILABLE"}]}, "id": "1234567890"}
 
 
-def services(*, graph=None, proof=None, bare=None, sarvam=None, gemini=None):
+def services(*, graph=None, proof=None, bare=None, health=None, sarvam=None, gemini=None):
     """Meta, Sarvam and Google stand-ins that answer by host; each answers yes unless told otherwise.
 
-    For Meta: `graph` answers every call (a refused token or number), `proof` the calls that carry
-    the app secret's proof, and `bare` the calls without it."""
+    For Meta: `graph` answers every call (a refused token or number), `proof` the calls for the number's
+    details that carry the app secret's proof, `bare` those without it, and `health` the question whether
+    Meta delivers what the bot sends."""
     seen: list[httpx.Request] = []
     number = httpx.Response(200, json={"display_phone_number": "+1 555-010-0000", "id": "1234567890"})
 
@@ -26,11 +51,13 @@ def services(*, graph=None, proof=None, bare=None, sarvam=None, gemini=None):
         if request.url.host == "graph.facebook.com":
             if graph is not None:
                 return graph
-            if "appsecret_proof" in request.url.params:
+            proven = "appsecret_proof" in request.url.params
+            if proven:
                 expected = hmac.new(b"appsecret42", b"EAAtoken123", hashlib.sha256).hexdigest()
                 assert request.url.params["appsecret_proof"] == expected
-                return proof or number
-            return bare or number
+            if request.url.params.get("fields") == "health_status":
+                return health or httpx.Response(200, json=DELIVERS)
+            return (proof if proven else bare) or number
         if request.url.host == "api.sarvam.ai":
             return sarvam or httpx.Response(200, json={"operations": ["split", "classify"]})
         return gemini or httpx.Response(200, json={"name": "models/gemini-3.6-flash"})
@@ -48,18 +75,31 @@ def run(capsys, env, *args, **answers):
 
 def test_a_complete_env_passes_every_check(capsys):
     code, out, seen = run(capsys, GOOD)
-    assert code == 0 and "FIX" not in out and "Everything is ready" in out
+    assert code == 0 and "FIX" not in out and "Every key works" in out
     assert "+1 555-010-0000" in out and "it belongs to the app that made the token" in out
-    assert [request.url.host for request in seen] == ["graph.facebook.com", "api.sarvam.ai",
+    assert "WhatsApp replies: Meta delivers them" in out
+    assert [request.url.host for request in seen] == ["graph.facebook.com", "graph.facebook.com", "api.sarvam.ai",
                                                       "generativelanguage.googleapis.com"]
     assert "appsecret_proof" in seen[0].url.params  # one call proves the token, the number and the secret
+    assert seen[1].url.params["fields"] == "health_status"  # the next asks whether Meta delivers replies
 
 
-def test_an_app_that_requires_the_secret_passes_on_the_first_call(capsys):
+def test_a_pass_still_asks_for_one_message_from_a_phone(capsys):
+    """On 3 Dec every key worked and Meta's health_status passed (a limit only), yet Meta dropped each reply
+    (131031): it had restricted the business, which health_status does not show. So a pass is never "ready"."""
+    code, out, _ = run(capsys, GOOD)
+    assert code == 0 and "Everything is ready" not in out
+    assert out.splitlines()[-1] == ("Every key works. Meta can still hold back replies in ways this check can't see "
+                                    "(as on 2-3 Dec). Send one message from a phone to be sure.")
+    assert out.isascii()  # a Windows console in any code page can show it
+
+
+def test_an_app_that_requires_the_secret_gets_its_proof_on_every_call(capsys):
     required = httpx.Response(400, json={"error": {"code": 100, "message": "requires an appsecret_proof"}})
     code, out, seen = run(capsys, GOOD, bare=required)
-    assert code == 0 and "Everything is ready" in out
-    assert len([request for request in seen if request.url.host == "graph.facebook.com"]) == 1
+    meta = [request for request in seen if request.url.host == "graph.facebook.com"]
+    assert code == 0 and "Every key works" in out
+    assert len(meta) == 2 and all("appsecret_proof" in request.url.params for request in meta)
 
 
 def test_a_wrong_number_with_a_proof_asks_to_check_the_number_and_the_secret(capsys):
@@ -76,16 +116,20 @@ def test_without_an_app_secret_the_token_is_still_checked(capsys):
 
 
 def test_each_key_goes_only_to_its_own_service(capsys):
-    _, _, (meta, sarvam, gemini) = run(capsys, GOOD)
-    assert meta.headers["authorization"] == "Bearer EAAtoken123" and "api-subscription-key" not in meta.headers
+    _, _, (number, health, sarvam, gemini) = run(capsys, GOOD)
+    for meta in (number, health):
+        assert meta.headers["authorization"] == "Bearer EAAtoken123" and "api-subscription-key" not in meta.headers
     assert sarvam.headers["api-subscription-key"] == "sk_sarvam_999" and "authorization" not in sarvam.headers
     assert gemini.headers["x-goog-api-key"] == "AIzaGemini77" and "key=" not in str(gemini.url)
     assert gemini.url.path == "/v1beta/models/gemini-3.6-flash"
 
 
 def test_offline_only_checks_that_each_key_is_there_and_well_formed(capsys):
-    code, _, seen = run(capsys, GOOD, "--offline")
+    code, out, seen = run(capsys, GOOD, "--offline")
     assert code == 0 and seen == []
+    assert "Every key works" not in out  # nothing was tried, so it does not say they work
+    assert out.splitlines()[-1] == ("Every key is there and in the right form. Run this again without --offline "
+                                    "to try each one.")
 
 
 def test_an_empty_key_is_named_with_where_to_get_it(capsys):
@@ -101,14 +145,16 @@ def test_a_badly_pasted_key_is_flagged_without_showing_it(capsys):
 def test_a_refused_whatsapp_token_says_what_to_do_and_skips_the_secret(capsys):
     refused = httpx.Response(400, json={"error": {"code": 190, "message": "Invalid OAuth access token"}})
     code, out, seen = run(capsys, GOOD, graph=refused)
-    assert code == 1 and "generate it again" in out
+    assert code == 1 and "generate it again" in out and "WhatsApp replies" not in out  # nothing more to ask
     assert len([request for request in seen if request.url.host == "graph.facebook.com"]) == 1
 
 
 def test_an_app_secret_from_another_app_is_caught(capsys):
     wrong = httpx.Response(400, json={"error": {"code": 100, "message": "Invalid appsecret_proof"}})
-    code, out, _ = run(capsys, GOOD, proof=wrong)
+    code, out, seen = run(capsys, GOOD, proof=wrong)
+    asked = [request for request in seen if request.url.params.get("fields") == "health_status"]
     assert code == 1 and "App settings > Basic" in out
+    assert "Meta delivers them" in out and "appsecret_proof" not in asked[0].url.params  # asked the way that worked
 
 
 def test_a_refused_sarvam_key_says_where_to_get_a_new_one(capsys):
@@ -177,3 +223,51 @@ def test_a_blocked_app_is_sent_to_metas_dashboard_before_a_new_token(capsys):
     code, out, _ = run(capsys, GOOD, graph=blocked)
     assert code == 1 and "Business Support Home" in out
     assert out.index("Business Support Home") < out.index("generate the token again")
+
+
+def test_an_account_meta_holds_replies_back_for_is_named_with_metas_reason(capsys):
+    """Every key can work while Meta drops each reply, as on 2 Dec. Only its health_status says so beforehand."""
+    code, out, _ = run(capsys, GOOD, health=httpx.Response(200, json=HELD_BACK))
+    blocked = next(line for line in out.splitlines() if "141006" in line)
+    limited = next(line for line in out.splitlines() if "141010" in line)
+    assert code == 1 and "1 thing(s) to fix" in out  # the block; the limit alone would not stop replies
+    assert blocked.split()[0] == "FIX" and "The WhatsApp Business account" in blocked
+    assert "add a new payment method" in blocked
+    assert limited.split()[0] == "ok" and "business verification" in limited
+    assert "138024" not in out and "SIP" not in out  # calls, not messages
+
+
+@pytest.mark.parametrize("info", [["The business can start conversations with 250 customers a day."],
+                                  "The business can start conversations with 250 customers a day."],
+                         ids=["a-list", "one-text"])
+def test_a_limited_account_passes_and_shows_its_limit(capsys, info):
+    limited = {"health_status": {"can_send_message": "LIMITED", "entities": [
+        {"entity_type": "BUSINESS", "id": "3333333333", "can_send_message": "LIMITED", "additional_info": info}]}}
+    code, out, _ = run(capsys, GOOD, health=httpx.Response(200, json=limited))
+    assert code == 0 and "Every key works" in out and "250 customers a day" in out
+
+
+def test_when_meta_does_not_answer_about_delivery_it_says_to_try_again(capsys):
+    code, out, _ = run(capsys, GOOD, health=httpx.Response(503))
+    assert code == 1 and "whether it delivers them" in out and "try again" in out
+
+
+@pytest.mark.parametrize("answer", [
+    {"id": "1234567890"},
+    {"health_status": {"can_send_message": ["BLOCKED"]}},
+    {"health_status": {"can_send_message": "BLOCKED", "entities": "none"}},
+    {"health_status": {"can_send_message": "BLOCKED",
+                       "entities": [{"entity_type": ["WABA"], "can_send_message": "BLOCKED", "errors": "declined"}]}},
+], ids=["no-health-status", "status-not-text", "parts-not-a-list", "part-without-reasons"])
+def test_an_unclear_answer_about_delivery_never_passes(capsys, answer):
+    code, out, _ = run(capsys, GOOD, health=httpx.Response(200, json=answer))
+    assert code == 1 and "FIX  WhatsApp replies" in out
+
+
+def test_metas_words_reach_the_screen_as_one_short_plain_line(capsys):
+    noisy = {"health_status": {"can_send_message": "BLOCKED", "entities": [
+        {"entity_type": "WABA", "can_send_message": "BLOCKED",
+         "errors": [{"error_code": 141006, "error_description": "Card\x1b[2J declined.\n\nCall " + "x" * 5000}]}]}}
+    code, out, _ = run(capsys, GOOD, health=httpx.Response(200, json=noisy))
+    line = next(line for line in out.splitlines() if "141006" in line)
+    assert code == 1 and "\x1b" not in out and "Card[2J declined. Call x" in line and len(line) < 600
