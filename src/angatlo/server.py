@@ -35,7 +35,7 @@ from typing import Protocol
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
-from angatlo.adapters.whatsapp import parse_webhook, valid_signature, verify_subscription
+from angatlo.adapters.whatsapp import failed_deliveries, parse_webhook, valid_signature, verify_subscription
 from angatlo.intake import KeyedWorker, RateLimit, RecentIds, Worker
 from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
@@ -182,6 +182,9 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             payload = json.loads(body)
         except (ValueError, RecursionError):
             return PlainTextResponse("bad json", status_code=400)
+        for failure in failed_deliveries(payload, settings.phone_number_id):
+            LOG.warning("WhatsApp could not deliver a reply",
+                        extra={"code": failure.code, "title": failure.title, "details": failure.details})
         for inbound in parse_webhook(payload, settings.phone_number_id):
             if taken.seen(inbound.message_id):
                 continue  # Meta delivered this batch again after a 503; this one is already queued or done

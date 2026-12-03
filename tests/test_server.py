@@ -1,12 +1,13 @@
 """The webhook server: Meta's handshake, signature checks, intake limits and handing messages to the
 runtime; and the settings it starts from."""
 import json
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
-from test_whatsapp import MAKER, TEXT, signed, webhook
+from test_whatsapp import MAKER, TEXT, receipt, signed, webhook
 
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.intake import RateLimit
@@ -165,6 +166,16 @@ def test_when_too_much_is_waiting_meta_is_asked_to_deliver_again():
     client = TestClient(create_app(SETTINGS, Broken(), worker=Full()))
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 503
+
+
+def test_a_reply_meta_could_not_deliver_is_logged_with_its_reason_but_not_her_number(caplog):
+    client, world = server()
+    body = json.dumps(receipt({"code": 131026, "title": "Message undeliverable"})).encode()
+    with caplog.at_level(logging.WARNING):
+        assert post(client, body, signed(body)).status_code == 200
+    record = next(r for r in caplog.records if r.getMessage() == "WhatsApp could not deliver a reply")
+    assert (record.code, record.title) == (131026, "Message undeliverable")
+    assert MAKER not in caplog.text and events(world) == []
 
 
 def test_a_message_that_fails_in_the_background_is_logged_and_meta_still_gets_200(caplog):
