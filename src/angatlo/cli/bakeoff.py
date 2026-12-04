@@ -15,7 +15,8 @@ Readings are saved to readings-<reader>.json after every label, so a crash or Ct
 that was paid for. A later run sends only the labels whose photos changed, or that failed, so fixing
 a grade and running again costs nothing. `--fresh` sets the saved readings aside (as .bak) and reads
 everything again, and so does any change to the readers' shared instructions or to a reader's own
-settings, such as GEMINI_MODEL.
+settings, such as GEMINI_MODEL. Sarvam's reply is saved too, with its confidences, and each run
+makes the reading from it again: a new confidence rule is scored without a new read.
 
 The winner wrongly passes the fewest items, then raises the fewest false alarms. A reader that did
 not read every label cannot win: failing is not reading. Everything stays in FOLDER, on this
@@ -34,12 +35,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from angatlo.adapters.label_reader import MAX_PHOTOS, contract_version, reading_from_reply
+from angatlo.adapters.label_reader import MAX_PHOTOS, ReadingError, contract_version, reading_from_reply
 from angatlo.adapters.label_reader_gemini import GeminiLabelReader
 from angatlo.adapters.label_reader_gemini import request_setup as gemini_setup
-from angatlo.adapters.label_reader_sarvam import SarvamLabelReader
+from angatlo.adapters.label_reader_sarvam import SarvamLabelReader, reading_from_sarvam
 from angatlo.adapters.label_reader_sarvam import request_setup as sarvam_setup
 from angatlo.cli.reader_keys import ReaderKeys
 from angatlo.evaluation import (
@@ -71,6 +73,11 @@ ONEDRIVE_WARNING = ("This folder is inside OneDrive, so its photos and readings 
                     "keep makers' photos out of it.")
 
 ReaderFactory = Callable[[], LabelReader]
+FromReply = Callable[[Mapping[str, Any]], LabelReading]
+
+# Readers whose reply is saved with each reading, and how a saved reply becomes a reading under
+# today's rule. Such a reader is asked for its reply (read_reply); any other saves its reading only.
+FROM_REPLY: Mapping[str, FromReply] = MappingProxyType({"sarvam": reading_from_sarvam})
 
 
 @dataclass(frozen=True)
@@ -204,7 +211,8 @@ def _warn(folder: Path, factories: Mapping[str, ReaderFactory]) -> None:
 def _read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[str],
               products: Mapping[str, Product], graded: GradeSheet, fresh: bool, setup: str) -> Outcome:
     path = folder / f"readings-{name}.json"
-    saved = _saved(path, fresh, setup)
+    from_reply = FROM_REPLY.get(name)
+    saved = _saved(path, fresh, setup, from_reply)
     started = time.perf_counter()
     readings: dict[str, LabelReading] = {}
     failures: dict[str, str] = {}
@@ -225,18 +233,28 @@ def _read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[
                 continue
             reader = reader or factory()
             try:
-                readings[label] = reader.read(pack.photos)
+                readings[label], reply = _read(reader, pack.photos, from_reply)
             except (ServiceError, OSError) as error:  # the message carries a status and code, never label text
                 failures[label] = f"{type(error).__name__}: {error}"
                 continue
             sent += len(pack.photos)
-            saved[label] = {"photos": fingerprint, "read_at": _now(), "reading": readings[label]}
+            saved[label] = {"photos": fingerprint, "read_at": _now(), "reading": readings[label], "reply": reply}
             _write(path, name, setup, saved)  # after every label, so a crash or Ctrl-C loses nothing paid for
     finally:
         _close(reader)
     findings = {label: check_label(reading, products[label]) for label, reading in readings.items()}
     return Outcome(name, findings, failures, left_out, compare(findings, graded.grades), sent,
                    time.perf_counter() - started)
+
+
+def _read(reader: LabelReader, photos: Sequence[Media],
+          from_reply: FromReply | None) -> tuple[LabelReading, Mapping[str, Any] | None]:
+    """The reading, and the reply it was made from when the reader gives one and its rule is known here."""
+    read_reply = getattr(reader, "read_reply", None)
+    if from_reply is None or not callable(read_reply):
+        return reader.read(photos), None
+    reply = read_reply(photos)
+    return from_reply(reply), reply
 
 
 def _pack(label_folder: Path) -> Pack:
@@ -275,7 +293,7 @@ def _fingerprint(photos: Sequence[Media]) -> str:
     return digest.hexdigest()
 
 
-def _saved(path: Path, fresh: bool, setup: str) -> dict[str, dict[str, Any]]:
+def _saved(path: Path, fresh: bool, setup: str, from_reply: FromReply | None = None) -> dict[str, dict[str, Any]]:
     """The readings saved by earlier runs, by label; set aside when asked, unreadable or out of date."""
     if not path.exists():
         return {}
@@ -287,11 +305,25 @@ def _saved(path: Path, fresh: bool, setup: str) -> dict[str, dict[str, Any]]:
             return _set_aside(path, "the readers' instructions have changed since")
         if record.get("setup", "") != setup:
             return _set_aside(path, "the reader's settings have changed since")
-        return {label: {"photos": str(entry["photos"]), "read_at": str(entry.get("read_at", "")),
-                        "reading": reading_from_reply(entry["reading"])}
-                for label, entry in record["labels"].items()}
+        return {label: _kept(label, entry, from_reply) for label, entry in record["labels"].items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return _set_aside(path, f"it could not be read ({type(error).__name__})")
+
+
+def _kept(label: str, entry: Mapping[str, Any], from_reply: FromReply | None) -> dict[str, Any]:
+    """One saved label. With its reply saved, the reading is made from the reply again, under today's rule.
+    A reply that cannot be read again leaves the reading saved with it, so a paid label is not read again."""
+    reply = entry.get("reply")
+    reading = None
+    if reply is not None and from_reply is not None:
+        try:
+            reading = from_reply(reply)
+        except ReadingError:
+            print(f"{_printable(label)}: its saved reply could not be read again, so its saved reading is used")
+    if reading is None:
+        reading = reading_from_reply(entry["reading"])
+    return {"photos": str(entry["photos"]), "read_at": str(entry.get("read_at", "")), "reading": reading,
+            "reply": reply}
 
 
 def _set_aside(path: Path, why: str) -> dict[str, dict[str, Any]]:
@@ -304,11 +336,16 @@ def _set_aside(path: Path, why: str) -> dict[str, dict[str, Any]]:
 def _write(path: Path, reader: str, setup: str, saved: Mapping[str, Mapping[str, Any]]) -> None:
     """Replace the file in one step, so a crash mid-write never leaves half a file."""
     record = {"reader": reader, "contract": CONTRACT, "setup": setup,
-              "labels": {label: {"photos": entry["photos"], "read_at": entry["read_at"],
-                                 "reading": asdict(entry["reading"])} for label, entry in saved.items()}}
+              "labels": {label: _as_saved(entry) for label, entry in saved.items()}}
     partial = path.with_name(path.name + ".partial")
     partial.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     partial.replace(path)
+
+
+def _as_saved(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """One label as it is written: its reading, and the reply it was made from when there is one."""
+    saved = {"photos": entry["photos"], "read_at": entry["read_at"], "reading": asdict(entry["reading"])}
+    return saved | ({"reply": entry["reply"]} if entry.get("reply") is not None else {})
 
 
 def _report(outcomes: Sequence[Outcome], labels: Sequence[str], graded: GradeSheet, notes: Sequence[str]) -> str:

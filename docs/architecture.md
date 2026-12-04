@@ -234,7 +234,7 @@ Two wrappers sit on the translation and voice ports. `runtime/phrases.py` keeps 
 
 - The same interface, over Sarvam Document AI Extract and Google Gemini's free tier.
 - The JSON they return is validated. If it fails: one retry, then a helper.
-- The bake-off saves every reading (`readings-<reader>.json`), so scoring again costs nothing. The live system keeps no cache of readings, because a reading holds a maker's name and address.
+- The bake-off saves every reading (`readings-<reader>.json`), and Sarvam's reply with its confidences, so scoring again, even under a new confidence rule, costs nothing. The live system keeps no cache of readings, because a reading holds a maker's name and address.
 
 **`photo_check.py`**
 

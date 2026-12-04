@@ -5,7 +5,10 @@ mistake is a false pass: the rules calling an item fine when it is not. Hence:
 - the instructions forbid guessing, completing, correcting or translating;
 - a field that comes back as the wrong kind of value is dropped and its item marked "unreadable";
 - a reader may mark items unreadable itself, and Sarvam's low-confidence fields count as unreadable.
-An unreadable item becomes a retake or a helper's job, never a pass.
+An unreadable item becomes a retake or a helper's job, never a pass. Two things are not doubts: a null
+part of an additive is simply not printed, as a missing field is; and the languages are a judgement,
+not copied text, so when the ingredients, nutrition and allergen text read are in English, the label
+counts as using English whatever the reader guessed.
 
 Every reader (Gemini, Sarvam, and Lyzr if its credits come) implements the LabelReader port with
 these same fields, so the bake-off compares readers and nothing else.
@@ -28,6 +31,12 @@ MAX_PHOTOS = 8  # the sides of one pack; more is a mistake or abuse, and each ph
 MAX_TEXT = 2000  # characters per field; a reader that loops must not flood the rules
 MAX_ENTRIES = 100  # list entries per field
 REPLY_LIMIT = 2 * 1024 * 1024  # bytes; a reading's JSON is a few kilobytes, so anything this big is a fault
+# The label counts as using English when this text, read surely, holds enough English and hardly any other
+# script than English or Devanagari (Hindi's): the name, address and weight do not count, as they are often
+# in English letters on a label otherwise in Kannada or Telugu.
+ENGLISH_FIELDS = ("ingredients", "nutrition_text", "allergen_statement")
+ENGLISH_LETTERS = 20
+ENGLISH_SHARE = 0.8  # of each field's letters, at least this share in English or Devanagari
 VEG_ANSWERS = {"veg": "veg", "non-veg": "non-veg", "non veg": "non-veg", "nonveg": "non-veg", "none": "", "": ""}
 
 INSTRUCTIONS = """These photos show one packaged food made in India: the front, the back and the sides of the same pack.
@@ -115,12 +124,16 @@ def reading_from_reply(reply: object, doubtful: Collection[str] = ()) -> LabelRe
     A missing field means "not seen". A field of the wrong kind, or a non-empty one named in
     `doubtful` (read with low confidence), is left empty and its item marked unreadable, so it can
     never pass. An empty doubtful field stays plain "not seen": she is not asked to retake a photo of
-    something that is simply not on her label.
+    something that is simply not on her label. When the ingredients, nutrition and allergen text show
+    English (ENGLISH_FIELDS), English is among the languages, whatever the reader guessed, and an unsure
+    list of languages no longer makes the item unreadable; the reader's own "unreadable" mark for it
+    stays, and any other language still comes from the reader.
     """
     if not isinstance(reply, Mapping):
         raise ReadingError("the reply is not a JSON object")
     values: dict[str, Any] = {}
-    unreadable = set(_known_items(reply.get("unreadable")))
+    marked = set(_known_items(reply.get("unreadable")))
+    unreadable = set(marked)
     for field in FIELDS:
         raw = reply.get(field.name)
         if raw is None:
@@ -130,7 +143,39 @@ def reading_from_reply(reply: object, doubtful: Collection[str] = ()) -> LabelRe
             unreadable.add(field.item)
         else:
             values[field.name] = value
+    if _shows_english(values):
+        values["languages"] = _with_english(values.get("languages", ()))
+        if "language" not in marked:
+            unreadable.discard("language")
     return LabelReading(**values, unreadable=tuple(key for key in ITEM_KEYS if key in unreadable))
+
+
+def _shows_english(values: Mapping[str, Any]) -> bool:
+    """Whether the ingredients, nutrition and allergen text read are in English, with Hindi at most: each one
+    read must be, and together they must hold ENGLISH_LETTERS English letters. Hindi or Kannada written in
+    English letters counts as English: letters alone cannot tell them apart."""
+    fields = [[char for text in _as_texts(values.get(name)) for char in text if char.isalpha()]
+              for name in ENGLISH_FIELDS]
+    if any(sum(map(_english_or_hindi, letters)) < ENGLISH_SHARE * len(letters) for letters in fields):
+        return False
+    return sum(char.isascii() for letters in fields for char in letters) >= ENGLISH_LETTERS
+
+
+def _english_or_hindi(char: str) -> bool:
+    """A letter of English (or of the accented Latin of an import's French) or of Devanagari, Hindi's script."""
+    return char < _LATIN_END or _DEVANAGARI[0] <= char <= _DEVANAGARI[1]
+
+
+def _as_texts(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,)
+    return tuple(text for text in value if isinstance(text, str)) if isinstance(value, tuple) else ()
+
+
+def _with_english(languages: tuple[str, ...]) -> tuple[str, ...]:
+    if any(language.strip().lower() == "english" for language in languages):
+        return languages
+    return ("English", *languages)
 
 
 def check_photos(photos: Sequence[Media], accepted: Collection[str]) -> None:
@@ -161,6 +206,8 @@ def _property(field: Field) -> dict[str, Any]:
 _ABSENT = re.compile(r"n/?a|nil|none|null|unknown|nothing|not (?:applicable|available|found|given|mentioned|"
                      r"present|printed|seen|shown|specified|visible)")
 _UNREADABLE_WORDS = re.compile(r"illegible|unreadable|unclear|blurred|blurry|cut off|not (?:clear|legible|readable)")
+_LATIN_END = "ɐ"  # English and the accented Latin letters (French on an import) come before this
+_DEVANAGARI = ("ऀ", "ॿ")
 
 
 def _cleaned(raw: str) -> str | None:
@@ -211,11 +258,17 @@ def _additives(raw: object) -> tuple[Additive, ...] | None:
         return None
     parsed = []
     for entry in raw[:MAX_ENTRIES]:
-        parts = [_text(entry.get(key, "")) for key in ("functional_class", "name", "ins")]
+        parts = [_part(entry.get(key)) for key in ("functional_class", "name", "ins")]
         if any(part is None for part in parts):
             return None
-        parsed.append(Additive(*parts))  # type: ignore[arg-type]
+        if any(parts):  # an additive with nothing in it declares nothing
+            parsed.append(Additive(*parts))  # type: ignore[arg-type]
     return tuple(parsed)
+
+
+def _part(raw: object) -> str | None:
+    """One part of an additive. A null part is not printed, as a missing field is not seen."""
+    return "" if raw is None else _text(raw)
 
 
 def _known_items(raw: object) -> Iterable[str]:
