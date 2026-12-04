@@ -119,6 +119,12 @@ def angatlo_says(page: Page, words: str) -> None:
     expect(page.locator("#log .line-angatlo .words", has_text=words).last).to_be_visible()
 
 
+def on_step(page: Page, number: int) -> None:
+    """The bar above her chat shows her on step `number`, with the steps before it done."""
+    expect(page.locator('#steps [aria-current="step"]')).to_have_attribute("data-step", str(number))
+    expect(page.locator("#steps .step.done")).to_have_count(number - 1)
+
+
 def type_and_send(page: Page, text: str) -> None:
     page.locator("#text").fill(text)
     page.locator("#send").click()
@@ -136,11 +142,13 @@ def agree_and_send_her_label(phone: Watched, web: Web) -> None:
     angatlo_says(page, f"{MARK}Namaste! I am Angatlo")
     tap(page, f"{MARK}Yes")
     expect(page.locator("#tools")).to_be_visible()
+    on_step(page, 1)  # her label photos
     page.locator("#gallery-input").set_input_files(files=[{
         "name": "label.jpg", "mimeType": "image/jpeg", "buffer": phone_photo(width=4000, height=3000)}])
     expect(page.locator("#log .line-her .picture img")).to_have_count(1)
     assert web.wait(8) == 1  # she has stopped sending: her label is read
     angatlo_says(page, f"{MARK}What kind of product is this?")
+    on_step(page, 2)  # the questions
 
 
 def detailed_photo(width: int = 4000, height: int = 3000) -> bytes:
@@ -181,6 +189,7 @@ def test_at_phone_size_she_starts_in_kannada_and_her_photo_goes_the_right_way_up
     page = phone.page
     expect(page.locator("#welcome .language")).to_have_count(4)
     expect(page.locator("#tools")).to_be_hidden()  # no camera and no microphone before she agrees
+    expect(page.locator("#steps")).to_be_hidden()  # and no steps
     agree_and_send_her_label(phone, web)
     expect(page.locator("#welcome")).to_be_hidden()
     expect(page.locator("#log .line-her .words").first).to_have_text(FIRST_MESSAGES[KANNADA])
@@ -228,6 +237,7 @@ def test_at_phone_size_she_answers_by_voice_and_by_typing_and_downloads_her_labe
     assert web.close_task("verify_fssai", {"fssai_verified": "yes"}).status_code == 303
     label = page.locator("#log .line-angatlo .picture img").last
     expect(label).to_be_visible()
+    on_step(page, 3)  # her new label
     label.scroll_into_view_if_needed()
     page.wait_for_function("(image) => image.complete && image.naturalWidth > 0", arg=label.element_handle())
     assert label.evaluate("(image) => [image.naturalWidth, image.naturalHeight]") == [60, 40]
@@ -256,6 +266,7 @@ def test_at_phone_size_delete_in_the_menu_clears_her_page_down_to_the_goodbye(se
     expect(lines.last.locator("audio")).to_have_count(1)
     expect(page.locator("#outbox .line")).to_have_count(0)
     expect(page.locator("#tools")).to_be_hidden()  # a new start needs her yes again
+    expect(page.locator("#steps")).to_be_hidden()
     assert web.bot.cases.load(maker) is None
     assert phone.close() == []
 

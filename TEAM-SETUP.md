@@ -106,11 +106,12 @@ Meta restricted the Angatlo WhatsApp business on 2 December, so makers now chat 
    It costs about ₹2.40, counted in the day's cap. Fix anything that fails before makers arrive.
 4. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
 5. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
-6. Send makers the `https://….trycloudflare.com` address it prints. On this laptop the page is also at http://127.0.0.1:8000 (or 8010).
+6. Send makers the `https://….trycloudflare.com` address it prints. Or open that address on this laptop: the page then shows **Scan to open on your phone** with a QR code on the right, and a maker scans it with her phone's camera. On this laptop the page is also at http://127.0.0.1:8000 (or 8010), but without the QR code, because a phone cannot open that address.
 
 What she sees:
 - Angatlo's logo and four big buttons, one per language: ಕನ್ನಡ, తెలుగు, हिन्दी and English. Each starts the chat in that language.
 - After she agrees to start: **Take a photo**, **Choose photos** and **Speak**. Before that, the page takes no photos or voice notes.
+- Above her chat, once she agrees: her four steps, **Label photos**, **Questions**, **New label** and **Sell online**. The step she is on is yellow, and the steps she has finished are green with a tick. Her price questions come after her yes to the label, so they count as **Sell online**.
 - Replies come as text and as a short voice note in her language. Her own voice notes stop at 28 seconds.
 - Her corrected label shows as a picture she can open full size, with **Download to print (PDF)**.
 - The **Menu** has: Start, or carry on; How it works; Talk to a helper; Delete my data.

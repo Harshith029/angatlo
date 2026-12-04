@@ -71,7 +71,7 @@ from angatlo.runtime.sqlite_store import (
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
-from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed
+from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
@@ -171,11 +171,13 @@ def console_app(bot: Bot, settings: Settings, queue: KeyedWorker) -> FastAPI:
 
 def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
     """What the chat's routes need, in web mode: her chat, whether she has agreed to start, the photo re-save,
-    and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None in WhatsApp mode."""
+    the step her case is on, and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None
+    in WhatsApp mode."""
     if not isinstance(bot.messenger, WebChat):
         return None
     hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
-    return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave, hosts=hosts)
+    return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave,
+                        step=partial(progress_of, bot.cases), hosts=hosts)
 
 
 class JsonLines(logging.Formatter):

@@ -140,6 +140,7 @@ From step 4 on, nothing changes. Replies are written into her chat, and her page
   | `questions.py` | Maps each gap to a question: the answer type, the buttons, and which draft field the answer fills |
   | `draft.py` | A `LabelDraft` that records where each field came from. It is merged into the `LabelReading` before every re-check. |
   | `channels.py` | Until when each batch may be sold: by her, and online under FSSAI's rule (built 4 Dec) |
+  | `progress.py` | Which of the four steps above her chat page she is on: label photos, questions, new label, sell online. It uses the agent's own G1 check, so the questions after her yes to the label count as selling online (built 4 Dec) |
   | `areas.py` | The sales radius as ONDC delivery areas: her own state's PIN codes, from India Post's directory (built 2 Dec) |
   | `catalogue.py` | Builds the full ONDC `on_search` envelope (see below) |
 
@@ -274,9 +275,9 @@ FastAPI, with pages rendered on the server.
 | `GET /health` | A check that the bot is up | The tunnel |
 | `GET /webhook` | Meta, to verify the webhook. WhatsApp mode only. | The tunnel |
 | `POST /webhook` | Meta, for every incoming message. WhatsApp mode only. | The tunnel |
-| `GET /` and `GET /static/{name}` | Her chat page, and its own script, style and logo. Web mode only. | The tunnel |
+| `GET /` and `GET /static/{name}` | Her chat page, and its own script, style and logo. Through the tunnel, a laptop screen also shows a QR code of the page's own address, "Scan to open on your phone" (`qr.py`); it holds the address alone, never her cookie. Web mode only. | The tunnel |
 | `POST /chat/text`, `/chat/button`, `/chat/photo` and `/chat/voice` | Her page, for each message she sends. Web mode only. | The tunnel |
-| `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, and her files, for her own cookie only. Web mode only. | The tunnel |
+| `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, whether she has agreed, and the step her case is on (`agent/progress.py`); and her files. All for her own cookie only. Web mode only. | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |
 | `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`). A web maker's task page has a **Write to her** box and shows her last 20 chat lines. | 127.0.0.1 only |
 | `/trace/{case}` | The team and the judges: every step of one case | 127.0.0.1 only |
@@ -554,7 +555,7 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 - **Consent first.** Nothing else happens before G0. The version of the notice she agreed to is stored.
 - **Never stored:** Aadhaar, PAN or bank details. Angatlo does not ask for them. The GST step may tell her to enrol with her PAN, but it never asks for the number.
-- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. A clean-up of web chats left idle for 30 days is planned for 10 Dec.
+- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. Web chats are not deleted after a time yet: her cookie lasts 30 days from her last visit, so no chat goes unreachable before 3 Jan 2027, after the finale. Deleting chats left idle that long is the next step after the finale ([ADR 0004](adr/0004-web-chat-channel.md)).
 - **Purged.** Closed cases are purged after 30 days.
 - **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it: on the web chat, her chat and its files too.
 - **No name or number on the web chat.** She is known only by a random secret in a cookie on her phone, and the database keeps a hash of it. Her photos are saved again without their hidden data, such as the GPS position of her kitchen.
@@ -595,8 +596,8 @@ Each layer has its own kind of test. Fakes stand in for every port, so most test
 | Adapters | Contract tests against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test | In CI |
 | ONDC envelope | The frozen envelope passes the dockerised official validator. The test suite runs the in-house check against it. | Docker on the machine, and CI |
 | The whole conversation | The golden conversation: the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check), on fakes | In CI |
-| The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete (`tests/test_webchat_*.py`, `tests/test_phrases.py`, `tests/test_phrases_cli.py`, `tests/test_console_web.py`) | In CI |
-| The chat page | Headless Edge at phone and laptop size, with a fake microphone: starting in Kannada, a photo turned the right way up without its hidden data, a voice note, typing, the label to print, and delete. Any console error (a refused Content-Security-Policy is one), script error or failed answer fails the test (`tests/test_webchat_page.py`) | On the machine: `pytest -m render` |
+| The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete, with the step her case is on at each stage (`tests/test_webchat_*.py`, `tests/test_progress.py`, `tests/test_phrases.py`, `tests/test_phrases_cli.py`, `tests/test_console_web.py`) | In CI |
+| The chat page | Headless Edge at phone and laptop size, with a fake microphone: starting in Kannada, a photo turned the right way up without its hidden data, a voice note, typing, the label to print, her steps above the chat, and delete. Any console error (a refused Content-Security-Policy is one), script error or failed answer fails the test (`tests/test_webchat_page.py`) | On the machine: `pytest -m render` |
 | Real Sarvam services | The live smoke test, `python -m angatlo.cli.smoke`: translation, speech, hearing and a label read. Its tests use a stand-in for Sarvam (`tests/test_smoke_cli.py`) | On the machine, with real keys, before each live session |
 | Label reader accuracy | `python -m angatlo.cli.evaluate` on the held-out labels, written to `docs/eval-report.md` | On the machine, on 9 Dec |
 | End to end | A real phone completes the demo flow. `/trace/{case}` shows each step, and `/helper` resolves the handoff. | A real phone |

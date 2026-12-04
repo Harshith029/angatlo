@@ -31,7 +31,7 @@
     chat: $("chat"), log: $("log"), outbox: $("outbox"), welcome: $("welcome"), status: $("status"),
     notice: $("notice"), tools: $("tools"), recording: $("recording"), stop: $("stop"), write: $("write"),
     text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"),
-    camera: $("camera-input"), gallery: $("gallery-input"),
+    camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"),
   };
   const state = {
     language: chosenLanguage(),
@@ -140,6 +140,7 @@
         state.first = chat.first;
         showLines(chat.lines);
         showAgreed(chat.agreed);
+        showStep(chat.step);
         if (!chat.more) break;
       }
       showOnline(true);
@@ -187,6 +188,18 @@
   function showAgreed(agreed) {
     state.agreed = Boolean(agreed);
     view.tools.hidden = !state.agreed || state.take !== null;
+  }
+
+  function showStep(step) {
+    // the step her case is on, 1 to 4, and 5 once all four are done (agent/progress.py); 0 hides the bar
+    const now = Number.isInteger(step) ? step : 0;
+    view.steps.hidden = now < 1;
+    view.steps.querySelectorAll("[data-step]").forEach((item) => {
+      const number = Number(item.dataset.step);
+      item.classList.toggle("done", number < now);
+      if (number === now) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    });
   }
 
   function showOnline(online) {

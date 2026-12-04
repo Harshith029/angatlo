@@ -102,6 +102,54 @@ button:disabled { cursor: default; }
   font-weight: 600;
 }
 
+/* ---------- her four steps, under the top bar ---------- */
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 8px max(12px, env(safe-area-inset-right), calc((100% - 720px) / 2)) 8px
+    max(12px, env(safe-area-inset-left), calc((100% - 720px) / 2));
+  border-bottom: 1px solid var(--cream-2);
+  background: var(--cream);
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--cream-2);
+  border-radius: 50%;
+  background: var(--white);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.step-name { max-width: 100%; overflow-wrap: anywhere; }
+
+.step.done .step-number { border-color: var(--green); background: var(--green); color: var(--white); font-size: 0; }
+
+.step.done .step-number::before { content: "\2713"; font-size: 0.85rem; }
+
+.step[aria-current="step"] { color: var(--ink); font-weight: 700; }
+
+.step[aria-current="step"] .step-number { border-color: var(--turmeric); background: var(--turmeric); color: var(--ink); }
+
 /* ---------- her chat ---------- */
 
 .chat {
@@ -442,6 +490,33 @@ button:disabled { cursor: default; }
   .welcome { max-width: 760px; }
   .languages { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* The code that opens the chat on a phone (webchat.py draws it at a public address only): on a screen wide enough
+   to keep it beside the chat and her first screen, never on a phone's. */
+.scan { display: none; }
+
+@media (min-width: 1280px) and (min-height: 560px) {
+  .scan {
+    position: fixed;
+    top: 50%;
+    right: 24px;
+    display: block;
+    width: 224px;
+    padding: 14px 16px 12px;
+    border: 1px solid var(--cream-2);
+    border-radius: var(--round);
+    background: var(--white);
+    box-shadow: 0 8px 24px rgba(31, 42, 36, 0.14);
+    text-align: center;
+    transform: translateY(-50%);
+  }
+}
+
+.scan h2 { margin: 0 0 10px; color: var(--green); font-size: 1rem; line-height: 1.3; }
+
+.scan-code svg { display: block; width: 100%; height: auto; shape-rendering: crispEdges; }
+
+.scan-host { margin: 10px 0 0; color: var(--ink-soft); font-size: 0.72rem; line-height: 1.3; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .recording-dot { animation: none; }

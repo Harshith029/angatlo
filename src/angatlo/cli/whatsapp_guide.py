@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-import segno
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup
 
@@ -33,6 +32,7 @@ from angatlo.adapters.render import css_px
 from angatlo.adapters.whatsapp_profile import ProfileClient
 from angatlo.cli.whatsapp_profile import LOGO, PROMPTS, whatsapp_config
 from angatlo.label_template import ASSET_ORIGIN, FONT_FILES, TEMPLATES
+from angatlo.qr import qr_svg
 from angatlo.runtime.ports import ServiceError
 from angatlo.settings import ConfigError
 
@@ -44,8 +44,6 @@ FITS = ".page, section"  # the page, and each language's box, must hold all thei
 # Country codes never start with 0, so "098765 43210" is a number without one.
 PHONE = re.compile(r"(?:\+|00)\s*([1-9][\d\s().-]*)")
 MIN_DIGITS, MAX_DIGITS = 8, 15  # a number with its country code; E.164 allows at most 15 digits
-QR_ERROR = "m"  # QR error correction "M": still reads with 15% of it smudged or folded
-QR_BORDER = 2  # white modules around the code, inside its own white box
 PROMPT = "{prompt}"
 ZWNJ = "‌"  # zero-width non-joiner: keeps an English word's letters apart, as people write them
 
@@ -144,10 +142,6 @@ def chat_link(number: str) -> str:
     if not MIN_DIGITS <= len(digits) <= MAX_DIGITS:
         raise ValueError(f"{number!r} is not a phone number with its country code, like +91 98765 43210")
     return f"https://wa.me/{digits}"
-
-
-def qr_svg(link: str) -> str:
-    return segno.make_qr(link, error=QR_ERROR).svg_inline(scale=1, border=QR_BORDER, omitsize=True)
 
 
 def guide_page(number: str) -> str:

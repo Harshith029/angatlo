@@ -13,7 +13,9 @@ from test_photo_check import gif, phone_photo
 from angatlo.adapters.photo_check import resave
 from angatlo.adapters.webchat import WebChat
 from angatlo.agent.messages import FIRST_MESSAGES
+from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.intake import RateLimit, SlowBody
+from angatlo.qr import qr_svg
 from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore
 from angatlo.server import create_app
@@ -96,9 +98,10 @@ class Site:
 
     def __init__(self, chat: WebChat, worker=None, limiter=None, limits: WebLimits = WebLimits(), bot=None,
                  clock=None) -> None:
-        self.chat, self.bot, self.agreed = chat, bot or Bot(chat), set()
+        self.chat, self.bot, self.agreed, self.steps = chat, bot or Bot(chat), set(), {}
         timing = {"clock": clock} if clock else {}
         setup = WebChatSetup(chat, agreed=lambda maker: maker in self.agreed, clean_photo=resave,
+                             step=lambda maker: self.steps.get(maker, NOT_STARTED),
                              hosts=("testserver", "127.0.0.1"), limits=limits, **timing)
         self.app = create_app(Settings(sarvam_api_key="k"), self.bot, worker=worker or RunNow(), limiter=limiter,
                               web=setup)
@@ -471,6 +474,15 @@ def test_her_chat_comes_a_page_at_a_time_with_its_first_line_and_whether_she_agr
     assert site.client.get("/chat/lines", params={"after": "x"}).status_code == 400
 
 
+def test_her_chat_says_which_of_the_four_steps_her_case_is_on(chat):
+    """For the bar above her chat (agent/progress.py)."""
+    site = Site(chat)
+    maker = site.visit()
+    assert site.client.get("/chat/lines").json()["step"] == NOT_STARTED
+    site.steps[maker] = QUESTIONS
+    assert site.client.get("/chat/lines").json()["step"] == QUESTIONS
+
+
 def test_a_helpers_words_reach_her_page_as_the_helpers(chat):
     """Her page labels a helper's line as the JanAI Café helper's (static/chat.js)."""
     site = Site(chat)
@@ -682,14 +694,15 @@ def test_a_message_that_fails_gives_back_its_cost_and_its_new_chat(database):
 
 
 def test_one_network_address_may_read_so_often_a_minute(chat):
-    """Her page asks every 2 seconds while she chats; a flood of reads would hold up every maker's messages."""
-    site = Site(chat, limits=WebLimits(reads_per_minute=2))
+    """Her page asks every 2 seconds while she chats; a flood of reads would hold up every maker's messages. The
+    page itself counts too, since through the tunnel it draws a QR code."""
+    site = Site(chat, limits=WebLimits(reads_per_minute=3))
     maker = site.visit()
     chat.send_media(maker, Media("", "audio/mpeg", b"ID3 her voice reply"))
     [line] = site.lines()
     assert site.client.get(line["file"]).status_code == 200
-    lines, file = site.client.get("/chat/lines"), site.client.get(line["file"])
-    assert (lines.status_code, lines.json(), file.status_code) == (429, {"error": "limited"}, 429)
+    lines, file, page = site.client.get("/chat/lines"), site.client.get(line["file"]), site.client.get("/")
+    assert (lines.status_code, lines.json(), file.status_code, page.status_code) == (429, {"error": "limited"}, 429, 429)
     assert site.client.get("/chat/lines", headers=ELSEWHERE).status_code == 200
 
 
@@ -735,6 +748,25 @@ def test_her_page_offers_the_four_languages_each_with_its_first_message(chat):
     assert data["words"] == {language: dict(words) for language, words in WORDS.items()}
     assert (data["order"], data["names"]) == (list(ORDER), dict(NAMES))
     assert data["limits"] == {"text": 1000, "photo": 5 * 1024**2, "voice": 2 * 1024**2, "record_seconds": 28}
+
+
+def test_her_page_numbers_its_four_steps_as_her_case_counts_them_and_hides_them_until_she_starts(chat):
+    page = Site(chat).client.get("/").text
+    assert re.search(r'<ol id="steps"[^>]* hidden>', page)
+    assert [int(number) for number in re.findall(r'data-step="(\d+)"', page)] == [PHOTOS, QUESTIONS, LABEL, LISTING]
+
+
+def test_through_the_tunnel_her_page_shows_a_code_that_opens_it_on_a_phone(chat):
+    """The code holds the page's address alone, never her cookie, so a phone that scans it starts a chat of its
+    own. A laptop screen shows it; a phone's does not (chat.css)."""
+    page = Site(chat).client.get("/").text
+    assert 'class="scan"' in page and qr_svg("https://testserver/") in page
+
+
+def test_on_this_laptop_her_page_shows_no_code_as_a_phone_cannot_open_that_address(chat):
+    laptop = TestClient(Site(chat).app, base_url="http://127.0.0.1:8010")
+    page = laptop.get("/").text
+    assert "Angatlo" in page and 'class="scan"' not in page and 'class="segno"' not in page
 
 
 def test_her_page_runs_no_inline_code_and_loads_nothing_from_elsewhere(chat):

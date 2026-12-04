@@ -17,6 +17,7 @@ from test_shops import SAVED
 from test_whatsapp import MAKER, signed, webhook
 
 from angatlo.agent.policy import DEFAULT_POLICY
+from angatlo.agent.progress import NOT_STARTED
 from angatlo.agent.state import Case, Stage
 from angatlo.app import (
     AlreadyRunning,
@@ -380,7 +381,8 @@ def test_in_web_mode_the_bot_serves_the_chat_at_its_own_names_only(monkeypatch, 
         for handler in root.handlers:
             handler.close()
         root.handlers[:], root.level = saved
-    assert answers == {"page": 200, "chat": (200, {"first": None, "more": False, "agreed": False, "lines": []}),
+    assert answers == {"page": 200, "chat": (200, {"first": None, "more": False, "agreed": False, "lines": [],
+                                                   "step": NOT_STARTED}),
                        "public": 200, "tunnel": 200, "stranger": 400}
 
 

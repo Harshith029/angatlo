@@ -33,6 +33,10 @@ The tunnel makes these routes public, so each one keeps these rules:
 - Her page's own files (its script, its style and the logo) come from a fixed list, with their types set
   here; nothing else is served.
 - Logs hold event names, error types and status codes only: never her words, her id, her cookie or a file.
+- Reached at a public name (the tunnel's), her page carries a QR code of its own address, for a laptop screen
+  to show: "Scan to open on your phone". It holds the address alone, never her cookie, so a phone that scans
+  it starts a chat of its own. This laptop's own names get none, since a phone cannot open them. The page
+  counts as a read, as drawing a code for each new name takes a little work.
 
 A refused request gets {"error": code}, which her page reads: no_cookie (401), not_this_site (403),
 bad_request (400), not_json (415), not_yet (409, she has not agreed), too_large (413), not_a_photo and
@@ -53,6 +57,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, TypeVar
@@ -60,6 +65,7 @@ from typing import Any, TypeVar
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -67,8 +73,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS as READ_JOBS
 from angatlo.adapters.sarvam import MAX_SPEECH_SECONDS, MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.webchat import FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
+from angatlo.agent import progress
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, read_capped
+from angatlo.qr import qr_svg
 from angatlo.runtime.engine import BEFORE_CONSENT
 from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, ServiceError
 from angatlo.runtime.spend import (
@@ -144,12 +152,17 @@ class WebLimits:
     upload_seconds: float = 120.0  # for one file to come in whole: a 1 MB photo then needs only 9 KB a second
 
 
+def _not_started(maker_id: str) -> int:
+    return progress.NOT_STARTED
+
+
 @dataclass(frozen=True)
 class WebChatSetup:
     """What the routes need from the bot (app.web_chat_for builds it)."""
     chat: WebChat
     agreed: Callable[[str], bool]  # whether she has agreed to start (has_agreed); called in a thread
     clean_photo: Callable[[bytes], bytes | None]  # photo_check.resave; called in a thread
+    step: Callable[[str], int] = _not_started  # the step her case is on (progress_of); called in a thread
     hosts: tuple[str, ...] = DEFAULT_HOSTS  # the names the chat may be reached at; "*.name" for any under it
     limits: WebLimits = field(default_factory=WebLimits)
     clock: Callable[[], float] = time.monotonic
@@ -169,6 +182,11 @@ def has_agreed(cases: CaseStore, maker_id: str) -> bool:
     """Whether she has agreed to start, so her photos and voice notes may be kept."""
     case = cases.load(maker_id)
     return case is not None and case.stage not in BEFORE_CONSENT
+
+
+def progress_of(cases: CaseStore, maker_id: str) -> int:
+    """The step her case is on, for the bar above her chat (agent/progress.py)."""
+    return progress.step(cases.load(maker_id))
 
 
 def photo_type(data: bytes) -> str:
@@ -264,10 +282,12 @@ class _Routes:
     def page(self, request: Request) -> Response:
         """Her page, and her cookie, kept or new, for 30 more days. Nothing is stored until she sends something,
         so a link preview or a crawler costs nothing."""
+        self._read(request)
         secret = request.cookies.get(COOKIE, "")
         if not SECRET.fullmatch(secret):
             secret = secrets.token_urlsafe(32)
-        page = self._templates.TemplateResponse(request, "chat.html", dict(self._page))  # it adds the request
+        context = dict(self._page) | {"scan": _scan(request.headers.get("host", ""))}
+        page = self._templates.TemplateResponse(request, "chat.html", context)  # it adds the request
         page.set_cookie(COOKIE, secret, max_age=COOKIE_SECONDS, path="/", secure=True, httponly=True,
                         samesite="lax")
         return page
@@ -326,15 +346,17 @@ class _Routes:
             lambda mid, line: Inbound(mid, maker, InboundKind.AUDIO, media_id=line.media_id), Media("", kind, data)))
 
     async def lines(self, request: Request) -> Response:
-        """Her lines after line `after`, her chat's first line (a new one means it was deleted) and whether she
-        has agreed to start, which shows her the mic and the camera."""
+        """Her lines after line `after`, her chat's first line (a new one means it was deleted), whether she has
+        agreed to start, which shows her the mic and the camera, and the step her case is on, for the bar above
+        her chat."""
         _not_from_another_site(request, opened_by_her=False)
         self._read(request)
         maker = _maker(request)
         after = _after(request.query_params.get("after", "0"))
         chat = await self._stored(self._chat.lines, maker, after)
         agreed = await self._stored(self._setup.agreed, maker)
-        return JSONResponse({"first": chat.first, "more": chat.more, "agreed": agreed,
+        step = await self._stored(self._setup.step, maker)
+        return JSONResponse({"first": chat.first, "more": chat.more, "agreed": agreed, "step": step,
                              "lines": [_shown(line) for line in chat.lines]})
 
     async def media(self, request: Request, media_id: str) -> Response:
@@ -490,6 +512,26 @@ def _page_context(limits: WebLimits) -> dict[str, Any]:
             "names": dict(NAMES), "limits": checks}
     return {"order": ORDER, "names": NAMES, "first_messages": FIRST_MESSAGES, "words": WORDS,
             "english": WORDS["en-IN"], "limits": checks, "page_data": data}
+
+
+@dataclass(frozen=True)
+class _Scan:
+    """The QR code that opens her page on a phone, and the name it opens."""
+    code: Markup  # inline SVG (qr.qr_svg), drawn on her page as it is
+    host: str
+
+
+def _scan(host: str) -> _Scan | None:
+    """The QR code of her page's own address, at a public name only: a phone cannot open this laptop's names.
+    The host is one on the list, as the host check has passed."""
+    if not host or host.split(":")[0] in LOCAL_NAMES:
+        return None
+    return _scan_of(host)
+
+
+@lru_cache(maxsize=8)  # the tunnel's one name, kept; a few others at most
+def _scan_of(host: str) -> _Scan:
+    return _Scan(Markup(qr_svg(_origin_of(host) + "/")), host)
 
 
 class _Turns:

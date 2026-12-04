@@ -21,6 +21,13 @@
   </button>
 </header>
 
+<ol id="steps" class="steps" aria-label="{{ english.steps }}" data-word-label="steps" hidden>
+  <li class="step" data-step="1"><span class="step-number">1</span><span class="step-name" data-word="step_photos">{{ english.step_photos }}</span></li>
+  <li class="step" data-step="2"><span class="step-number">2</span><span class="step-name" data-word="step_questions">{{ english.step_questions }}</span></li>
+  <li class="step" data-step="3"><span class="step-number">3</span><span class="step-name" data-word="step_label">{{ english.step_label }}</span></li>
+  <li class="step" data-step="4"><span class="step-number">4</span><span class="step-name" data-word="step_online">{{ english.step_online }}</span></li>
+</ol>
+
 <main id="chat" class="chat">
   <section id="welcome" class="welcome" aria-labelledby="welcome-name" hidden>
     <img class="welcome-logo" src="/static/angatlo-logo.svg" alt="" width="88" height="88">
@@ -72,6 +79,14 @@
   <input type="file" id="camera-input" class="file-input" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
   <input type="file" id="gallery-input" class="file-input" accept="image/*" multiple tabindex="-1" aria-hidden="true">
 </footer>
+{%- if scan %}
+
+<aside class="scan" aria-labelledby="scan-title">
+  <h2 id="scan-title" data-word="scan">{{ english.scan }}</h2>
+  <div class="scan-code" role="img" aria-label="{{ english.scan_alt }}" data-word-label="scan_alt">{{ scan.code }}</div>
+  <p class="scan-host">{{ scan.host }}</p>
+</aside>
+{%- endif %}
 
 <dialog id="menu" class="menu" aria-labelledby="menu-title">
   <h2 id="menu-title" data-word="menu">{{ english.menu }}</h2>

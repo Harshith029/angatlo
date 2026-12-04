@@ -8,7 +8,7 @@ from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.languages import script_language
 from angatlo.webchat_words import NAMES, ORDER, WORDS
 
-BLANK = re.compile(r"\{[a-z_]+\}")
+BLANK = re.compile(r"\{[A-Za-z_]+\}")  # a blank the page fills, or a {ZWNJ} an f-string left unfilled
 INDIAN = [language for language in ORDER if language != "en-IN"]
 
 

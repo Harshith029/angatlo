@@ -22,6 +22,7 @@ from test_photo_check import phone_photo
 
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
+from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.agent.state import Case, Stage
 from angatlo.app import Bot, build, console_app, web_chat_for
 from angatlo.runtime.sqlite_store import Database, SqliteAudit
@@ -301,9 +302,12 @@ def test_until_she_agrees_her_photos_are_refused_and_then_taken(web):
     phone = Phone(web)
     phone.say(FIRST_MESSAGES[KANNADA])
     refused = phone.upload("/chat/photo", phone_photo())
-    assert (refused.status_code, refused.json(), phone.chat()["agreed"]) == (409, {"error": "not_yet"}, False)
+    before = phone.chat()
+    assert (refused.status_code, refused.json(), before["agreed"], before["step"]) == (
+        409, {"error": "not_yet"}, False, NOT_STARTED)
     phone.tap(CONSENT)
-    assert phone.chat()["agreed"] is True
+    after = phone.chat()
+    assert (after["agreed"], after["step"]) == (True, PHOTOS)
     phone.photo()
     assert phone.case().stage == Stage.PHOTOS
 
@@ -336,6 +340,7 @@ def test_her_photos_are_kept_and_read_without_where_they_were_taken(web):
 def test_she_answers_by_tapping_by_voice_and_by_typing_and_is_asked_each_question_in_kannada(web):
     phone = waiting_for_the_fssai_check(web)
     assert phone.steps()[5:] == [*HER_ANSWERS, "waiting"]
+    assert phone.chat()["step"] == QUESTIONS  # a helper checks her FSSAI number before her label is drawn
     [heard] = web.sarvam.asked("speech-to-text")
     assert b'filename="voice.webm"' in heard.content and b"Content-Type: audio/webm" in heard.content
     assert f"{MARK}I understood: 20123456789012. Is that correct?" in phone.angatlo_said()
@@ -361,8 +366,9 @@ def test_her_label_and_its_print_sheet_land_in_her_chat_and_a_helpers_correction
     assert len(web.drawer.pages) == 2 and "Cumin" in web.drawer.pages[-1] and "Cumin" not in web.drawer.pages[0]
     approve = [shown["id"] for line in phone.lines() for shown in line["buttons"]][-2]
     assert approve.startswith("G1:") and approve == f"G1:{case.label_hash[:12]}"
+    assert phone.chat()["step"] == LABEL
     phone.tap(approve)
-    assert phone.case().pending == "q_unit_cost"
+    assert (phone.case().pending, phone.chat()["step"]) == ("q_unit_cost", LISTING)  # her price comes next
 
 
 def test_a_helpers_words_land_in_her_chat_in_order(web):
