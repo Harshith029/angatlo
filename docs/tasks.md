@@ -62,6 +62,7 @@
 - [ ] **Label reader bake-off, 2 Dec:** Sarvam Document AI Extract against Google Gemini's free tier. The winner wrongly passes fewer label items on the 5 graded photos.
 - [x] Label renderer (1 Dec: Edge through Playwright, bundled Noto fonts; drafts until the official FSSAI logo is added)
 - [ ] **First real end-to-end run on a phone, 3 Dec**
+- [ ] **Web chat, built 3 Dec** ([ADR 0004](adr/0004-web-chat-channel.md)). Meta restricted Angatlo's WhatsApp business on 2 Dec, so makers now chat on a web page through the tunnel. It is tested on fakes and in Edge at phone size. Live runs on 4 Dec, with real Sarvam: this laptop end to end (test listing `TEST-20261204-1`), and an Android phone with Chrome through the tunnel (language, consent, a voice note). Next: camera photos, the label, Change and Delete on a phone, and an iPhone check.
 
 ### Team does
 
@@ -156,3 +157,5 @@ These come from the plan's verification section.
 
 - **The label reader and real makers' photos.** If Gemini's free tier wins the 2 Dec bake-off, the team leader decides how real makers' photos are read, from the 7–8 Dec user tests onwards. See [open point 8](architecture.md#13-open-points).
 - **The barcode (decided on 29 Nov).** Angatlo sends her EAN when her pack has a barcode, and otherwise a seller code ("5:"), which ONDC's spec and its current Workbench accept. Done on 29 Nov: ONDC's hosted Protocol Workbench accepted all three fixtures. See [open point 9](architecture.md#13-open-points).
+- **Sarvam's daily cap on the user-test days.** ₹25 a day (`SARVAM_DAILY_RUPEES`) covers one or two full cases. Raising it for 7–8 Dec is the team leader's decision.
+- **A fixed address for the web chat, before the finale.** A quick tunnel's address changes each time it starts, and every maker's chat then starts over. A fixed one needs a named Cloudflare tunnel with a domain, or another tunnel service with an account. See [ADR 0004](adr/0004-web-chat-channel.md).

@@ -5,7 +5,7 @@
 - **Prototype due:** 13 Dec 2026, 11:59 pm
 - **Source:** the build plan approved on 29 Nov 2026
 
-Related: [Architecture](architecture.md) · [Tasks and schedule](tasks.md) · Decisions: [ADR 0001](adr/0001-rules-decide-ai-reads.md), [ADR 0002](adr/0002-ondc-official-validator.md), [ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md)
+Related: [Architecture](architecture.md) · [Tasks and schedule](tasks.md) · Decisions: [ADR 0001](adr/0001-rules-decide-ai-reads.md), [ADR 0002](adr/0002-ondc-official-validator.md), [ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md), [ADR 0004](adr/0004-web-chat-channel.md) (the web chat, since Meta restricted WhatsApp on 2 Dec)
 
 ## 1. Summary
 

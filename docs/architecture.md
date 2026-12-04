@@ -1,7 +1,7 @@
 # Angatlo architecture
 
-- **Status:** planned design, from the build plan approved on 29 Nov 2026
-- **Related:** [PRD](PRD.md) · [Tasks and schedule](tasks.md) · [ADR 0001](adr/0001-rules-decide-ai-reads.md) · [ADR 0002](adr/0002-ondc-official-validator.md) · [ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md)
+- **Status:** planned design, from the build plan approved on 29 Nov 2026, updated as parts are built. Since 3 Dec, makers chat on a web page while Meta keeps WhatsApp restricted ([ADR 0004](adr/0004-web-chat-channel.md)).
+- **Related:** [PRD](PRD.md) · [Tasks and schedule](tasks.md) · [ADR 0001](adr/0001-rules-decide-ai-reads.md) · [ADR 0002](adr/0002-ondc-official-validator.md) · [ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md) · [ADR 0004](adr/0004-web-chat-channel.md)
 
 ## 1. The idea in short
 
@@ -11,6 +11,7 @@ Angatlo is built as **ports and adapters around a pure decision core**.
 - A **port** is an interface the system needs, such as "send a WhatsApp message" or "read these label photos".
 - An **adapter** is the code behind a port. Each port has a real adapter and a fake one. The fakes can fail on demand, so the tests cover errors too.
 - **Worker threads** join them up. They feed events into the core and carry out the commands it returns.
+- **The channel** is one adapter behind the `Messenger` port, picked by `ANGATLO_CHANNEL`: the web chat (`web`, the default since 3 Dec) or WhatsApp (`whatsapp`).
 
 ## 2. Diagram
 
@@ -79,6 +80,8 @@ flowchart TB
 
 `Timers` has no lane in the diagram. Its adapter, settled on 30 Nov, is SQLite rows and a scheduler thread (see [open point 3](#13-open-points)).
 
+In web mode the diagram changes in two places ([ADR 0004](adr/0004-web-chat-channel.md)). Her phone's browser takes Meta's place: her page posts to `/chat/*` on the same web app, through the same tunnel. And `webchat.py` takes the place of `whatsapp.py` behind `Messenger`: replies go into her chat in the SQLite file, and her page reads them from there.
+
 ## 3. How one message moves through the system
 
 1. Meta sends her message to `POST /webhook`.
@@ -113,6 +116,14 @@ sequenceDiagram
     P-->>K: Result, as a new event
     K->>DB: Mark the outbox row done
 ```
+
+**On the web chat**, only steps 1 to 3 differ:
+
+1. Her page posts her message to `/chat/text`, `/chat/button`, `/chat/photo` or `/chat/voice`, with an id of its own. After a network drop, it sends the message again with the same id.
+2. The web app checks the host name, her cookie, that the post came from her own page, and the limits ([section 8](#8-security)).
+3. It writes her line into her chat (`web_lines`), then passes her message through the same intake steps as a webhook message (`admit`). If the bot does not take it, her line comes back out, and her page offers to send it again.
+
+From step 4 on, nothing changes. Replies are written into her chat, and her page asks for new lines (`GET /chat/lines`).
 
 ## 4. Components
 
@@ -174,9 +185,9 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 
 | Port | Job | Real adapter |
 |---|---|---|
-| `Messenger` | Send text, buttons and media; fetch the media she sends | `whatsapp.py` |
+| `Messenger` | Send text, buttons and media; fetch the media she sends; say whether this channel can reach a maker at all (`reaches`) | `whatsapp.py`, or `webchat.py` in web mode |
 | `SpeechToText` | Turn her voice note into text | `sarvam.py` (`saaras:v4`, auto language) |
-| `TextToSpeech` | Turn a reply into a voice note, as OGG/Opus mono | `sarvam.py` (`bulbul:v3`) with `audio.py` |
+| `TextToSpeech` | Turn a reply into a voice note: OGG/Opus for WhatsApp, MP3 for the web chat | `sarvam.py` (`bulbul:v3`) |
 | `LabelReader` | Copy the label photos into a `LabelReading` | `label_reader_sarvam.py` or `label_reader_gemini.py`, picked by the 2 Dec bake-off |
 | `AnswerParser` | Turn a free-form answer into a typed value | Plain parsers first, then Sarvam `sarvam-105b` with a JSON schema |
 | `LabelRenderer` | Draw the corrected label as a PNG and a PDF | `render.py` |
@@ -189,6 +200,8 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 
 Every AI provider sits behind a port. So another provider, such as Lyzr if its credits arrive, can plug in without touching the core.
 
+Two wrappers sit on the translation and voice ports. `runtime/phrases.py` keeps fixed messages: a message with none of her details in it is translated and spoken once per language, then kept, so later chats in that language get it free. And the spend guard (`runtime/spend.py`) checks Sarvam's own limits, then charges each call to the day's cap before it is made.
+
 ### 4.4 Adapters
 
 **`whatsapp.py`** (WhatsApp Cloud API)
@@ -198,21 +211,35 @@ Every AI provider sits behind a port. So another provider, such as Lyzr if its c
 - Identifies her by `wa_id`, falling back to `user_id`.
 - Uploads media first, then sends it by media id.
 - Sends voice notes as OGG with `voice: true`, kept under 512 KB.
+- Used in WhatsApp mode only (`ANGATLO_CHANNEL=whatsapp`). Meta has restricted Angatlo's WhatsApp business since 2 Dec ([ADR 0004](adr/0004-web-chat-channel.md)).
+
+**`webchat.py`** (web mode, since 3 Dec)
+
+- Writes each reply into her chat in SQLite: its text and buttons in `web_lines`, and its file, if any (a voice reply, her label picture or her print sheet), in `web_media`.
+- Keeps her own uploads there too, and reads them back for the photo check, the label reader and speech to text.
+- Its `reaches` is true only for web makers, whose ids start `web:`. The `reaches` of `whatsapp.py` is true for every other maker.
+- Caps: 200 files and 50 MB of uploads for each maker. Uploads stop when all web chat files together reach 2 GB.
 
 **`sarvam.py`**
 
 - Speech-to-text with `saaras:v4` (auto language), text-to-speech with `bulbul:v3`, and translation with `mayura:v1`.
-- Splits voice notes longer than 30 s at silences.
+- Refuses a voice note over 30 s before any call, since the real-time endpoint takes no more. It can time an Ogg note (WhatsApp's), but not a WebM or MP4 one (the web chat's); her page stops recording at 28 s.
+- Speaks replies as OGG/Opus for WhatsApp, or as MP3 for the web chat (`SarvamConfig.voice_codec`).
 
-**`audio.py`**
+**`audio.py`** (planned, not built)
 
-- PyAV transcodes audio to Opus mono at 24 kbps.
+- PyAV was to transcode audio to Opus mono at 24 kbps. It was not needed: Sarvam speaks Opus itself, at 16 kHz.
 
 **`label_reader_sarvam.py` and `label_reader_gemini.py`**
 
 - The same interface, over Sarvam Document AI Extract and Google Gemini's free tier.
 - The JSON they return is validated. If it fails: one retry, then a helper.
 - The bake-off saves every reading (`readings-<reader>.json`), so scoring again costs nothing. The live system keeps no cache of readings, because a reading holds a maker's name and address.
+
+**`photo_check.py`**
+
+- Plain measurements, with no AI: a blurry, dark or tiny photo goes back for a retake before any AI sees it.
+- `resave` is for the web chat. It saves her photo again from its pixels alone, upright and at most 2048 pixels on its longer side, so its hidden data (the phone, the time, the GPS position) is gone. It opens photos under the check's own limits.
 
 **`render.py`** ([ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md))
 
@@ -240,10 +267,14 @@ FastAPI, with pages rendered on the server.
 
 | Route | Used by | Reachable from |
 |---|---|---|
-| `GET /webhook` | Meta, to verify the webhook | The tunnel |
-| `POST /webhook` | Meta, for every incoming message | The tunnel |
+| `GET /health` | A check that the bot is up | The tunnel |
+| `GET /webhook` | Meta, to verify the webhook. WhatsApp mode only. | The tunnel |
+| `POST /webhook` | Meta, for every incoming message. WhatsApp mode only. | The tunnel |
+| `GET /` and `GET /static/{name}` | Her chat page, and its own script, style and logo. Web mode only. | The tunnel |
+| `POST /chat/text`, `/chat/button`, `/chat/photo` and `/chat/voice` | Her page, for each message she sends. Web mode only. | The tunnel |
+| `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, and her files, for her own cookie only. Web mode only. | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |
-| `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`) | 127.0.0.1 only |
+| `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`). A web maker's task page has a **Write to her** box and shows her last 20 chat lines. | 127.0.0.1 only |
 | `/trace/{case}` | The team and the judges: every step of one case | 127.0.0.1 only |
 
 Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
@@ -255,16 +286,16 @@ Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
 
 ### 4.7 Messages and languages
 
-- Telugu, Hindi and English texts are translated ahead of time and committed. Teammates review them.
+- Replies are written in English (`agent/messages.py`) and translated into her language by Sarvam (`mayura:v1`) as they are sent (`runtime/compose.py`). A translation that fails, or that loses a number or a command, goes out in English instead. Fixed messages are kept after their first translation (`runtime/phrases.py`). Teammates review the Telugu and Hindi wording.
 - A test fails on any button title over 20 characters, or any message with more than 3 buttons.
 - Replies are routed by button id, never by button title.
-- Other languages are translated at runtime, with English button titles as the fallback.
+- A translated button title that is too long falls back to the reviewed English one.
 - Proactive messages outside WhatsApp's 24-hour window, such as freshness warnings, need Meta-approved templates. Until those are approved, they are sent only inside the window.
 
 ## 5. Data model (SQLite)
 
 - One SQLite file, in the runtime folder `%LOCALAPPDATA%\Angatlo`, outside OneDrive.
-- Six tables. The columns below are the planned shape. The code has the final word on names and types.
+- Six tables were planned; those marked "built" were added since. The columns below are the planned shape. The code has the final word on names and types.
 - Money is stored as an exact decimal, never as a float, as in `costing.py`.
 
 ### `cases`: the latest snapshot of each case
@@ -272,7 +303,7 @@ Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
 | Column | Meaning |
 |---|---|
 | `case_id` | Primary key |
-| `maker_id` | Her WhatsApp `wa_id`, or `user_id` when there is no `wa_id` |
+| `maker_id` | Her WhatsApp `wa_id`, or `user_id` when there is no `wa_id`. On the web chat, `web:` and a hash of her cookie's secret. |
 | `stage` | The current state ([section 6](#6-conversation-state-machine)) |
 | `snapshot` | The whole case as JSON: the reading, the draft, the plan, the gates and the conversation |
 | `version` | Goes up by 1 on every save |
@@ -362,6 +393,30 @@ This is the test seller app's own record (`runtime/sandbox.py`) until a real sel
 
 A label is drawn once for each content, and sent from here (`runtime/labels.py`). Only her latest three are kept. Like her shop profile, a label is kept only while she has a case here: deleting her case deletes her labels in the same step. It is a new table, so the file stays at version 2.
 
+### `web_lines` and `web_media`: her web chat (built 3 Dec, schema version 2)
+
+`web_lines` holds her chat, both sides, one row per line:
+
+| Column | Meaning |
+|---|---|
+| `id` | The line's number. A number is never used again, even after a delete, so her page asks for the lines after the last one it has. |
+| `maker_id` | Her web maker id |
+| `message_id` | Her page's id for one of her messages, unique for her: a message sent again shows once |
+| `side` | Hers, the bot's, or a café helper's (from **Write to her**) |
+| `kind`, `body`, `buttons`, `media_id` | What the line shows: text, buttons, or a file kept in `web_media` |
+| `written_at` | When it was written |
+
+`web_media` holds the files in her chat: her photos (saved again without their hidden data) and voice notes, and the bot's voice replies, label pictures and print sheets. Each row keeps the file with its type and size, so the caps can be checked. Both tables are deleted with her case, in the same step (`SqliteCaseStore.purge`). They are new tables, so the file stays at version 2.
+
+### `phrase_translations` and `phrase_voices`: fixed messages, kept (built 3 Dec, schema version 2)
+
+| Table | Key | Holds |
+|---|---|---|
+| `phrase_translations` | The English text's hash, and the language | The translation, kept only when every number and command came through it |
+| `phrase_voices` | The text's hash, the language, and the voice (model, speaker and format) | The spoken audio |
+
+Only fixed messages are kept: the catalogue's own texts with nothing of hers filled in (`runtime/phrases.py`). So these tables hold nothing about any maker, and a delete leaves them. There is no command yet to forget or correct a kept translation ([ADR 0004](adr/0004-web-chat-channel.md)).
+
 ### `usage`: every paid API call
 
 | Column | Meaning |
@@ -377,7 +432,7 @@ The cost of a case is the sum of `cost_inr` for that case.
 
 ### Files
 
-Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)).
+Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)). On the web chat, the files in her chat stay in `web_media` until she deletes her data.
 
 ## 6. Conversation state machine
 
@@ -447,15 +502,24 @@ Idempotency means that doing a thing twice has the same effect as doing it once.
 - **Cache by content hash.** Renders, validations and readings are cached by the hash of what went in. A repeat costs nothing and gives the same answer.
 - **Label reader failures.** Its JSON is validated. If that fails, it retries once, then a helper takes over.
 - **Stale buttons.** An old button repeats the current step. It never approves anything new.
+- **Sent again from the web chat.** Her page gives each message an id, and after a network drop sends it again with the same id. Her line is unique for that id, so a message sent again shows once and runs once. The engine's message id is `web-` and a hash, from which her id cannot be read: message ids are kept in the inbox table and can reach a log line.
 
 ## 8. Security
 
 - **Webhook signature.** Every `POST /webhook` must carry a valid HMAC-SHA256 signature in `X-Hub-Signature-256`, made with the Meta app secret. It is checked against the raw body, before parsing. A bad signature is rejected.
 - **Verify handshake.** `GET /webhook` echoes Meta's challenge only when the verify token matches.
-- **A small public surface.** Only `/webhook` (and `/p/{token}`, if built) goes through the tunnel. The helper console and the trace pages stay on 127.0.0.1 ([section 11](#11-network-exposure-the-127001-only-routes)).
-- **Secrets from the environment.** The WhatsApp token, the Meta app secret and the Sarvam and Gemini keys come from environment variables, loaded from a local `.env` file. The keys and the `.env` file are never committed. A `.env.example` lists the names only.
+- **A small public surface.** Only the current channel's routes and `/health` go through the tunnel, and there are no API docs: `/webhook` in WhatsApp mode, or her page, its files and `/chat/*` in web mode (and `/p/{token}`, if built). The helper console and the trace pages stay on 127.0.0.1 ([section 11](#11-network-exposure-the-127001-only-routes)).
+- **The web chat's rules** ([ADR 0004](adr/0004-web-chat-channel.md), `webchat.py`):
+  - Only the listed host names are served (127.0.0.1, localhost, `*.trycloudflare.com` and `ANGATLO_PUBLIC_HOST`), against DNS rebinding.
+  - She is known by a random secret in an HttpOnly, Secure cookie. Only a hash of it is kept.
+  - Every POST must come from her own page: the Origin must match the Host, Sec-Fetch-Site must say same-origin when the browser sends it, and uploads carry a header of their own.
+  - Photos and voice notes are taken only after she agrees. A file's type comes from its first bytes, and each photo is saved again from its pixels alone.
+  - Her files go only to her own cookie, and are never cached.
+  - Every answer carries the safety headers, with a Content-Security-Policy for this site alone.
+  - Limits for one network address: messages and page reads a minute, new chats an hour, uploaded bytes an hour and a day, and what its messages may cost on Sarvam in an hour.
+- **Secrets from the environment.** The WhatsApp token, the Meta app secret and the Sarvam and Gemini keys come from environment variables, loaded from a local `.env` file. The keys and the `.env` file are never committed. A `.env.example` lists the names only. In web mode, the WhatsApp keys are not needed.
 - **Approvals bound to content.** Button ids carry content hashes, and the submission key is `hash(case, label, price)`.
-- **Review.** A security review and a code-review agent pass happen on 10 Dec.
+- **Review.** A security review and a code-review agent pass happen on 10 Dec. The web chat had both on 3 Dec; what they left open is listed in [ADR 0004](adr/0004-web-chat-channel.md).
 
 ## 9. Privacy (DPDP)
 
@@ -463,9 +527,10 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 - **Consent first.** Nothing else happens before G0. The version of the notice she agreed to is stored.
 - **Never stored:** Aadhaar, PAN or bank details. Angatlo does not ask for them. The GST step may tell her to enrol with her PAN, but it never asks for the number.
-- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading.
+- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. A clean-up of web chats left idle for 30 days is planned for 10 Dec.
 - **Purged.** Closed cases are purged after 30 days.
-- **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it.
+- **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it: on the web chat, her chat and its files too.
+- **No name or number on the web chat.** She is known only by a random secret in a cookie on her phone, and the database keeps a hash of it. Her photos are saved again without their hidden data, such as the GPS position of her kitchen.
 - **Logs** are JSON, with the case id and a hashed maker id, and never the message text.
 - **Location.** Runtime data lives in `%LOCALAPPDATA%\Angatlo`, outside OneDrive, so it is never synced to the cloud.
 - **User tests** run only with consent.
@@ -482,13 +547,13 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 ## 11. Network exposure: the 127.0.0.1-only routes
 
-- Meta reaches the machine through a tunnel.
+- Meta (in WhatsApp mode) or makers' phones (in web mode) reach the machine through a tunnel.
 - A tunnel forwards to a local port, so everything served on that port becomes public. Binding a route to 127.0.0.1 does not hide it from a tunnel that points at the same port.
 - So the app runs two listeners:
 
   | Listener | Serves | Who can reach it |
   |---|---|---|
-  | **Public.** The tunnel points here. | `/webhook`, and `/p/{token}` if it is built | Meta, through the tunnel |
+  | **Public.** The tunnel points here. | `/health`; `/webhook` in WhatsApp mode; her page, `/static/*` and `/chat/*` in web mode; and `/p/{token}` if it is built | Meta, or anyone with the web chat's link, through the tunnel |
   | **Local.** Bound to 127.0.0.1, on a different port. The tunnel never points here. | `/helper` and `/trace/{case}` | Only someone on this machine |
 
 - Any other path on the public listener returns 404.
@@ -503,6 +568,8 @@ Each layer has its own kind of test. Fakes stand in for every port, so most test
 | Adapters | Contract tests against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test | In CI |
 | ONDC envelope | The frozen envelope passes the dockerised official validator. The test suite runs the in-house check against it. | Docker on the machine, and CI |
 | The whole conversation | The golden conversation: the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check), on fakes | In CI |
+| The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete (`tests/test_webchat_*.py`, `tests/test_phrases.py`, `tests/test_console_web.py`) | In CI |
+| The chat page | Headless Edge at phone and laptop size, with a fake microphone: starting in Kannada, a photo turned the right way up without its hidden data, a voice note, typing, the label to print, and delete. Any console error (a refused Content-Security-Policy is one), script error or failed answer fails the test (`tests/test_webchat_page.py`) | On the machine: `pytest -m render` |
 | Real services | The live smoke test, `python -m angatlo.cli.smoke` | On the machine, with real keys |
 | Label reader accuracy | `python -m angatlo.cli.evaluate` on the held-out labels, written to `docs/eval-report.md` | On the machine, on 9 Dec |
 | End to end | A real phone completes the demo flow. `/trace/{case}` shows each step, and `/helper` resolves the handoff. | A real phone |
@@ -517,7 +584,7 @@ The plan leaves these for the code to settle:
 4. Where the batch record from the batch-number question is kept. None of the six tables is named for it.
 5. What `/p/{token}` shows, if it is built.
 6. How to drop an Aadhaar, PAN or bank number she sends by mistake, so that it is never stored.
-7. Whether the public listener needs rate limiting on top of the signature check. This is for the 10 Dec security review.
+7. **Rate limits on the public listener.** Each maker has the intake's limit of 20 messages a minute, on both channels. On 3 Dec the web chat added limits for each network address, including what its messages may cost on Sarvam ([ADR 0004](adr/0004-web-chat-channel.md)).
 8. **A decision for the team leader: the label reader and real makers' photos.** The 2 Dec bake-off may pick Gemini's free tier. But that tier is limited to test labels (see [section 9](#9-privacy-dpdp)). If Gemini wins, real makers' photos, from the 7–8 Dec user tests onwards, need either a paid Gemini tier or the Sarvam reader.
 9. **The barcode: decided on 29 Nov (path b).**
    - The pinned validator wants an EAN in each grocery item's `descriptor.code`, which home makers rarely have.
@@ -533,6 +600,7 @@ The plan leaves these for the code to settle:
     - The pinned validator accepts type 11 as 6-digit codes or ranges with the unit "pincode", and polygons (type 13) not at all (`utils/Retail/Search/on_search.ts`).
     - Checked on 2 Dec: the official validator (commit 4d13362, in Docker) accepted a type-11 area of sample codes, ranges and single codes together, and refused the same area with a 5-digit code (`pytest -m ondc_live`, `tests/test_catalogue.py`).
     - Then, with India Post's real directory (fetched through data.gov.in's API), the validator accepted every one of the 36 states' areas, and the demo conversation's own listing for Andhra Pradesh. See `src/angatlo/india_post/README.md`.
+11. **The web chat's open points** ([ADR 0004](adr/0004-web-chat-channel.md)). There are no notifications yet. The quick tunnel's address changes each time it starts, and a fixed address is the team leader's decision. Web chats left idle are not cleaned up yet (planned for 10 Dec). The ADR also lists what the 3 Dec reviews left open.
 
 ## 14. Glossary
 
@@ -548,5 +616,7 @@ The plan leaves these for the code to settle:
 | Handoff | An item passed to a café helper |
 | `on_search` | The message in which a seller app sends its catalogue back to a buyer app |
 | Port | An interface the core's commands need, such as `Messenger` or `LabelReader` |
+| Quick tunnel | A Cloudflare tunnel started without an account. Its `trycloudflare.com` address changes each time it starts. |
 | RET10 | ONDC's code for the grocery retail domain |
 | Sandbox | A test destination. Nothing sent there goes live. |
+| Web chat | Angatlo's chat page: the channel since 3 Dec, while Meta keeps WhatsApp restricted |

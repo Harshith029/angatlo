@@ -1,0 +1,87 @@
+# ADR 0004: Chat on a web page while Meta keeps WhatsApp restricted
+
+- **Status:** Accepted
+- **Date:** 3 Dec 2026, with the approved web chat plan
+- **Related:** [Architecture](../architecture.md) · [PRD](../PRD.md) · [Team setup](../../TEAM-SETUP.md), section 10
+
+## Context
+
+- Angatlo was built as a WhatsApp agent, because home food makers already use WhatsApp. The first full live run went through it on 2 Dec (`TEST-20261202-1`).
+- On 2 Dec, Meta restricted the "Angatlo" WhatsApp business for "automation", as a matter of account integrity. Meta's review on 3 Dec kept the restriction.
+- Since then, Meta refuses every reply the bot sends, with error 131031. Meta's own health check, which the key check asks, did not show the restriction.
+- The user tests are on 7–8 Dec, the prototype is due on 13 Dec, and the finale is on 27 Dec. None of them can wait for Meta.
+- The team will not work around the restriction: no new Meta accounts or apps, and no automated use of WhatsApp Web or of Meta's pages.
+- The engine reaches her only through the `Messenger` port (`runtime/ports.py`). So another channel can take WhatsApp's place, while the agent, Sarvam's voice and translation, the label reader, the label maker, the listing check, the helper console and the spend cap stay as they are.
+- A web page loses four things WhatsApp did for us:
+  - **Who she is.** WhatsApp gave us her number. A page has no login.
+  - **A front door.** Meta's servers faced the internet. The web chat runs on the team laptop behind a Cloudflare quick tunnel, so anyone with the link can open a chat, and every message can spend the team's Sarvam credit.
+  - **Clean photos.** WhatsApp removed a photo's hidden data (the phone, the time, often the GPS position of her kitchen) before the bot saw it. A browser uploads the file as the phone saved it.
+  - **One voice format.** WhatsApp sends and plays Ogg Opus voice notes. Phone browsers record WebM (Android) or MP4 (iPhone). Every phone browser plays MP3, while iPhone Safari's support for Ogg is uncertain.
+
+## Decision
+
+1. **One channel at a time.** `ANGATLO_CHANNEL` is `web`, the default, or `whatsapp`. In web mode the WhatsApp keys are not needed, and `/webhook` does not exist. The WhatsApp code and its tests stay, and switching back is one line in `.env`. Running both at once would need a router, which is not worth building while WhatsApp is locked.
+2. **The web chat is a `Messenger` adapter.** `adapters/webchat.py` (`WebChat`) writes each reply into her chat in SQLite: text, buttons, a voice reply, the label picture and the print sheet. It reads her uploads back, so the photo check, the label reader and speech to text work unchanged. Her page asks for new lines every 2 s for a minute after she sends something, then every 10 s, and not while the page is hidden.
+3. **`Messenger.reaches(maker_id)`.** The engine asks it before writing a message, and the timers and the restart skip makers this channel cannot reach. So a WhatsApp maker's timer neither runs nor spends credit while the web chat runs. Her timers and waiting messages are kept for when WhatsApp is back.
+4. **She is known by a cookie, with no login.** Her first visit sets a random secret in the cookie `__Host-angatlo` (HttpOnly, Secure, SameSite=Lax, 30 days, renewed at each visit). Her maker id is `web:` and 24 characters of the secret's SHA-256 hash. The secret itself is never kept or logged, so neither the database nor a log line can open her chat. Nothing is stored until she sends something, so a link preview or a crawler costs nothing.
+5. **Her messages take WhatsApp's path.** Her line is written into her chat first, so it shows before the reply. Then her message passes the same intake steps as a webhook message (`admit` in `server.create_app`): the journal, her own queue and the retries. A message the bot does not take comes back out of her chat, so her page can offer to send it again. One sent again with the same id runs once.
+6. **Safety rules for a public link** (`webchat.py`):
+   - Only the listed host names are served: 127.0.0.1, localhost, `*.trycloudflare.com` and `ANGATLO_PUBLIC_HOST`. This stops DNS rebinding.
+   - Every POST must come from her own page. Its Origin must match the Host header, and Sec-Fetch-Site must say same-origin when the browser sends it. Uploads also carry a header of their own, so a browser asks this site first before sending one from another site, and this site never agrees.
+   - Photos and voice notes are refused until she agrees to start (G0).
+   - A file's type comes from its first bytes, never from what the browser says. Each photo is saved again from its pixels alone (`photo_check.resave`), so its hidden data is gone.
+   - Her files go only to her own cookie: anyone else gets a 404. They are served in byte ranges, which iPhone Safari needs for audio, and never cached.
+   - Every answer carries the safety headers: a Content-Security-Policy for this site alone, no frames, `nosniff`, no referrer, and the camera and microphone for this site only.
+   - Logs hold event names, error types and status codes: never her words, her id, her cookie or a file.
+7. **Limits for one network address** (Cloudflare's `CF-Connecting-IP`; an IPv6 phone counts by its /64):
+   - 120 messages and 600 page reads a minute;
+   - 20 new chats an hour;
+   - 100 MB of uploads an hour, and 300 MB a day;
+   - ₹100 of Sarvam work an hour. Each message is counted, high, at what it may cost before the bot takes it, and given back when the bot does not take it.
+
+   Each maker also has the intake's 20 messages a minute, and at most 200 files and 50 MB of uploads. Uploads stop when all web chat files together reach 2 GB.
+8. **Voice.** Her voice notes are recorded in the phone's own format, which Sarvam takes, and stop at 28 s, inside Sarvam's 30 s limit. In web mode, replies are spoken as MP3 (`SarvamConfig.voice_codec`).
+9. **Saving credit, on both channels.**
+   - Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language, then kept (`runtime/phrases.py`). A message that carries her details is never kept.
+   - The spend guard checks Sarvam's own limits before it charges (`runtime/spend.py`), so a call Sarvam would refuse costs nothing.
+10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. The console stays on 127.0.0.1:8001, never on the tunnel.
+11. **Delete.** Her chat and her files go with her case, in one transaction (`SqliteCaseStore.purge`). Only the goodbye stays on her screen.
+
+## Consequences
+
+**Good**
+
+- The user tests and the finale no longer depend on Meta.
+- The agent, the rules, the label maker and the listing check did not change, so all their tests still hold.
+- She needs only a phone browser: no app and no account.
+- Her photos' hidden data, such as her kitchen's location, never reaches the database.
+- The phrase cache and the spend guard fix save Sarvam credit on WhatsApp too.
+
+**Costs and risks**
+
+- **No notifications.** A reply that comes later, such as after a helper's FSSAI check, waits until she opens the page. Web push could come later.
+- **The address changes.** A quick tunnel's address changes each time it starts, and her cookie belongs to the old address. So every maker starts over, though her case stays in the console. A fixed address needs a named tunnel and a domain, or another tunnel service with an account. That is the team leader's decision.
+- **Anyone with the link can open a chat.** The limits make abuse slow and visible, not impossible: many addresses, or a phone that changes its IPv6 block, can still reach the day's Sarvam cap. Everyone on one Wi-Fi shares one address, which allows about five full cases an hour. There is no CAPTCHA and no proof of work.
+- **The Origin check needs the public name.** It relies on the quick tunnel passing its `trycloudflare.com` name through as the Host header. Cloudflare's docs give `httpHostHeader` an empty default, which leaves the Host header as it came. The live run on 4 Dec confirmed it: through a quick tunnel, the page's own requests passed the Origin check, and a request with another site's Origin got 403.
+- **iPhone.** Edge cannot stand in for iPhone Safari, so one check on a real iPhone is needed.
+- **Known limits from the code and security reviews of 3 Dec**, left for later:
+  - A WebM or MP4 voice note's length is not read before Sarvam is paid. Her page stops at 28 s, so only a script sends a longer one. It is charged, then refused, and counted against its address's spend.
+  - A kept translation stays: there is no way yet to forget or correct one, and the translation model is not part of its key. This matters for the team's review of the Telugu and Hindi messages.
+  - With her chat open in two tabs, one tab can show a line that is then taken back.
+  - A button's title in her chat comes from her page. The console shows it ("tapped …"), but the bot acts on the button's id only.
+  - A slow upload has no deadline for its body.
+  - The answer to a crash (500) lacks the safety headers.
+  - Voice notes are kept with their container's own data. Only photos are cleaned.
+  - On the laptop, `__Host-` cookies for localhost are shared by every port.
+  - The console's health bar counts the WhatsApp timers that are kept while the web chat runs.
+
+## Sources
+
+- **Meta's restriction notice** for the "Angatlo" business (2 Dec 2026), as pasted by the team leader, and Meta's review of 3 Dec 2026, which kept it. They are not public, so they are not linked or quoted.
+- **The bot's log**, 3 Dec 2026: Meta's error 131031 on every send.
+- **Sarvam**, "Saaras" model page, section "Limits" (at most 30 seconds on the real-time REST endpoint; the formats include MP4, M4A, OGG and WebM), read through Context7's copy of Sarvam's docs on 3 Dec 2026: <https://docs.sarvam.ai/api/api-guides-tutorials/models/saaras>
+- **Sarvam**, "Speech to Text" overview, section "Supported Audio Formats & MIME Types", read the same way on the same day: <https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/overview>
+- **Sarvam**, "Set audio format for output" (text to speech: `output_audio_codec` takes `mp3`, among others, for `bulbul:v3`), read the same way on the same day: <https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/how-to/set-audio-format-for-output>
+- **Sarvam** pricing, read on 30 Nov 2026 (the spend guard's prices): <https://www.sarvam.ai/api-pricing>
+- **Cloudflare One** docs, "Origin parameters", `httpHostHeader` (empty by default: the Host header is not changed), found by a web search on 3 Dec 2026, and confirmed by the live run on 4 Dec: <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/cloudflared-parameters/origin-parameters/>
+- **The web chat plan** approved on 3 Dec 2026, and the code and security reviews of the build on 3 Dec 2026.

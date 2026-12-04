@@ -53,7 +53,7 @@ Claude is building the code. These are the things only you can do, because they 
 ## 8. GitHub (when you are ready)
 - Tell Claude, and it will create a **private** repository and push the code. Nothing is published without your OK.
 
-## 9. Run the bot for a phone test (the first one with Claude, 2 December)
+## 9. Run the bot on WhatsApp (ANGATLO_CHANNEL=whatsapp; Meta has restricted it since 2 December)
 1. Install the tunnel once: `winget install --id Cloudflare.cloudflared -e`.
 2. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. It listens only on this laptop (127.0.0.1, port 8000). Leave the window open; Ctrl+C stops it.
 3. In a second PowerShell window, open the tunnel: `cloudflared tunnel --url http://127.0.0.1:8000`. Copy the `https://….trycloudflare.com` address it prints.
@@ -75,3 +75,36 @@ Good to know:
 - **Her test listing.** When she approves her listing, the bot keeps it on this laptop as a test listing, with a reference such as `TEST-20261203-1`, and tells her plainly that it is not live on ONDC. It needs her shop profile first; without one, a café helper gets the task. Deleting her case deletes her test listings too.
 - **Her corrected label.** Once her label has no gaps left, the bot draws it with the Microsoft Edge on this laptop (no other browser is needed). She gets it as a picture, and as a PDF with four A6 labels on an A4 sheet to print and cut. If Edge is missing, a café helper gets the task, and the bot's start-up log says so.
 - **The FSSAI logo.** Until the official logo file from FSSAI is added as `src/angatlo/label_assets/fssai-logo.png`, every label is a draft: a dashed box stands where the logo goes, and the label says it is not ready to print. Never use a redrawn or third-party copy.
+
+## 10. Run the web chat (the main channel since 3 December)
+Meta restricted the Angatlo WhatsApp business on 2 December, so makers now chat on a web page. It is the same bot: the same questions, label check, corrected label, helper console and spending cap.
+
+1. In `.env`, leave `ANGATLO_CHANNEL` empty, or set it to `web`. The WhatsApp values are not needed.
+2. Check the keys: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.check`. In web mode it checks Sarvam only and says WhatsApp is off.
+3. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
+4. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
+5. Send makers the `https://….trycloudflare.com` address it prints. On this laptop the page is also at http://127.0.0.1:8000 (or 8010).
+
+What she sees:
+- Angatlo's logo and four big buttons, one per language: ಕನ್ನಡ, తెలుగు, हिन्दी and English. Each starts the chat in that language.
+- After she agrees to start: **Take a photo**, **Choose photos** and **Speak**. Before that, the page takes no photos or voice notes.
+- Replies come as text and as a short voice note in her language. Her own voice notes stop at 28 seconds.
+- Her corrected label shows as a picture she can open full size, with **Download to print (PDF)**.
+- The **Menu** has: Start, or carry on; How it works; Talk to a helper; Delete my data.
+
+Good to know:
+- **No login.** The page knows her by a cookie on her phone, kept for 30 days from her last visit. On another phone or browser she starts a new chat.
+- **Keep the same tunnel running** during user tests, and keep the laptop awake. A new tunnel address starts every maker's chat over, because her cookie belongs to the old address. Her case stays in the helper console.
+- **Replies that come later**, such as after a helper's FSSAI check, wait in her chat until she opens the page. There are no notifications. While the page is open, it checks for replies every 2 seconds for a minute after she sends something, then every 10 seconds.
+- **Write to her.** A web maker has no phone number, so her task page in the helper console has a **Write to her** box. What you type goes into her chat as from the JanAI Café helper, after anything the bot is still sending her. Write in her language. Her task page also shows her last 20 chat lines, and the task list shows her as "Web chat …" with the last four letters of her id.
+- **WhatsApp makers** show "(nothing reaches her now)" in the console while the web chat runs. Their cases, timers and waiting messages are kept, not run, so switching back to `ANGATLO_CHANNEL=whatsapp` carries on where they were.
+- **Limits on the public link.** Anyone with the link can open a chat, so one network address (one phone on mobile data, or everyone on one Wi-Fi) gets at most:
+  - 120 messages and 600 page reads a minute;
+  - 20 new chats an hour;
+  - 100 MB of uploads an hour, and 300 MB a day;
+  - about ₹100 of Sarvam work an hour, which is about five full cases. Each message is counted at what it may cost before the bot takes it.
+
+  Past a limit, she sees "Too many messages at once. Please wait a minute." Each maker may upload 200 files and 50 MB in all: photos up to 5 MB each, and voice notes up to 2 MB each. Uploads stop when all web chat files together reach 2 GB; the console's top bar shows the total.
+- **Her photos** are saved again without their hidden data, such as the phone's name and the GPS position of her kitchen.
+- **Delete my data** removes her case, her chat and her files. Only the goodbye stays on her screen.
+- **Spending.** Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language and then reused, so only the first chat in each language pays for them. A full case costs about ₹10 to ₹15 of Sarvam. Raising `SARVAM_DAILY_RUPEES` for the user-test days is the team leader's decision. If the console's spend keeps rising while nobody is testing, someone else may have the link: close the tunnel and start a new one. Every maker then starts over, but her case stays in the console.
