@@ -193,7 +193,7 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 | `Messenger` | Send text, buttons and media; fetch the media she sends; say whether this channel can reach a maker at all (`reaches`) | `whatsapp.py`, or `webchat.py` in web mode |
 | `SpeechToText` | Turn her voice note into text | `sarvam.py` (`saaras:v4`, auto language) |
 | `TextToSpeech` | Turn a reply into a voice note: OGG/Opus for WhatsApp, MP3 for the web chat | `sarvam.py` (`bulbul:v3`) |
-| `LabelReader` | Copy the label photos into a `LabelReading` | `label_reader_sarvam.py` or `label_reader_gemini.py`, picked by the 2 Dec bake-off |
+| `LabelReader` | Copy the label photos into a `LabelReading` | `label_reader_sarvam.py`, which won the bake-off (open point 8). `label_reader_gemini.py` runs only in the team's bake-off, on test labels. |
 | `AnswerParser` | Turn a free-form answer into a typed value | Plain parsers first, then Sarvam `sarvam-105b` with a JSON schema |
 | `LabelRenderer` | Draw the corrected label as a PNG and a PDF | `render.py` |
 | `CatalogueValidator` | Check the `on_search` envelope | `ondc_validator.py` (ONDC's validator over HTTP), plus our stricter in-house check |
@@ -280,11 +280,13 @@ FastAPI, with pages rendered on the server.
 | `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, whether she has agreed, and the step her case is on (`agent/progress.py`); and her files. All for her own cookie only. Web mode only. | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |
 | `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`). A web maker's task page has a **Write to her** box and shows her last 20 chat lines. | 127.0.0.1 only |
-| `/trace/{case}` | The team and the judges: every step of one case | 127.0.0.1 only |
+| `/cases` and `/trace/{case}` | The team and the judges, on the console's listener: the latest cases with what each cost at most; and for one case, every step, what it used and cost, and how long her label and her listing took | 127.0.0.1 only |
 
 Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
 
 ### 4.6 Command-line tools
+
+The README's **Commands** table lists every command and what it costs. Three need more words here:
 
 - `python -m angatlo.cli.smoke`: the live smoke test, run before each live session. It makes one real call to each paid Sarvam service the bot uses, and says which works and how long it took:
   - translate an English sentence into Telugu;
@@ -609,11 +611,11 @@ The plan leaves these for the code to settle:
 1. The names of the 4 error classes.
 2. Which port carries runtime translation (`mayura:v1`). The plan puts translation in `sarvam.py` but names no port for it.
 3. **`Timers`: settled on 30 Nov.** Each timer is a row in the SQLite file (`runtime/timers.py`), so a pending timer survives a restart and fires at the next start. A scheduler thread sends due timers into the maker's own queue, behind her messages, and the core drops a timer that fires after she has moved on.
-4. Where the batch record from the batch-number question is kept. None of the six tables is named for it.
+4. **Where her batch record is kept: settled on 4 Dec.** In `batches` (`SqliteBatches`): one entry a batch, with the label she last approved for it, deleted with her case (section 4.1).
 5. What `/p/{token}` shows, if it is built.
 6. How to drop an Aadhaar, PAN or bank number she sends by mistake, so that it is never stored.
 7. **Rate limits on the public listener.** Each maker has the intake's limit of 20 messages a minute, on both channels. On 3 Dec the web chat added limits for each network address, including what its messages may cost on Sarvam ([ADR 0004](adr/0004-web-chat-channel.md)).
-8. **A decision for the team leader: the label reader and real makers' photos.** The 2 Dec bake-off may pick Gemini's free tier. But that tier is limited to test labels (see [section 9](#9-privacy-dpdp)). If Gemini wins, real makers' photos, from the 7–8 Dec user tests onwards, need either a paid Gemini tier or the Sarvam reader.
+8. **The label reader: settled on 30 Nov.** Sarvam's reader won the bake-off by the agreed rule: no false passes on the 22 items marked missing or unclear, against one for Gemini's free tier (readers' instructions `bc1b6760dff1`). So real makers' photos are read by Sarvam, and Gemini's free tier stays with test labels only (see [section 9](#9-privacy-dpdp)).
 9. **The barcode: decided on 29 Nov (path b).**
    - The pinned validator wants an EAN in each grocery item's `descriptor.code`, which home makers rarely have.
    - But ONDC's own spec calls the code optional, and its current Protocol Workbench accepts "5:" (others).

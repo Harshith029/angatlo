@@ -106,7 +106,9 @@ Meta restricted the Angatlo WhatsApp business on 2 December, so makers now chat 
    It costs about ₹2.40, counted in the day's cap. Fix anything that fails before makers arrive.
 4. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
 5. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
-6. Send makers the `https://….trycloudflare.com` address it prints. Or open that address on this laptop: the page then shows **Scan to open on your phone** with a QR code on the right, and a maker scans it with her phone's camera. On this laptop the page is also at http://127.0.0.1:8000 (or 8010), but without the QR code, because a phone cannot open that address.
+6. Send makers the `https://….trycloudflare.com` address it prints. Or open that address on this laptop: the page then shows **Scan to open on your phone** with a QR code on the right, and a maker scans it with her phone's camera. The code needs a wide window: if it does not show, press F11 for full screen. On this laptop the page is also at http://127.0.0.1:8000 (or 8010), but without the QR code, because a phone cannot open that address.
+7. On this laptop, keep the helper console open at http://127.0.0.1:8001. It lists what waits for a café helper. **Cases**, at the top, lists the latest cases with what each cost, and each case's page shows every step the bot took for her.
+8. After a session, write down what each case cost, for the submission: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.cost_report --out docs/cost-report.md`. It names no maker, only case ids.
 
 What she sees:
 - Angatlo's logo and four big buttons, one per language: ಕನ್ನಡ, తెలుగు, हिन्दी and English. Each starts the chat in that language.
