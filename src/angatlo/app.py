@@ -91,6 +91,7 @@ class Bot:
     handoffs: SqliteHandoffs
     cases: SqliteCaseStore
     audit: SqliteAudit
+    meter: SqliteMeter
     shops: SqliteShops
     checker: InHouseListingChecker
     submitter: SandboxSubmitter
@@ -119,6 +120,7 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     phrases = KeptPhrases(voice, voice, SqlitePhrases(database, clock), voice=sarvam_config.voice_id)
     timers = SqliteTimers(database, clock=lambda: clock().timestamp())
     cases, handoffs, audit = SqliteCaseStore(database, clock), SqliteHandoffs(database, clock), SqliteAudit(database, clock)
+    meter = SqliteMeter(database, clock)
     shops = SqliteShops(database, clock)
     checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock)  # her shop as a café helper saved it
     submitter = SandboxSubmitter(shops.get, SqliteSubmissions(database, clock), TEST_SEARCH, clock)
@@ -129,11 +131,11 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
         renderer=renderer, checker=checker, submitter=submitter,
         store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
-        meter=SqliteMeter(database, clock),
+        meter=meter,
     )
     return Bot(runtime=Runtime(services, clock=clock), messenger=messenger, journal=SqliteIntake(database, clock),
                timers=timers,
-               guard=guard, handoffs=handoffs, cases=cases, audit=audit, shops=shops, checker=checker,
+               guard=guard, handoffs=handoffs, cases=cases, audit=audit, meter=meter, shops=shops, checker=checker,
                submitter=submitter, drawer=drawer, renderer=renderer,
                closers=(*channel_closers, sarvam.close, reader.close, drawer.close))
 
@@ -157,7 +159,8 @@ def console_app(bot: Bot, settings: Settings, queue: KeyedWorker) -> FastAPI:
     """The helper console's pages, reading the bot's stores and closing tasks through her own queue. In web
     mode they also show each web maker's chat, and write to her there."""
     chat = bot.messenger if isinstance(bot.messenger, WebChat) else None
-    console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, intake=bot.journal, timers=bot.timers,
+    console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, meter=bot.meter, read_jobs=ATTEMPTS,
+                      intake=bot.journal, timers=bot.timers,
                       guard=bot.guard, runtime=bot.runtime, queue=queue, daily_rupees=settings.sarvam_daily_rupees,
                       shops=bot.shops, checker=bot.checker, clock=utc_now, chat=chat)
     return create_console(console, settings.console_port)

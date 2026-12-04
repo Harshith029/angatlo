@@ -87,6 +87,7 @@
 {% endif %}
 
 <h2>Latest steps</h2>
+<p><a href="/trace/{{ task.case_id }}">Every step of her case, how long it took, and what it cost</a></p>
 {% if timeline %}
 <table>
   {% for at, kind, name in timeline %}<tr><td class="muted">{{ at }}</td><td>{{ kind }}</td><td>{{ name }}</td></tr>{% endfor %}

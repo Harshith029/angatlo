@@ -15,6 +15,7 @@ from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
 from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import (
+    CaseUsage,
     Database,
     SqliteAudit,
     SqliteCaseStore,
@@ -188,6 +189,51 @@ def test_usage_adds_up_by_service_and_unit_from_a_given_time(database):
     meter.record("c1", "label_reader", "photos", 2)
     assert meter.totals(since=T0 + timedelta(minutes=30)) == {("sarvam_stt", "calls"): 1.0,
                                                                ("label_reader", "photos"): 2.0}
+
+
+def test_a_cases_steps_come_back_in_full_oldest_first(database):
+    audit = SqliteAudit(database, clock=ticking(T0, T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)))
+    audit.record("c1", "event", "TextIn")
+    audit.record("c2", "say", "guide")
+    audit.record("c1", "say", "welcome_consent")
+    assert audit.steps("c1") == [("2026-12-03T04:00:00.000+00:00", "event", "TextIn"),
+                                 ("2026-12-03T04:02:00.000+00:00", "say", "welcome_consent")]
+    assert audit.steps("c3") == []
+
+
+def test_the_meter_adds_up_one_cases_usage(database):
+    meter = SqliteMeter(database)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c1", "sarvam_tts", "characters", 120)
+    assert meter.for_case("c1") == {("sarvam_stt", "calls"): 2.0, ("sarvam_tts", "characters"): 120.0}
+    assert meter.for_case("c3") == {}
+
+
+def test_the_meter_lists_each_cases_usage_by_its_first_use_and_keeps_it_after_her_case_goes(database):
+    hours = [T0 + timedelta(hours=n) for n in (2, 0, 1, 3)]
+    meter = SqliteMeter(database, clock=ticking(*hours))
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    meter.record("c1", "label_reader", "photos", 2)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    SqliteCaseStore(database).purge(MAKER)
+    first = CaseUsage("c1", "2026-12-03T04:00:00.000+00:00", {("label_reader", "photos"): 2.0,
+                                                              ("sarvam_stt", "calls"): 1.0})
+    second = CaseUsage("c2", "2026-12-03T06:00:00.000+00:00", {("sarvam_stt", "calls"): 2.0})
+    assert meter.by_case() == [first, second]
+    assert meter.by_case(since=T0 + timedelta(minutes=30)) == [second]  # a case is counted whole, or not at all
+
+
+def test_recent_cases_come_newest_first_and_a_damaged_one_is_left_out(database):
+    store = SqliteCaseStore(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    older = store.save(Case("c1", "919800000001", stage=Stage.CONSENT), expected_version=0)
+    newer = store.save(Case("c2", "919800000002", stage=Stage.ASKING), expected_version=0)
+    store.save(Case("c3", "919800000003"), expected_version=0)
+    database.change("UPDATE cases SET body = 'not a case' WHERE case_id = 'c3'")
+    assert store.recent(limit=5) == [newer, older]
+    assert store.recent(limit=2) == [newer]  # the limit counts the rows read, the damaged one too
 
 
 def test_the_spend_ledger_adds_up_paise_from_a_given_time(database):

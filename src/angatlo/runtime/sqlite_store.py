@@ -58,6 +58,7 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
         id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, service TEXT NOT NULL, unit TEXT NOT NULL,
         quantity REAL NOT NULL, at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS usage_by_time ON usage (at)",
+    "CREATE INDEX IF NOT EXISTS usage_by_case ON usage (case_id)",  # a new index needs no new version
     """CREATE TABLE IF NOT EXISTS spend (
         id INTEGER PRIMARY KEY, service TEXT NOT NULL, paise INTEGER NOT NULL, at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS spend_by_time ON spend (at)",
@@ -243,6 +244,18 @@ class SqliteCaseStore:
         """A case by its own id, as a helper task names it."""
         return self._decoded(self._db.rows("SELECT body FROM cases WHERE case_id = ?", (case_id,)))
 
+    def recent(self, limit: int) -> list[Case]:
+        """The cases changed last, newest first, for the console's list. A case that does not read back is
+        left out and logged, so one damaged row cannot hide the rest."""
+        cases = []
+        for (body,) in self._db.rows("SELECT body FROM cases ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                                     (limit,)):
+            try:
+                cases.append(decode_case(body))
+            except CodecError as error:
+                LOG.warning("a stored case does not read back", extra={"error": type(error).__name__})
+        return cases
+
     @staticmethod
     def _decoded(found: list[tuple[Any, ...]]) -> Case | None:
         if not found:
@@ -413,6 +426,20 @@ class SqliteAudit:
                                (case_id, limit))
         return [(at, kind, name) for at, kind, name in reversed(latest)]
 
+    def steps(self, case_id: str) -> list[tuple[str, str, str]]:
+        """Every step of her case, oldest first: (time, kind, name)."""
+        return [(at, kind, name) for at, kind, name in
+                self._db.rows("SELECT at, kind, name FROM audit WHERE case_id = ? ORDER BY id", (case_id,))]
+
+
+@dataclass(frozen=True)
+class CaseUsage:
+    """What one case used of each outside service, from the time of its first use."""
+
+    case_id: str
+    first_at: str  # the stored UTC time
+    usage: Mapping[tuple[str, str], float]  # (service, unit): how much
+
 
 class SqliteMeter:
     """The Meter port: how much of each outside service each case used. Purging her case leaves these
@@ -430,6 +457,25 @@ class SqliteMeter:
         rows = self._db.rows("SELECT service, unit, SUM(quantity) FROM usage WHERE at >= ? GROUP BY service, unit",
                              (_stamp(since),))
         return {(service, unit): total for service, unit, total in rows}
+
+    def for_case(self, case_id: str) -> dict[tuple[str, str], float]:
+        rows = self._db.rows("SELECT service, unit, SUM(quantity) FROM usage WHERE case_id = ? "
+                             "GROUP BY service, unit", (case_id,))
+        return {(service, unit): total for service, unit, total in rows}
+
+    def by_case(self, since: datetime | None = None) -> list[CaseUsage]:
+        """Each case's usage, in the order the cases first used a service. With `since`, only the cases
+        whose first use came at or after it, each counted whole."""
+        firsts: dict[str, str] = {}
+        usage: dict[str, dict[tuple[str, str], float]] = {}
+        for case_id, service, unit, total, first_at in self._db.rows(
+                "SELECT case_id, service, unit, SUM(quantity), MIN(at) FROM usage GROUP BY case_id, service, unit"):
+            firsts[case_id] = min(first_at, firsts.get(case_id, first_at))
+            usage.setdefault(case_id, {})[(service, unit)] = total
+        start = _stamp(since) if since is not None else ""
+        return [CaseUsage(case_id, first_at, usage[case_id])
+                for case_id, first_at in sorted(firsts.items(), key=lambda item: (item[1], item[0]))
+                if first_at >= start]
 
 
 class SqliteSpend:

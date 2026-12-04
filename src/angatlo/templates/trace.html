@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Case {{ case_id }} · Angatlo helper console{% endblock %}
+{% block main %}
+<p><a href="/cases">All cases</a></p>
+<h1>Case {{ case_id }}</h1>
+{% if deleted %}
+<p class="note">Her case was deleted, and its steps with it. What it used is kept under this case id only, which no
+  longer leads to her.</p>
+{% else %}
+<table>
+  <tr><th>She chats on</th><td>{{ who }}</td></tr>
+  <tr><th>Her case is at</th><td>{{ stage }}</td></tr>
+  <tr><th>Her language</th><td>{{ language }}</td></tr>
+  <tr><th>Her first step</th><td>{{ first_at or "none recorded" }}</td></tr>
+</table>
+
+<h2>How long it took, from her first step</h2>
+<table>
+  {% for words, after in milestones %}<tr><th>{{ words }}</th><td>{{ after }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>What her case used</h2>
+{% if usage %}
+<table>
+  <tr><th>Service</th><th>Used</th><th>Cost, at most</th></tr>
+  {% for service, used, cost in usage %}<tr><td>{{ service }}</td><td>{{ used }}</td><td>{{ cost }}</td></tr>
+  {% endfor %}
+  <tr><th>Her case</th><td></td><th>{{ total }}</th></tr>
+</table>
+<p class="hint">At Sarvam's rates, and each figure errs high: a voice note is priced as a 30-second one, a label read
+  for both jobs it may take, and a message the bot had kept from before as if it were paid for again.</p>
+{% else %}
+<p class="muted">No paid service yet.</p>
+{% endif %}
+
+{% if not deleted %}
+<h2>Every step</h2>
+{% if hidden %}<p class="muted">Her first {{ hidden }} steps are not shown.</p>{% endif %}
+{% if steps %}
+<table>
+  {% for at, kind, name in steps %}<tr><td class="muted">{{ at }}</td><td>{{ kind }}</td><td>{{ name }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">No steps recorded.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

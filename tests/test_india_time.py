@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from angatlo.agent.india_time import INDIA, india_date
+from angatlo.agent.india_time import INDIA, india_clock, india_date
 
 
 @pytest.mark.parametrize("moment, expected", [
@@ -15,3 +15,10 @@ from angatlo.agent.india_time import INDIA, india_date
 ], ids=["after-midnight", "before-midnight", "no-timezone", "already-india", "another-zone"])
 def test_the_date_is_indias(moment, expected):
     assert india_date(moment) == expected
+
+
+def test_a_time_reads_as_indias_clock_with_or_without_the_year():
+    moment = datetime(2026, 11, 30, 19, 35, tzinfo=UTC)  # 1:05 am on 1 Dec in India
+    assert india_clock(moment) == "1 Dec, 01:05"
+    assert india_clock(moment, with_year=True) == "1 Dec 2026, 01:05"
+    assert india_clock(moment.replace(tzinfo=None)) == "1 Dec, 01:05"  # no timezone counts as UTC

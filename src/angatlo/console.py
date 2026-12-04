@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import re
 import secrets
 import threading
 import time
@@ -38,19 +39,30 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from angatlo.adapters.webchat import ANGATLO, BUTTONS, FILE, HELPER, HER, TAP, Line, WebChat
 from angatlo.agent.draft import listing_facts
-from angatlo.agent.india_time import india_date
+from angatlo.agent.india_time import india_clock, india_date
 from angatlo.agent.messages import topic
 from angatlo.console_forms import SHOP_FIELDS, current_answers, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
+from angatlo.runtime.costs import (
+    LABEL_READY,
+    LISTING_PASSES,
+    SUBMITTED,
+    USAGE_LABELS,
+    price_of,
+    priced,
+    quantity_words,
+    took,
+)
 from angatlo.runtime.listing import NO_PROFILE
 from angatlo.runtime.ports import WEB_MAKER, ListingChecker, PermanentError, ServiceError, TemporaryError
-from angatlo.runtime.spend import INDIA, SpendGuard
+from angatlo.runtime.spend import SpendGuard
 from angatlo.runtime.sqlite_store import (
     Handoff,
     SqliteAudit,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteIntake,
+    SqliteMeter,
     SqliteShops,
 )
 from angatlo.runtime.timers import SqliteTimers
@@ -78,6 +90,11 @@ OFF_CHANNEL = {  # her task's page, for a maker on the channel that is off
            "Her case still takes what you save here.",
 }
 WHO = {HER: "She", ANGATLO: "Angatlo", HELPER: "Helper"}  # who wrote each line of her chat
+CASE_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")  # the runtime makes 12 hex characters; nothing else is looked up
+CASE_LIST = 50  # the cases page shows the latest this many
+TRACE_STEPS = 300  # a case's page shows her latest steps, at most this many
+MILESTONES = ((LABEL_READY, "Her corrected label"), (LISTING_PASSES, "A passing listing"),
+              (SUBMITTED, "Her test listing saved"))  # (the message that marks it, its words on the page)
 HEALTH = ("spent", "cap", "waiting", "timers")  # the top bar, and "files" in web mode
 MB, GB = 1024**2, 1024**3
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
@@ -110,6 +127,8 @@ class Console:
     handoffs: SqliteHandoffs
     cases: SqliteCaseStore
     audit: SqliteAudit
+    meter: SqliteMeter  # what each case used, priced on its page
+    read_jobs: int  # the jobs a label read may take, each priced (adapters/label_reader_sarvam.py, ATTEMPTS)
     intake: SqliteIntake
     timers: SqliteTimers
     guard: SpendGuard
@@ -161,6 +180,17 @@ def create_console(console: Console, port: int) -> FastAPI:
         rows = [_row(console, task) for task in console.handoffs.waiting()]
         return page(request, "tasks.html", tasks=rows, closed=closed, already=already, sent=sent,
                     superseded=superseded)
+
+    @app.get("/cases", response_class=HTMLResponse)
+    def cases(request: Request) -> HTMLResponse:
+        return page(request, "cases.html", cases=_case_rows(console), limit=CASE_LIST)
+
+    @app.get("/trace/{case_id}", response_class=HTMLResponse)
+    def trace(request: Request, case_id: str) -> Response:
+        context = _trace_context(console, case_id) if CASE_ID.fullmatch(case_id) else None
+        if context is None:
+            return PlainTextResponse("No such case.", status_code=404)
+        return page(request, "trace.html", **context)
 
     @app.get("/handoffs/{handoff_id}", response_class=HTMLResponse)
     def task(request: Request, handoff_id: int, written: int = 0, queued: int = 0) -> Response:
@@ -553,10 +583,52 @@ def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[s
     }
 
 
+def _case_rows(console: Console) -> list[dict[str, str]]:
+    """The latest cases, newest first, each with what it cost at most."""
+    return [{"id": case.case_id, "maker": _who(case.maker_id), "stage": case.stage.value,
+             "language": case.language or "English",
+             "cost": f"₹{priced(console.meter.for_case(case.case_id), console.read_jobs)}"}
+            for case in console.cases.recent(CASE_LIST)]
+
+
+def _trace_context(console: Console, case_id: str) -> dict[str, Any] | None:
+    """Her case's page: every step, what it used and cost at most, and how long her label and her listing
+    took. None when nothing is kept under this id. A deleted case keeps only what it used, by its id."""
+    case = console.cases.find(case_id)
+    steps = console.audit.steps(case_id)
+    usage = console.meter.for_case(case_id)
+    if case is None and not steps and not usage:
+        return None
+    shown = steps[-TRACE_STEPS:]
+    return {
+        "case_id": case_id, "deleted": case is None, "who": _who(case.maker_id) if case else "",
+        "stage": case.stage.value if case else "", "language": (case.language if case else "") or "English",
+        "first_at": _local(steps[0][0]) if steps else "",
+        "milestones": [(words, took(steps, message)) for message, words in MILESTONES],
+        "usage": [_usage_row(key, quantity, console.read_jobs) for key, quantity in sorted(usage.items())],
+        "total": f"₹{priced(usage, console.read_jobs)}",
+        "steps": [(_local(at), kind, name) for at, kind, name in shown], "hidden": len(steps) - len(shown),
+    }
+
+
+def _usage_row(key: tuple[str, str], quantity: float, read_jobs: int) -> tuple[str, str, str]:
+    """A service's line: what it is, how much her case used, and its cost at most."""
+    price = price_of(key, quantity, read_jobs)
+    service, unit = key
+    return (USAGE_LABELS.get(key, f"{service} ({unit})"), quantity_words(quantity),
+            f"₹{price}" if price is not None else "no price here yet")
+
+
 def _heading(kind: str) -> str:
     """The task's topic with a capital first letter only, so "FSSAI" stays as it is."""
     words = topic(kind)
     return words[:1].upper() + words[1:]
+
+
+def _who(maker_id: str) -> str:
+    """Her channel and the end of her id: enough to tell makers apart on the list of cases and a case's own
+    page, which the team may show to judges, so never her number."""
+    return _masked(maker_id) if maker_id.startswith(WEB_MAKER) else f"WhatsApp {_masked(maker_id)}"
 
 
 def _masked(maker_id: str) -> str:
@@ -568,7 +640,6 @@ def _masked(maker_id: str) -> str:
 def _local(stamp: str) -> str:
     """A stored UTC time as India's clock shows it, such as "1 Dec, 01:05"."""
     try:
-        moment = datetime.fromisoformat(stamp).astimezone(INDIA)
+        return india_clock(datetime.fromisoformat(stamp))
     except ValueError:
         return stamp
-    return f"{moment.day} {moment:%b, %H:%M}"

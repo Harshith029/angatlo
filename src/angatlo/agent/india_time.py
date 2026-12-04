@@ -9,3 +9,11 @@ def india_date(moment: datetime) -> date:
     """The date in India at this moment. A moment with no timezone counts as UTC, as the bot's clock gives."""
     aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
     return aware.astimezone(INDIA).date()
+
+
+def india_clock(moment: datetime, with_year: bool = False) -> str:
+    """This moment as India's clock shows it, such as "1 Dec, 01:05", or "1 Dec 2026, 01:05". A moment with
+    no timezone counts as UTC."""
+    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    local = aware.astimezone(INDIA)
+    return f"{local.day} {local:%b %Y, %H:%M}" if with_year else f"{local.day} {local:%b, %H:%M}"

@@ -1,5 +1,6 @@
 """The helper console: the tasks waiting for a person, closing them, and the guards that keep it local."""
 import re
+from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
 
@@ -7,12 +8,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_console_forms import SHOP_FORM
+from test_costs import USAGE
 from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
 from test_server import SETTINGS
-from test_sqlite_store import raw_sql, sqlite_runtime
+from test_sqlite_store import T0, raw_sql, sqlite_runtime, ticking
 
 from angatlo.agent.state import Case, Fact, Source, Stage
 from angatlo.console import MAX_FORM_BYTES, Console, ConsoleServer, create_console
+from angatlo.runtime.costs import priced
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.shops import TEST_SEARCH
@@ -23,6 +26,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteIntake,
+    SqliteMeter,
     SqliteShops,
     SqliteSpend,
 )
@@ -31,6 +35,7 @@ from angatlo.server import create_app
 
 PORT = 8001
 HOME = f"http://127.0.0.1:{PORT}"
+WEB_ID = "web:abcdef0123456789abcdef01"
 
 
 class RunNow:
@@ -85,6 +90,7 @@ class Desk:
         self.spend = SqliteSpend(database, clock=lambda: NOW)
         self.shops = SqliteShops(database, clock=lambda: NOW)
         console = Console(handoffs=self.handoffs, cases=self.cases, audit=self.audit,
+                          meter=SqliteMeter(database), read_jobs=2,
                           intake=SqliteIntake(database), timers=SqliteTimers(database),
                           guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
                           runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
@@ -604,3 +610,61 @@ def test_an_out_of_date_task_never_answers_a_newer_one_of_its_kind(tmp_path):
         assert recording.kinds == ["listing_error"] and desk.handoffs.waiting() == []
     finally:
         database.close()
+
+
+def test_a_trace_prices_what_her_case_used_and_times_her_label_and_listing(desk):
+    desk.cases.save(Case("c9f3a1", WEB_ID, stage=Stage.ASKING, language="kn-IN"), expected_version=0)
+    audit = SqliteAudit(desk.database, clock=ticking(T0, T0 + timedelta(minutes=20),
+                                                     T0 + timedelta(minutes=42, seconds=30)))
+    audit.record("c9f3a1", "event", "TextIn")
+    audit.record("c9f3a1", "say", "label_ready")
+    audit.record("c9f3a1", "say", "listing_passes")
+    meter = SqliteMeter(desk.database)
+    for (service, unit), quantity in USAGE.items():
+        meter.record("c9f3a1", service, unit, quantity)
+    page = desk.client.get("/trace/c9f3a1")
+    assert page.status_code == 200
+    assert "₹25.75" in page.text and "₹8.00" in page.text and "4,000" in page.text  # the case, a line, a count
+    assert "<td>20 min</td>" in page.text and "<td>42 min 30 s</td>" in page.text
+    assert "Web chat …ef01" in page.text and "kn-IN" in page.text and WEB_ID not in page.text
+    assert "3 Dec, 09:30" in page.text  # her first step, on India's clock
+
+
+def test_a_whole_demo_case_shows_on_its_trace_and_in_the_list_of_cases(desk):
+    phone = run_demo(desk.world)
+    finish_demo(desk.world, phone)
+    case = desk.cases.load(MAKER)
+    usage = SqliteMeter(desk.database).for_case(case.case_id)
+    assert usage  # her photos were read and her voice notes heard
+    trace = desk.client.get(f"/trace/{case.case_id}").text
+    assert f"₹{priced(usage, read_jobs=2)}" in trace
+    for message in ("label_ready", "listing_passes", "submitted"):
+        assert message in trace
+    assert re.search(r"A passing listing</th><td>\d+ s</td>", trace)
+    assert f"WhatsApp …{MAKER[-4:]}" in trace and MAKER not in trace  # judges may see it: never her number
+    listed = desk.client.get("/cases").text
+    assert f'href="/trace/{case.case_id}"' in listed and f"₹{priced(usage, read_jobs=2)}" in listed
+    assert f"WhatsApp …{MAKER[-4:]}" in listed and MAKER not in listed
+
+
+def test_her_tasks_page_links_to_her_cases_trace(desk):
+    run_demo(desk.world)
+    page = desk.client.get(f"/handoffs/{desk.open_task()}").text
+    assert f'href="/trace/{desk.cases.load(MAKER).case_id}"' in page
+
+
+def test_a_deleted_cases_trace_keeps_only_what_it_used(desk):
+    SqliteMeter(desk.database).record("c0ffee", "sarvam_stt", "calls", 2)
+    page = desk.client.get("/trace/c0ffee")
+    assert page.status_code == 200
+    assert "₹0.50" in page.text and "deleted" in page.text
+
+
+@pytest.mark.parametrize("case_id", ["nosuchcase", "x" * 65, "c1.json"])
+def test_a_trace_for_no_such_case_is_not_found(desk, case_id):
+    assert desk.client.get(f"/trace/{case_id}").status_code == 404
+
+
+def test_the_list_of_cases_says_when_there_are_none(desk):
+    page = desk.client.get("/cases")
+    assert page.status_code == 200 and "No cases yet" in page.text
