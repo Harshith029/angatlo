@@ -58,7 +58,7 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -68,7 +68,7 @@ from angatlo.adapters.label_reader_sarvam import ATTEMPTS as READ_JOBS
 from angatlo.adapters.sarvam import MAX_SPEECH_SECONDS, MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.webchat import FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
 from angatlo.agent.messages import FIRST_MESSAGES
-from angatlo.intake import Admission, Admit, Budget, RateLimit, read_capped
+from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, read_capped
 from angatlo.runtime.engine import BEFORE_CONSENT
 from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, ServiceError
 from angatlo.runtime.spend import (
@@ -88,6 +88,7 @@ COOKIE_SECONDS = 30 * 24 * 60 * 60
 CLIENT_ID = re.compile(r"[A-Za-z0-9-]{8,64}")  # the page's id for a message, the same each time it sends it
 UPLOAD_HEADER = "x-angatlo-message"  # an upload's message id
 MAX_JSON_BYTES = 16_000  # her 1000 letters even when escaped (an emoji is 12 bytes), and the rest
+JSON_SECONDS = 20.0  # for a typed message or a tap, at most 16 KB, to come in whole
 MAX_BUTTON_ID, MAX_TITLE = 256, 100
 LOCAL_NAMES = ("127.0.0.1", "localhost")  # this laptop, over plain http
 DEFAULT_HOSTS = (*LOCAL_NAMES, "*.trycloudflare.com")  # and the quick tunnel's names, over https
@@ -140,6 +141,7 @@ class WebLimits:
     text_characters: int = MAX_TRANSLATE_CHARACTERS  # what one translation takes
     photo_bytes: int = 5 * 1024**2  # the page sends each photo at 3072 pixels, or 2048 if that is too big
     voice_bytes: int = 2 * 1024**2  # the page stops recording at 28 seconds
+    upload_seconds: float = 120.0  # for one file to come in whole: a 1 MB photo then needs only 9 KB a second
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,7 @@ def add_web_chat(app: FastAPI, setup: WebChatSetup, admit: Admit) -> None:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(setup.hosts))
     app.add_middleware(_SafetyHeaders)  # added last, so it runs first: the host check's refusals carry them too
     app.add_exception_handler(_Refused, _refusal)
+    app.add_exception_handler(Exception, _crashed)
     app.add_api_route("/", routes.page, methods=["GET"])
     app.add_api_route("/static/{name}", routes.page_file, methods=["GET"])
     app.add_api_route("/chat/text", routes.text, methods=["POST"])
@@ -215,6 +218,13 @@ class _Refused(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
+
+
+async def _crashed(request: Request, error: Exception) -> Response:
+    """The answer to a fault in the code. Starlette's error middleware sends it outside _SafetyHeaders, so it
+    carries the headers itself. The server still logs the error, with its traceback, as for any crash."""
+    return PlainTextResponse("Internal Server Error", status_code=500,
+                             headers=SAFETY_HEADERS | {"cache-control": "no-store"})
 
 
 async def _refusal(request: Request, error: Exception) -> Response:
@@ -366,7 +376,10 @@ class _Routes:
     async def _file(self, request: Request, address: str, limit: int) -> bytes:
         """The upload's bytes, `limit` at most, within its address's bytes for the day and for the hour. A file
         refused by one takes nothing from the other."""
-        data = await read_capped(request, limit)
+        try:
+            data = await read_capped(request, limit, self._setup.limits.upload_seconds)
+        except SlowBody:
+            raise _Refused(408, "too_slow") from None
         if data is None:
             raise _Refused(413, "too_large")
         if not data:
@@ -579,7 +592,10 @@ def _address(request: Request) -> str:
 async def _json(request: Request) -> dict[str, Any]:
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise _Refused(415, "not_json")
-    body = await read_capped(request, MAX_JSON_BYTES)
+    try:
+        body = await read_capped(request, MAX_JSON_BYTES, JSON_SECONDS)
+    except SlowBody:
+        raise _Refused(408, "too_slow") from None
     if body is None:
         raise _Refused(413, "too_large")
     try:

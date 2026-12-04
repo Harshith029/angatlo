@@ -63,10 +63,13 @@ class SqliteTimers:
         rows = self._db.rows(f"{query} ORDER BY due_at, maker_id, name LIMIT ?", (*values, limit))
         return [DueTimer(maker_id, name, due_at) for maker_id, name, due_at in rows]
 
-    def count_due(self) -> int:
-        """The timers due now and not yet fired, for the helper console's health bar."""
-        [(due,)] = self._db.rows("SELECT COUNT(*) FROM timers WHERE due_at <= ?", (self._clock(),))
-        return int(due)
+    def count_due(self, reaches: Callable[[str], bool] | None = None) -> int:
+        """The timers due now and not yet fired, for the helper console's health bar. With `reaches`, only those
+        of the makers it says the channel in use reaches: the other channel's are kept, not run, so they never
+        fire and would only make the count look stuck."""
+        rows = self._db.rows("SELECT maker_id, COUNT(*) FROM timers WHERE due_at <= ? GROUP BY maker_id",
+                             (self._clock(),))
+        return sum(int(due) for maker_id, due in rows if reaches is None or reaches(maker_id))
 
     def remove(self, timer: DueTimer) -> None:
         """Remove a timer that has fired, unless it was set again for a new time meanwhile."""

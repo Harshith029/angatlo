@@ -261,3 +261,12 @@ def test_the_number_of_timers_due_is_counted_for_the_console(database):
     timers.schedule(MAKER, "photos_settled", 0)
     timers.schedule(OTHER, "photos_settled", 60)
     assert timers.count_due() == 1
+
+
+def test_only_the_due_timers_of_makers_the_channel_reaches_are_counted(database):
+    timers = SqliteTimers(database, clock=Clock())
+    timers.schedule(MAKER, "photos_settled", 0)  # a WhatsApp maker's, kept while the web chat runs
+    timers.schedule(WEB, "photos_settled", 0)
+    timers.schedule(WEB, "label_reminder", 0)
+    assert timers.count_due() == 3
+    assert timers.count_due(reaches=lambda maker: maker.startswith(WEB_MAKER)) == 2

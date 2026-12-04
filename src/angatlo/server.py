@@ -41,13 +41,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from angatlo.adapters.whatsapp import failed_deliveries, parse_webhook, valid_signature, verify_subscription
-from angatlo.intake import Admission, Admit, KeyedWorker, RateLimit, RecentIds, Worker, read_capped
+from angatlo.intake import Admission, Admit, KeyedWorker, RateLimit, RecentIds, SlowBody, Worker, read_capped
 from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
 from angatlo.webchat import WebChatSetup, add_web_chat
 
 LOG = logging.getLogger(__name__)
 MAX_WEBHOOK_BYTES = 1_000_000  # Meta's webhook calls are a few kilobytes
+WEBHOOK_SECONDS = 20.0  # for one of them to come in whole: generous for a few kilobytes
 RETRY_PAUSES = (2.0, 8.0)  # seconds before each further run of a message that failed for a passing reason
 _SIGNATURE_HEADER = re.compile(r"sha256=[0-9a-f]{64}")
 
@@ -227,7 +228,10 @@ def _add_webhook(app: FastAPI, settings: Settings, admit: Admit) -> None:
         signature = request.headers.get("x-hub-signature-256", "")
         if not _SIGNATURE_HEADER.fullmatch(signature):
             return _bad_signature()
-        body = await read_capped(request, MAX_WEBHOOK_BYTES)
+        try:
+            body = await read_capped(request, MAX_WEBHOOK_BYTES, WEBHOOK_SECONDS)
+        except SlowBody:
+            return PlainTextResponse("too slow", status_code=408)
         if body is None:
             return PlainTextResponse("too large", status_code=413)
         if not valid_signature(body, signature, settings.app_secret):

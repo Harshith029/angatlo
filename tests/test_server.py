@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from test_whatsapp import MAKER, TEXT, receipt, signed, webhook
 
 from angatlo.adapters.whatsapp import WhatsAppConfig
-from angatlo.intake import RateLimit
+from angatlo.intake import RateLimit, SlowBody
 from angatlo.runtime.fakes import FakeWorld
 from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, TemporaryError
 from angatlo.server import create_app
@@ -138,6 +138,17 @@ def test_a_body_over_a_megabyte_is_refused_before_it_is_checked():
     client, world = server()
     body = b"x" * 1_000_001
     assert post(client, body, signed(body)).status_code == 413
+    assert world.store.load(MAKER) is None
+
+
+def test_a_body_too_slow_to_arrive_is_refused_unread(monkeypatch):
+    async def too_slow(request, limit, seconds):
+        raise SlowBody(f"over {seconds} s")
+
+    monkeypatch.setattr("angatlo.server.read_capped", too_slow)
+    client, world = server()
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 408
     assert world.store.load(MAKER) is None
 
 

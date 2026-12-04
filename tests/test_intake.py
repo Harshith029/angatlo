@@ -1,10 +1,35 @@
 """Admitting and running incoming messages: the per-maker rate limit, the budgets per network address and the
 per-maker worker queues."""
+import asyncio
 import threading
 
-from angatlo.intake import Budget, KeyedWorker, RateLimit, RecentIds
+import pytest
+
+from angatlo.intake import Budget, KeyedWorker, RateLimit, RecentIds, SlowBody, read_capped
 
 WAIT = 5.0  # seconds; generous so a slow CI machine never fails these, while a real hang still ends
+
+
+class TwoParts:
+    """A request whose body comes in two parts, with a pause between them."""
+
+    def __init__(self, pause: float) -> None:
+        self.headers: dict[str, str] = {}
+        self._pause = pause
+
+    async def stream(self):
+        yield b"first part, "
+        await asyncio.sleep(self._pause)
+        yield b"second part"
+
+
+def test_a_body_that_has_not_all_come_by_its_deadline_is_refused():
+    with pytest.raises(SlowBody):
+        asyncio.run(read_capped(TwoParts(pause=WAIT), limit=1000, seconds=0.05))
+
+
+def test_a_body_that_comes_in_time_is_read_whole():
+    assert asyncio.run(read_capped(TwoParts(pause=0), limit=1000, seconds=WAIT)) == b"first part, second part"
 
 
 class Clock:

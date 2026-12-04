@@ -434,7 +434,8 @@
 
   function failureOf(code, kind) {
     switch (code) {
-      case "busy": return { key: "not_sent", again: true };
+      case "busy":
+      case "too_slow": return { key: "not_sent", again: true }; // her network may do better on another try
       case "limited": return { key: "wait", again: true };
       case "not_yet": return { key: "agree_first", again: false };
       case "too_large": return { key: { text: "too_long", photo: "photo_too_big" }[kind] || "voice_failed", again: false };

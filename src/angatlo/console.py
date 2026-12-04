@@ -464,7 +464,8 @@ def _health(console: Console) -> dict[str, str]:
     """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top."""
     try:
         health = {"spent": f"₹{console.guard.spent_today() / 100:.2f}", "cap": f"₹{console.daily_rupees}",
-                  "waiting": str(console.intake.count()), "timers": str(console.timers.count_due())}
+                  "waiting": str(console.intake.count()),
+                  "timers": str(console.timers.count_due(reaches=partial(_reachable, console)))}
         if console.chat is not None:
             health["files"] = f"{console.chat.stored_bytes() / MB:.1f} MB of {console.chat.max_bytes / GB:g} GB"
         return health

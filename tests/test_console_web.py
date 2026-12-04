@@ -12,6 +12,7 @@ from angatlo.adapters.webchat import FILE, HELPER, TAP, TEXT, WebChat
 from angatlo.agent.state import Case, Fact, Source, Stage
 from angatlo.runtime.ports import WEB_MAKER, Media, OutgoingButton
 from angatlo.runtime.sqlite_store import Database
+from angatlo.runtime.timers import SqliteTimers
 
 HER = f"{WEB_MAKER}0123456789abcdef0123a1b2"  # a web maker's id, as the chat's routes make it
 OUT_OF_REACH = "so nothing reaches her now"  # her task's page, for a maker on the channel that is off
@@ -40,6 +41,14 @@ def her_task(desk: Desk, maker: str = HER) -> int:
 def write(desk: Desk, task_id: int, text: str, secret: str | None = None, headers: dict | None = None):
     form = {"secret": desk.form(task_id)["secret"] if secret is None else secret, "text": text}
     return desk.client.post(f"/handoffs/{task_id}/write", data=form, headers=headers or {}, follow_redirects=False)
+
+
+def test_the_top_bar_counts_only_the_timers_of_makers_the_web_chat_reaches(database):
+    desk = web_desk(database)
+    timers = SqliteTimers(database)
+    timers.schedule(MAKER, "photos_settled", -60)  # a WhatsApp maker's: kept, not run, while the web chat runs
+    timers.schedule(HER, "photos_settled", -60)
+    assert "Timers due: 1" in desk.client.get("/").text
 
 
 def test_a_web_maker_shows_as_web_chat_and_the_last_four_of_her_id(database):

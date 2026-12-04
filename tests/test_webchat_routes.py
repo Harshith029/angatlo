@@ -13,7 +13,7 @@ from test_photo_check import gif, phone_photo
 from angatlo.adapters.photo_check import resave
 from angatlo.adapters.webchat import WebChat
 from angatlo.agent.messages import FIRST_MESSAGES
-from angatlo.intake import RateLimit
+from angatlo.intake import RateLimit, SlowBody
 from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore
 from angatlo.server import create_app
@@ -22,6 +22,7 @@ from angatlo.webchat import (
     COOKIE,
     LOGO,
     PHOTO_PAISE,
+    POLICY,
     REPLY_PAISE,
     VOICE_PAISE,
     WebChatSetup,
@@ -412,6 +413,36 @@ def test_an_upload_over_its_size_is_refused_even_when_sent_with_no_length(chat):
     streamed = site.client.post("/chat/photo", content=iter([b"\xff\xd8\xff" + bytes(600), bytes(600)]),
                                 headers=FROM_THE_PAGE | {"X-Angatlo-Message": "msg-0003"})
     assert streamed.status_code == 413 and site.bot.messages == []
+
+
+def test_an_upload_too_slow_to_arrive_is_refused_and_may_be_sent_again(chat, monkeypatch):
+    async def too_slow(request, limit, seconds):
+        raise SlowBody(f"over {seconds} s")
+
+    monkeypatch.setattr("angatlo.webchat.read_capped", too_slow)
+    site = Site(chat)
+    maker = site.visit()
+    site.agreed.add(maker)
+    reply = send(site.client, "/chat/photo", label_photo())
+    assert (reply.status_code, reply.json()) == (408, {"error": "too_slow"})
+    assert site.bot.messages == [] and chat.uploads(maker) == 0
+
+
+class BrokenChat(WebChat):
+    """Her chat with a fault in the code: reading it raises an error no route expects."""
+
+    def lines(self, maker_id, after=0, limit=50):
+        raise RuntimeError("a fault in the code")
+
+
+def test_a_crash_answers_with_the_safety_headers_too(database):
+    site = Site(BrokenChat(database))
+    phone = TestClient(site.app, base_url=SITE, raise_server_exceptions=False)
+    site.visit(phone)
+    reply = phone.get("/chat/lines")
+    assert reply.status_code == 500
+    assert reply.headers["content-security-policy"] == POLICY and reply.headers["x-frame-options"] == "DENY"
+    assert reply.headers["cache-control"] == "no-store"
 
 
 def test_an_upload_names_its_message(chat):

@@ -12,6 +12,7 @@ Admission and read_capped are shared by the two ways in, Meta's webhook (server.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -41,19 +42,30 @@ class Admission(Enum):
 Admit = Callable[[Inbound], Awaitable[Admission]]
 
 
-async def read_capped(request: Request, limit: int) -> bytes | None:
+class SlowBody(Exception):
+    """A request's body had not all come by its deadline."""
+
+
+async def read_capped(request: Request, limit: int, seconds: float) -> bytes | None:
     """The raw body, or None as soon as it is known to pass `limit` bytes: a declared length over it is
-    refused before any of the body is read, and a body sent with no length is cut off at the limit."""
+    refused before any of the body is read, and a body sent with no length is cut off at the limit.
+
+    SlowBody if it has not all come within `seconds`: the server sets no deadline of its own on a body, so a
+    sender trickling one in would hold its connection and its upload's place for as long as it liked."""
     declared = request.headers.get("content-length", "")
     if declared.isascii() and declared.isdigit() and (len(declared) > 18 or int(declared) > limit):
         return None
     chunks: list[bytes] = []
     size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
+    try:
+        async with asyncio.timeout(seconds):
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    return None
+                chunks.append(chunk)
+    except TimeoutError:
+        raise SlowBody(f"the body had not all come after {seconds:g} s") from None
     return b"".join(chunks)
 
 
