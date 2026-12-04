@@ -7,11 +7,12 @@ import pytest
 
 from angatlo.agent.state import Case
 from angatlo.intake import KeyedWorker
-from angatlo.runtime.ports import PermanentError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore
-from angatlo.runtime.timers import SqliteTimers, TimerScheduler
+from angatlo.runtime.timers import DUE_PER_READ, SqliteTimers, TimerScheduler
 
 MAKER, OTHER = "919800000001", "919800000002"
+WEB = f"{WEB_MAKER}0123456789abcdef01234567"
 
 
 class Clock:
@@ -204,6 +205,41 @@ def test_deleting_her_case_drops_her_timers(database):
     clock.now += 8
     scheduler_for(timers, InlineQueue(), fired).tick()
     assert fired == [(OTHER, "photos_settled")]
+
+
+def on_the_web(maker_id: str) -> bool:
+    return maker_id.startswith(WEB_MAKER)
+
+
+def test_timers_of_makers_this_channel_cannot_reach_wait_for_the_channel_that_can(database):
+    """While the web chat runs, a WhatsApp maker's timer neither fires (it would spend on a reply she never
+    gets) nor goes: switching back to WhatsApp fires it."""
+    clock, fired = Clock(), []
+    timers = SqliteTimers(database, clock=clock)
+    timers.schedule(MAKER, "photos_settled", 8)
+    timers.schedule(WEB, "photos_settled", 8)
+    clock.now += 8
+    record = lambda maker, name: fired.append((maker, name))  # noqa: E731
+    web = TimerScheduler(timers, InlineQueue(), fire=record, reaches=on_the_web)
+    assert (web.tick(), web.tick()) == (1, 0)
+    assert fired == [(WEB, "photos_settled")]
+    TimerScheduler(timers, InlineQueue(), fire=record, reaches=lambda maker: not on_the_web(maker)).tick()
+    assert fired == [(WEB, "photos_settled"), (MAKER, "photos_settled")]
+    assert timers.due() == []
+
+
+def test_more_waiting_timers_than_one_read_takes_never_hide_this_channels(database):
+    """However many other-channel timers came due first, a page at a time reaches past them."""
+    clock, fired = Clock(), []
+    timers = SqliteTimers(database, clock=clock)
+    for number in range(DUE_PER_READ + 1):
+        timers.schedule(f"9198{number:08d}", "photos_settled", 1)
+    clock.now += 2
+    timers.schedule(WEB, "photos_settled", 0)  # due after every one of them
+    record = lambda maker, name: fired.append((maker, name))  # noqa: E731
+    assert TimerScheduler(timers, InlineQueue(), fire=record, reaches=on_the_web).tick() == 1
+    assert fired == [(WEB, "photos_settled")]
+    assert len(timers.due(limit=1_000)) == DUE_PER_READ + 1  # theirs all wait
 
 
 def test_the_scheduler_thread_fires_due_timers_and_stops_cleanly(database):

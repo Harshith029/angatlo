@@ -24,6 +24,10 @@ compressed or grainy photos scored 0.41-0.49 and slightly soft ones up to 0.65, 
 shaken ones scored 0.73-0.92. Very grainy and blurry photos can still score 0.58-0.69 and pass; the
 label reader then asks again for any part it cannot read. The team's own label photos tune them
 (python -m angatlo.cli.photo_check), counting good photos wrongly sent back: those cost her most.
+
+resave() is for the web chat, which keeps her photos itself: WhatsApp strips a photo's hidden data (the
+phone, the time, often the GPS position of her kitchen) before the bot sees it, and resave does the same,
+with this check's own decoder and limits.
 """
 from __future__ import annotations
 
@@ -33,7 +37,7 @@ import threading
 from dataclasses import dataclass
 from itertools import accumulate
 
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from angatlo.runtime.ports import Media
 
@@ -45,6 +49,12 @@ WORKING_SIZE = 1200  # photos are judged at this longer side; WhatsApp sends the
 MAX_DECODED_PIXELS = 25_000_000
 _DECODES = threading.BoundedSemaphore(2)  # at most two decodes at once, however many workers there are
 MIN_MEASURABLE = 16  # pixels; below this there is nothing to measure blur on
+RESAVE_LONG_SIDE = 2048  # a photo saved again for the web chat is at most this on its longer side, as in WhatsApp HD
+RESAVE_QUALITY = 85
+# resave works in colour and holds a copy or two while it turns the photo upright and lays it on white, so it
+# opens fewer pixels than the grey check: a 4096-pixel square (a JPEG counted after draft(), as above). The chat's
+# page sends at most 2048 pixels on the longer side.
+RESAVE_MAX_PIXELS = 4096 * 4096
 # Photos come from strangers, so only the formats WhatsApp actually delivers are parsed; Pillow's other
 # readers (EPS through Ghostscript, for one) have a history of security holes and are never reached.
 FORMATS = ("JPEG", "PNG", "WEBP")
@@ -114,6 +124,29 @@ def measure(data: bytes) -> Measures | None:
     return Measures(width, height, _percentile(grey, 0.95), _blur(grey))
 
 
+def resave(data: bytes) -> bytes | None:
+    """Her photo as a new JPEG made from its pixels alone: turned the way she saw it, at most RESAVE_LONG_SIDE
+    on its longer side, see-through parts on white. Nothing else of her file is kept: no EXIF (the phone,
+    the time, the GPS position), no comment, no colour profile. None for anything the check would not
+    open, under the same limits: these bytes come from strangers too."""
+    try:
+        with _DECODES, Image.open(io.BytesIO(data), formats=FORMATS) as image:
+            if image.format != "MPO" and getattr(image, "n_frames", 1) > 1:
+                return None  # an animation; a phone's MPO photo is saved as its main picture
+            image.draft("RGB", (RESAVE_LONG_SIDE, RESAVE_LONG_SIDE))
+            if image.width * image.height > RESAVE_MAX_PIXELS:
+                return None
+            upright = _to_rgb(ImageOps.exif_transpose(image))
+            upright.thumbnail((RESAVE_LONG_SIDE, RESAVE_LONG_SIDE), Image.Resampling.LANCZOS)
+            pixels_only = Image.frombytes("RGB", upright.size, upright.tobytes())  # a new image: no info carried
+            buffer = io.BytesIO()
+            pixels_only.save(buffer, "JPEG", quality=RESAVE_QUALITY)
+    except Exception as error:
+        LOG.info("photo did not open", extra={"error": type(error).__name__})
+        return None
+    return buffer.getvalue()
+
+
 def _open_grey(data: bytes) -> tuple[Image.Image, tuple[int, int]] | None:
     """The photo in grey at working size, with the size she sent it at; None if it will not open.
 
@@ -149,6 +182,17 @@ def _to_grey(image: Image.Image) -> Image.Image:
         white = Image.new("L", with_alpha.size, 255)
         return Image.composite(with_alpha.getchannel("L"), white, with_alpha.getchannel("A"))
     return image.convert("L")
+
+
+def _to_rgb(image: Image.Image) -> Image.Image:
+    """8-bit colour as she would see it, by _to_grey's rules: 16-bit values scaled, see-through parts on white."""
+    if image.mode.startswith("I;16"):
+        return _to_grey(image).convert("RGB")
+    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+        with_alpha = image.convert("RGBA")
+        white = Image.new("RGBA", with_alpha.size, (255, 255, 255, 255))
+        return Image.alpha_composite(white, with_alpha).convert("RGB")
+    return image.convert("RGB")
 
 
 def _percentile(grey: Image.Image, fraction: float) -> int:

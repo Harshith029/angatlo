@@ -26,11 +26,13 @@ class Intent(str, Enum):
 @dataclass(frozen=True)
 class TextIn:
     """Her text, or her voice note after speech-to-text. `answer` is the value parsed for the
-    pending question, or None when the parser could not understand it."""
+    pending question, or None when the parser could not understand it. `confirms` is her plain yes
+    (True) or no (False) to "Is that correct?", or None when no answer awaits it or her words say more."""
 
     text: str
     answer: str | None = None
     intent: Intent = Intent.ANSWER
+    confirms: bool | None = None
 
 
 @dataclass(frozen=True)

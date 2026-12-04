@@ -3,6 +3,7 @@ stand-in that follows their documented shapes. No network."""
 import json
 import logging
 import sys
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -27,20 +28,23 @@ from angatlo.app import (
     main,
 )
 from angatlo.adapters.render import EdgeLabelDrawer
+from angatlo.adapters.webchat import WebChat
+from angatlo.adapters.whatsapp import WhatsAppClient
 from angatlo.runtime.labels import LabelMaker
-from angatlo.runtime.ports import Inbound, InboundKind, PermanentError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, PermanentError
 from angatlo.runtime.shops import SAMPLE_LISTING
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
-from angatlo.runtime.timers import TimerScheduler
+from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import Settings
 
-SETTINGS = Settings(whatsapp_token="test-token", phone_number_id="1234567890", app_secret="app-secret",
-                    verify_token="verify-me", sarvam_api_key="test-key")
-ENV = {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890", "WHATSAPP_APP_SECRET": "s",
-       "WHATSAPP_VERIFY_TOKEN": "v", "SARVAM_API_KEY": "k"}
+SETTINGS = Settings(channel="whatsapp", whatsapp_token="test-token", phone_number_id="1234567890",
+                    app_secret="app-secret", verify_token="verify-me", sarvam_api_key="test-key")
+ENV = {"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890",
+       "WHATSAPP_APP_SECRET": "s", "WHATSAPP_VERIFY_TOKEN": "v", "SARVAM_API_KEY": "k"}
 PHOTO = label_photo()
 CONSENT = f"G0:yes:{DEFAULT_POLICY.consent_version}"
+WEB_SAVITRI = f"{WEB_MAKER}0123456789abcdef01234567"
 
 
 class Clock:
@@ -266,9 +270,12 @@ def test_log_lines_are_json_with_ids_and_error_types_never_message_text():
 
 
 def test_the_bot_will_not_start_without_its_settings(capsys):
-    assert main(env={"WHATSAPP_TOKEN": "t"}) == 2
+    assert main(env={"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t"}) == 2
     error = capsys.readouterr().err
     assert "WHATSAPP_APP_SECRET" in error and "Angatlo cannot start" in error
+    assert main(env={}) == 2  # the web chat needs only Sarvam's key, and says so
+    error = capsys.readouterr().err
+    assert "SARVAM_API_KEY" in error and "WHATSAPP" not in error
 
 
 def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkeypatch, tmp_path, capsys):
@@ -313,6 +320,102 @@ def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkey
     assert "Angatlo is starting" in capsys.readouterr().err
     assert (tmp_path / "Angatlo" / "angatlo.db").exists()
     InstanceLock(tmp_path / "Angatlo" / "angatlo.lock").close()  # the stopped bot let go of its lock
+
+
+def test_the_bot_chats_on_the_web_unless_whatsapp_is_chosen(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    web, whatsapp = build(Settings(sarvam_api_key="k"), database), build(SETTINGS, database)
+    try:
+        assert isinstance(web.messenger, WebChat) and web.messenger.reaches(WEB_SAVITRI)
+        assert isinstance(whatsapp.messenger, WhatsAppClient) and whatsapp.messenger.reaches(MAKER)
+    finally:
+        web.close()
+        whatsapp.close()
+        database.close()
+
+
+def test_in_web_mode_the_bot_serves_the_chat_at_its_own_names_only(monkeypatch, tmp_path):
+    """The chat's page and routes start with the bot, for this laptop, the tunnel's names and
+    ANGATLO_PUBLIC_HOST; a stranger's name pointed at this laptop gets nothing."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    answers: dict = {}
+
+    def run(app, **options):
+        with TestClient(app, base_url="http://127.0.0.1:8100") as laptop:
+            page = laptop.get("/")
+            cookie = page.headers["set-cookie"].split(";")[0]  # Secure: a browser sends it back to 127.0.0.1
+            chat = laptop.get("/chat/lines", headers={"Cookie": cookie})
+            answers.update(page=page.status_code, chat=(chat.status_code, chat.json()),
+                           public=laptop.get("/", headers={"Host": "chat.example.org"}).status_code,
+                           tunnel=laptop.get("/", headers={"Host": "quiet-river.trycloudflare.com"}).status_code,
+                           stranger=laptop.get("/", headers={"Host": "rebound.example"}).status_code)
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env={"SARVAM_API_KEY": "k", "ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8101",
+                         "ANGATLO_PUBLIC_HOST": "chat.example.org"}) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    assert answers == {"page": 200, "chat": (200, {"first": None, "more": False, "agreed": False, "lines": []}),
+                       "public": 200, "tunnel": 200, "stranger": 400}
+
+
+def test_in_web_mode_whatsapps_waiting_timers_and_messages_are_kept_not_run(monkeypatch, tmp_path):
+    """Meta locked the WhatsApp business on 2 Dec with the live run's timers and messages still kept. The web
+    chat neither runs them, which would spend on replies no one gets, nor drops them: switching back runs them."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    path = tmp_path / "Angatlo" / "angatlo.db"
+    path.parent.mkdir()
+    database = Database(path)
+    for maker in (MAKER, WEB_SAVITRI):
+        SqliteTimers(database, clock=lambda: 0.0).schedule(maker, "photos_settled", 8)  # long overdue
+    SqliteIntake(database).add(Inbound("wamid.LEFT", MAKER, InboundKind.TEXT, text="hi"))
+    SqliteIntake(database).add(Inbound("web-LEFT", WEB_SAVITRI, InboundKind.TEXT, text="hi"))
+    database.close()
+
+    def run(app, **options):
+        with TestClient(app):  # her leftover message runs at the start; the timers, within half a second
+            probe = Database(path)
+            deadline = time.monotonic() + 10
+            while any(t.maker_id == WEB_SAVITRI for t in SqliteTimers(probe).due()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            probe.close()
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env={"SARVAM_API_KEY": "k"}) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    database = Database(path)
+    try:
+        assert [timer.maker_id for timer in SqliteTimers(database).due()] == [MAKER]
+        assert [inbound.message_id for inbound in SqliteIntake(database).unfinished()] == ["wamid.LEFT"]
+        assert WebChat(database).lines(WEB_SAVITRI).lines  # hers ran: the guide is in her chat
+    finally:
+        database.close()
+
+
+class Quiet:
+    """Stands in for the helper console's listener, which would take a real port on this laptop."""
+
+    def __init__(self, app, port):
+        self.port = port
+
+    def start(self):
+        return None
+
+    def stop(self):
+        return None
 
 
 def test_only_one_bot_can_hold_the_lock_at_a_time(tmp_path):

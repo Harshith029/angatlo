@@ -82,6 +82,26 @@ def test_if_opus_is_not_ogg_the_voice_switches_to_mp3_for_good():
     assert codecs == ["opus", "mp3", "mp3"]
 
 
+def test_a_client_set_to_mp3_asks_for_mp3_from_the_first_reply():
+    """The web chat's voice: MP3 plays in every phone browser, and Ogg on an iPhone may not."""
+    recorder = Recorder(httpx.Response(200, json={"audios": [b64(b"ID3-mp3")]}))
+    client = SarvamClient(SarvamConfig(api_key="test-key", voice_codec="mp3"), http=recorder.client())
+    assert client.speak("Namaste", "te-IN") == Media("", "audio/mpeg", b"ID3-mp3")
+    body = json.loads(recorder.requests[0].content)
+    assert body["output_audio_codec"] == "mp3" and "speech_sample_rate" not in body
+
+
+def test_the_voice_is_named_by_its_model_speaker_and_format():
+    """Kept voice notes are filed under this name, so one made for WhatsApp is never sent to the web chat."""
+    assert CONFIG.voice_id == "bulbul:v3/priya/opus"
+    assert SarvamConfig(api_key="test-key", voice_codec="mp3").voice_id == "bulbul:v3/priya/mp3"
+
+
+def test_a_voice_format_the_client_cannot_ask_for_is_refused_at_start():
+    with pytest.raises(ValueError, match="voice_codec"):
+        SarvamConfig(api_key="test-key", voice_codec="wav")
+
+
 def test_speaking_an_unsupported_language_is_refused_without_a_call():
     client, recorder = sarvam(httpx.Response(200, json={}))
     with pytest.raises(PermanentError):

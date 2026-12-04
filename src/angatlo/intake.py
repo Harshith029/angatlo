@@ -1,9 +1,14 @@
 """How incoming messages are admitted and run.
 
-RateLimit caps each maker's messages, so one number cannot run up the AI bill. KeyedWorker runs a
-maker's messages one at a time, in the order they came, while other makers are served alongside;
-when too much is waiting it refuses new work, and the webhook asks Meta to deliver again later.
+RateLimit caps each maker's messages, so one number cannot run up the AI bill; Budget caps what one network
+address may send the web chat in a window: its uploaded bytes, and what its messages may cost on Sarvam.
+KeyedWorker runs a maker's messages one at a time, in the
+order they came, while other makers are served alongside; when too much is waiting it refuses new work,
+and the webhook asks Meta to deliver again later (the web chat's page sends it again itself).
 Every port the runtime touches must therefore be safe to call from several threads at once.
+
+Admission and read_capped are shared by the two ways in, Meta's webhook (server.py) and the web chat
+(webchat.py), so both admit a message by the same steps.
 """
 from __future__ import annotations
 
@@ -11,12 +16,45 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Protocol
+from enum import Enum
+from typing import TYPE_CHECKING, Protocol
+
+from angatlo.runtime.ports import Inbound
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
 
 LOG = logging.getLogger(__name__)
-MAX_TRACKED_MAKERS = 10_000  # past this, makers idle for a whole window are forgotten
+MAX_TRACKED_MAKERS = 10_000  # past this, makers (or addresses) idle for a whole window are forgotten
+
+
+class Admission(Enum):
+    """What became of a message at the door (server.create_app's admit)."""
+    TAKEN = "taken"  # kept and queued: it will run
+    REPEAT = "repeat"  # already queued or done in this run: skipped
+    LIMITED = "limited"  # its sender is over the rate limit: dropped
+    BUSY = "busy"  # no room, or it could not be kept: not taken, so it must be sent again
+
+
+Admit = Callable[[Inbound], Awaitable[Admission]]
+
+
+async def read_capped(request: Request, limit: int) -> bytes | None:
+    """The raw body, or None as soon as it is known to pass `limit` bytes: a declared length over it is
+    refused before any of the body is read, and a body sent with no length is cut off at the limit."""
+    declared = request.headers.get("content-length", "")
+    if declared.isascii() and declared.isdigit() and (len(declared) > 18 or int(declared) > limit):
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class RateLimit:
@@ -55,6 +93,51 @@ class RateLimit:
         idle = [maker for maker, times in self._recent.items() if not times or now - times[-1] >= self._window]
         for maker in idle:
             del self._recent[maker]
+
+
+class Budget:
+    """At most `limit` units per key in any `window` seconds (a sliding window): the bytes one network
+    address uploads to the web chat, or the paise its messages may cost. An amount that does not fit takes
+    nothing from the budget."""
+
+    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._limit = limit
+        self._window = window
+        self._clock = clock
+        self._recent: dict[str, deque[tuple[float, int]]] = {}  # (when, bytes), oldest first
+        self._guard = threading.Lock()
+
+    def take(self, key: str, size: int) -> bool:
+        now = self._clock()
+        with self._guard:
+            recent = self._recent.get(key, deque())
+            while recent and now - recent[0][0] >= self._window:
+                recent.popleft()
+            if sum(taken for _, taken in recent) + size > self._limit:
+                return False
+            recent.append((now, size))
+            self._recent[key] = recent
+            if len(self._recent) > MAX_TRACKED_MAKERS:
+                self._forget_idle(now)
+            return True
+
+    def give_back(self, key: str, size: int) -> None:
+        """Give back the newest amount of this size taken for `key`: a message that was not taken after all."""
+        with self._guard:
+            recent = self._recent.get(key)
+            if not recent:
+                return
+            for at in range(len(recent) - 1, -1, -1):
+                if recent[at][1] == size:
+                    del recent[at]
+                    break
+            if not recent:  # no empty entries: the cleanup reads each key's newest time
+                del self._recent[key]
+
+    def _forget_idle(self, now: float) -> None:
+        idle = [key for key, taken in self._recent.items() if not taken or now - taken[-1][0] >= self._window]
+        for key in idle:
+            del self._recent[key]
 
 
 class RecentIds:

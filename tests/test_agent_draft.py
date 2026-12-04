@@ -1,8 +1,9 @@
+from dataclasses import replace
 from types import MappingProxyType
 
 import pytest
 
-from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
+from angatlo.agent.draft import contains_line, listing_facts, merge, product_of, quantity_only
 from angatlo.agent.state import Case, Fact, Source
 from angatlo.models import Additive, LabelReading, Product, Status
 from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
@@ -121,6 +122,23 @@ def test_product_uses_her_shelf_life():
 def test_contains_line_declares_every_group_it_names():
     for group in ALLERGEN_WORDS:
         assert declared_groups(contains_line(frozenset({group}))) == frozenset({group})
+
+
+@pytest.mark.parametrize("printed", [
+    "NET WEIGHT: 200 g", "Net Wt. 200 g", "Net Qty: 200 g", "NETWT 200 g", "200 g", "net-weight: 200 g",
+    "Nett Wt 200 g", "Weight: 200 g", "Net 200 g", "Net weight:\n200 g",
+])
+def test_her_label_and_listing_show_the_net_quantity_without_her_packs_heading(printed):
+    """Live run, 4 Dec: the reader copies the quantity as printed ("NET WEIGHT: 200 g"), so her label said "Net
+    quantity: NET WEIGHT: 200 g", and her listing would have been named "Sambar Podi NET WEIGHT: 200 g"."""
+    case = case_with(FACTS, replace(PARTIAL, net_quantity=printed))
+    assert (merge(case).net_quantity, listing_facts(case)["name"]) == ("200 g", "Sambar Podi 200 g")
+
+
+@pytest.mark.parametrize("printed", ["NET WEIGHT", "500 g (net weight)", "Netherlands 200 g", "Massala 200 g"])
+def test_only_a_whole_heading_at_the_start_is_taken_off_the_quantity(printed):
+    """A heading with nothing after it stays as printed, and so does a word that only starts like one."""
+    assert quantity_only(printed) == printed
 
 
 def test_listing_facts_use_the_ondc_category_and_month_year():

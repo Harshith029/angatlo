@@ -1,5 +1,7 @@
 """The webhook server: Meta's handshake, signature checks, intake limits and handing messages to the
-runtime; and the settings it starts from."""
+runtime; and the settings it starts from. The webhook exists in WhatsApp mode only."""
+import hashlib
+import hmac
 import json
 import logging
 from datetime import UTC, datetime
@@ -12,15 +14,15 @@ from test_whatsapp import MAKER, TEXT, receipt, signed, webhook
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.intake import RateLimit
 from angatlo.runtime.fakes import FakeWorld
-from angatlo.runtime.ports import Inbound, InboundKind, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, TemporaryError
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
-SETTINGS = Settings(whatsapp_token="t", phone_number_id="1234567890", app_secret="app-secret",
+SETTINGS = Settings(channel="whatsapp", whatsapp_token="t", phone_number_id="1234567890", app_secret="app-secret",
                     verify_token="verify-me", sarvam_api_key="k")
-FULL_ENV = {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890", "WHATSAPP_APP_SECRET": "app-secret",
-            "WHATSAPP_VERIFY_TOKEN": "verify-me", "SARVAM_API_KEY": "k"}
+FULL_ENV = {"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890",
+            "WHATSAPP_APP_SECRET": "app-secret", "WHATSAPP_VERIFY_TOKEN": "verify-me", "SARVAM_API_KEY": "k"}
 WELL_FORMED_BUT_WRONG = "sha256=" + "0" * 64
 
 
@@ -266,8 +268,47 @@ def test_the_real_worker_handles_the_message_before_the_server_stops():
 
 def test_settings_name_every_missing_variable():
     with pytest.raises(ConfigError) as caught:
-        Settings.from_env({"WHATSAPP_TOKEN": "t"})
+        Settings.from_env({"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t"})
     assert "WHATSAPP_APP_SECRET" in str(caught.value) and "SARVAM_API_KEY" in str(caught.value)
+
+
+def test_the_web_chat_needs_only_the_sarvam_key():
+    settings = Settings.from_env({"SARVAM_API_KEY": "k"})
+    assert (settings.channel, settings.whatsapp_token, settings.app_secret, settings.public_host) == ("web", "", "", "")
+
+
+def test_whatsapp_needs_metas_four_keys_as_well():
+    with pytest.raises(ConfigError) as caught:
+        Settings.from_env({"ANGATLO_CHANNEL": "whatsapp", "SARVAM_API_KEY": "k"})
+    assert all(name in str(caught.value) for name in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID",
+                                                       "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"))
+
+
+@pytest.mark.parametrize("made", [
+    lambda: Settings(sarvam_api_key="k", channel="sms"),
+    lambda: Settings(sarvam_api_key="k", channel="whatsapp"),
+    lambda: Settings(sarvam_api_key=""),
+], ids=["unknown-channel", "whatsapp-without-metas-keys", "no-sarvam-key"])
+def test_settings_made_in_code_are_checked_as_the_env_is(made):
+    with pytest.raises(ConfigError):
+        made()
+
+
+def test_the_web_chat_may_name_its_own_address():
+    settings = Settings.from_env({"SARVAM_API_KEY": "k", "ANGATLO_PUBLIC_HOST": "chat.angatlo.in"})
+    assert settings.public_host == "chat.angatlo.in"
+
+
+def test_in_web_mode_there_is_no_webhook():
+    """Meta's keys are not needed in web mode, and a webhook without an app secret would take forged messages."""
+    world = FakeWorld(clock=lambda: NOW)
+    client = TestClient(create_app(Settings(sarvam_api_key="k"), world.runtime, worker=RunNow()))
+    body = json.dumps(webhook(TEXT)).encode()
+    forged = "sha256=" + hmac.new(b"", body, hashlib.sha256).hexdigest()  # signed with the empty secret
+    assert post(client, body, forged).status_code in (404, 405) and events(world) == []
+    assert client.get("/webhook", params={"hub.mode": "subscribe", "hub.verify_token": "",
+                                          "hub.challenge": "1"}).status_code in (404, 405)
+    assert client.get("/health").status_code == 200
 
 
 def test_settings_from_the_environment_never_print_secrets():
@@ -283,11 +324,21 @@ def test_settings_build_the_adapter_configs_and_take_optional_overrides():
     assert "test-token" not in repr(settings.whatsapp()) and "'k'" not in repr(settings.sarvam())
 
 
+def test_voice_replies_are_mp3_on_the_web_chat_and_voice_notes_on_whatsapp():
+    """Every phone browser plays mp3, while Ogg on iPhone Safari is uncertain; WhatsApp plays Ogg Opus as a
+    voice note. The format is part of the kept voices' key, so one channel's never reach the other."""
+    web, whatsapp = Settings(sarvam_api_key="k").sarvam(), Settings.from_env(FULL_ENV).sarvam()
+    assert (web.voice_codec, whatsapp.voice_codec) == ("mp3", "opus")
+    assert web.voice_id != whatsapp.voice_id
+
+
 @pytest.mark.parametrize("variable, value", [
     ("WHATSAPP_TOKEN", "tokén"), ("WHATSAPP_TOKEN", "two words"), ("SARVAM_API_KEY", "key”"),
     ("WHATSAPP_PHONE_NUMBER_ID", "12ab"), ("WHATSAPP_GRAPH_VERSION", "26"), ("SARVAM_SPEAKER", "Priya!"),
     ("ANGATLO_PORT", "80"), ("ANGATLO_PORT", "70000"), ("SARVAM_DAILY_RUPEES", "-5"), ("SARVAM_DAILY_RUPEES", "lots"),
-    ("ANGATLO_CONSOLE_PORT", "81"), ("ANGATLO_CONSOLE_PORT", "99999"),
+    ("ANGATLO_CONSOLE_PORT", "81"), ("ANGATLO_CONSOLE_PORT", "99999"), ("ANGATLO_CHANNEL", "telegram"),
+    ("ANGATLO_PUBLIC_HOST", "https://chat.angatlo.in/"), ("ANGATLO_PUBLIC_HOST", "Chat.Angatlo.in"),
+    ("ANGATLO_PUBLIC_HOST", "localhost"),
 ])
 def test_settings_in_the_wrong_form_are_named_without_their_values(variable, value):
     with pytest.raises(ConfigError) as caught:
@@ -412,6 +463,27 @@ def test_messages_left_unfinished_at_the_last_stop_run_when_the_server_starts():
     with TestClient(app):
         assert order == ["wamid.L1", "wamid.L2", "timers started"]  # her messages before any timer
     assert order[-1] == "timers stopped" and journal.kept == {}
+
+
+def test_messages_left_for_the_other_channel_stay_kept_until_it_is_back(caplog):
+    """A WhatsApp maker's unfinished message when the server starts as the web chat: it is neither run (no
+    reply could reach her) nor dropped, so switching back to WhatsApp runs it."""
+    web_maker = f"{WEB_MAKER}0123456789abcdef01234567"
+    left = [Inbound("wamid.L1", MAKER, InboundKind.TEXT, text="hi"), Inbound("web-1", web_maker, InboundKind.TEXT)]
+    journal, order = MemoryJournal(unfinished=left), []
+
+    class Recording(Flaky):
+        def handle(self, inbound):
+            order.append(inbound.message_id)
+
+    caplog.set_level(logging.INFO, logger="angatlo.server")
+    app = create_app(Settings(sarvam_api_key="k"), Recording(failures=0), worker=RunNow(), journal=journal,
+                     reaches=lambda maker: maker.startswith(WEB_MAKER))
+    with TestClient(app):
+        assert order == ["web-1"]
+    assert list(journal.kept) == ["wamid.L1"]
+    assert [record.count for record in caplog.records
+            if record.getMessage() == "unfinished messages kept for the other channel"] == [1]
 
 
 def test_settings_take_the_port_and_the_daily_sarvam_cap_with_safe_defaults():

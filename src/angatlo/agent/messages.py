@@ -1,5 +1,5 @@
 """English source text for every message and button, translated into her language at send time
-(runtime/compose.py). LANGUAGE_HINTS is the one text written in other scripts.
+(runtime/compose.py). LANGUAGE_HINTS and FIRST_MESSAGES are the texts written in other scripts.
 
 WhatsApp rejects a whole message when a reply button title is over 20 characters or there
 are more than 3 buttons, so tests enforce both limits on every catalogue.
@@ -132,6 +132,16 @@ LANGUAGE_HINTS = MappingProxyType({
     "kn-IN": "ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರ ಬೇಕಾದರೆ, ಕನ್ನಡದಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ.",
     "te-IN": "తెలుగులో జవాబులు కావాలంటే, తెలుగులో టైప్ చేయండి.",
     "hi-IN": "हिन्दी में जवाब चाहिए, तो हिन्दी में लिखें।",
+})
+
+# Her first message, one for each language the bot speaks, in its own script, by Sarvam's code (languages.py):
+# WhatsApp suggests them (cli/whatsapp_profile.py) and the web chat's language buttons send them (webchat.py).
+# Sent first, one starts her chat in its language. A speaker of each should check them.
+FIRST_MESSAGES = MappingProxyType({
+    "en-IN": "Check my food label",
+    "kn-IN": "ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ",
+    "te-IN": "నా ఆహార లేబుల్ తనిఖీ చేయండి",
+    "hi-IN": "मेरा फ़ूड लेबल जाँचें",
 })
 
 HANDOFF_TOPICS = MappingProxyType({

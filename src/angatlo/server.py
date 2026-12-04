@@ -1,7 +1,12 @@
-"""The web server: WhatsApp's webhook in, the runtime's work on background workers.
+"""The web server: makers' messages in, the runtime's work on background workers.
 
-Only /webhook and /health exist, and there are no API docs, because the tunnel exposes this server
-to the internet. The webhook answers Meta at once:
+Only the current channel's routes and /health exist, and there are no API docs, because the tunnel exposes
+this server to the internet. /webhook exists in WhatsApp mode only (settings.channel): in web mode Meta's
+keys are not set, and a webhook with no app secret would take forged messages. In web mode the chat's page
+and routes are served instead (webchat.py, with its own rules for a public link).
+
+Every message, whichever way it came, passes the same steps (admit): a repeat is skipped, then the per-maker
+rate limit, the journal and her queue, as the webhook's rules below say. The webhook answers Meta at once:
 - a missing or malformed signature header is refused before any of the body is read;
 - the raw body (at most 1 MB) must carry Meta's HMAC signature;
 - only messages addressed to our own business number are taken;
@@ -36,9 +41,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from angatlo.adapters.whatsapp import failed_deliveries, parse_webhook, valid_signature, verify_subscription
-from angatlo.intake import KeyedWorker, RateLimit, RecentIds, Worker
+from angatlo.intake import Admission, Admit, KeyedWorker, RateLimit, RecentIds, Worker, read_capped
 from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
+from angatlo.webchat import WebChatSetup, add_web_chat
 
 LOG = logging.getLogger(__name__)
 MAX_WEBHOOK_BYTES = 1_000_000  # Meta's webhook calls are a few kilobytes
@@ -85,10 +91,16 @@ class _Forgetful:
 
 def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | None = None,
                limiter: RateLimit | None = None, sleep: Callable[[float], None] = time.sleep,
-               journal: Journal | None = None, background: Sequence[Background] = ()) -> FastAPI:
+               journal: Journal | None = None, background: Sequence[Background] = (),
+               reaches: Callable[[str], bool] = lambda maker_id: True, web: WebChatSetup | None = None) -> FastAPI:
+    """The server for the channel in settings. `reaches` is that channel's Messenger.reaches: at the start,
+    messages the last run left from makers it cannot reach stay kept for their own channel. `web` serves the
+    chat's page and routes, in web mode only."""
+    if web is not None and settings.channel != "web":
+        raise ValueError("the web chat runs in web mode only (ANGATLO_CHANNEL=web)")
     own_worker = KeyedWorker() if worker is None else None
     queue: Worker = own_worker if own_worker is not None else worker  # type: ignore[assignment]
-    admit = limiter if limiter is not None else RateLimit()
+    per_maker = limiter if limiter is not None else RateLimit()
     keep: Journal = journal if journal is not None else _Forgetful()
     taken = RecentIds()
 
@@ -114,8 +126,13 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
 
     def resume() -> None:
         """Queue again the messages the last run took but did not finish, before anything new. Any that
-        find no room stay kept: they run if Meta delivers them again, or else at the next start."""
-        left = keep.unfinished()
+        find no room stay kept: they run if they are sent again, or else at the next start. Those from
+        makers this channel cannot reach (WhatsApp's, while the web chat runs) stay kept too, and run
+        once their channel is back: no reply could reach them now."""
+        unfinished = keep.unfinished()
+        left = [inbound for inbound in unfinished if reaches(inbound.maker_id)]
+        if len(left) < len(unfinished):
+            LOG.info("unfinished messages kept for the other channel", extra={"count": len(unfinished) - len(left)})
         for inbound in left:
             if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
                 LOG.warning("unfinished messages wait: too much work is waiting")
@@ -161,6 +178,43 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
         except Exception as error:  # even telling her failed: the log above is all that is left
             LOG.error("could not ask her to send it again", extra={"error": type(error).__name__})
 
+    async def admit(inbound: Inbound) -> Admission:
+        """One message through the intake's steps, the same for every channel."""
+        if taken.seen(inbound.message_id):
+            return Admission.REPEAT  # sent again after a 503 or a dropped connection: queued or done already
+        if not per_maker.allow(inbound.maker_id):
+            LOG.warning("message dropped: its sender is over the rate limit", extra={"kind": inbound.kind.value})
+            return Admission.LIMITED
+        try:  # in a thread: the write waits for the disk, and the server must keep answering meanwhile
+            await asyncio.to_thread(keep.add, inbound)  # False only for a message an earlier run kept
+        except ServiceError as error:
+            per_maker.refund(inbound.maker_id)
+            LOG.error("message deferred: it could not be stored", extra={"error": type(error).__name__})
+            return Admission.BUSY
+        # Kept or not, it is not queued in this run (`taken` would have said so), so queue it now.
+        if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
+            await asyncio.to_thread(forget, inbound.message_id)  # not taken after all: it is sent again
+            per_maker.refund(inbound.maker_id)  # it was not taken, so it must not count against her
+            LOG.warning("message deferred: too much work is waiting")
+            return Admission.BUSY
+        taken.add(inbound.message_id)
+        return Admission.TAKEN
+
+    if settings.channel == "whatsapp":
+        _add_webhook(app, settings, admit)
+    elif web is not None:
+        add_web_chat(app, web, admit)
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return app
+
+
+def _add_webhook(app: FastAPI, settings: Settings, admit: Admit) -> None:
+    """Meta's handshake and Meta's webhook, for WhatsApp mode."""
+
     @app.get("/webhook")
     def verify(request: Request) -> Response:
         challenge = verify_subscription(request.query_params, settings.verify_token)
@@ -173,7 +227,7 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
         signature = request.headers.get("x-hub-signature-256", "")
         if not _SIGNATURE_HEADER.fullmatch(signature):
             return _bad_signature()
-        body = await _read_capped(request, MAX_WEBHOOK_BYTES)
+        body = await read_capped(request, MAX_WEBHOOK_BYTES)
         if body is None:
             return PlainTextResponse("too large", status_code=413)
         if not valid_signature(body, signature, settings.app_secret):
@@ -186,48 +240,11 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.warning("WhatsApp could not deliver a reply",
                         extra={"code": failure.code, "title": failure.title, "details": failure.details})
         for inbound in parse_webhook(payload, settings.phone_number_id):
-            if taken.seen(inbound.message_id):
-                continue  # Meta delivered this batch again after a 503; this one is already queued or done
-            if not admit.allow(inbound.maker_id):
-                LOG.warning("message dropped: its sender is over the rate limit", extra={"kind": inbound.kind.value})
-                continue
-            try:  # in a thread: the write waits for the disk, and the server must keep answering meanwhile
-                await asyncio.to_thread(keep.add, inbound)  # False only for a message an earlier run kept
-            except ServiceError as error:
-                admit.refund(inbound.maker_id)
-                LOG.error("webhook deferred: the message could not be stored", extra={"error": type(error).__name__})
-                return PlainTextResponse("busy", status_code=503)
-            # Kept or not, it is not queued in this run (`taken` would have said so), so queue it now.
-            if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
-                await asyncio.to_thread(forget, inbound.message_id)  # not taken after all: Meta delivers it again
-                admit.refund(inbound.maker_id)  # it was not taken, so it must not count against her
-                LOG.warning("webhook deferred: too much work is waiting")
+            if await admit(inbound) is Admission.BUSY:
                 return PlainTextResponse("busy", status_code=503)  # Meta delivers the batch again later
-            taken.add(inbound.message_id)
         return PlainTextResponse("ok")
-
-    @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
-
-    return app
 
 
 def _bad_signature() -> Response:
     LOG.warning("webhook refused: bad or missing signature")
     return PlainTextResponse("bad signature", status_code=401)
-
-
-async def _read_capped(request: Request, limit: int) -> bytes | None:
-    """The raw body, or None as soon as it is known to pass `limit` bytes."""
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > limit:
-        return None
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)

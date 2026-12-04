@@ -77,8 +77,9 @@ class Counting:
 class Desk:
     """The console on a SQLite database, beside the fake outside world's runtime."""
 
-    def __init__(self, database: Database, queue=None, runtime=None, wait_seconds: float = 5.0) -> None:
-        self.database, self.world, self.queue = database, make_world(), queue or RunNow()
+    def __init__(self, database: Database, queue=None, runtime=None, wait_seconds: float = 5.0, chat=None) -> None:
+        """`chat` is the bot's web chat, in web mode (test_console_web.py); without one it is WhatsApp mode."""
+        self.database, self.world, self.queue, self.chat = database, make_world(), queue or RunNow(), chat
         self.world.runtime = sqlite_runtime(self.world, database)
         self.cases, self.handoffs, self.audit = SqliteCaseStore(database), SqliteHandoffs(database), SqliteAudit(database)
         self.spend = SqliteSpend(database, clock=lambda: NOW)
@@ -88,7 +89,7 @@ class Desk:
                           guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
                           runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
                           shops=self.shops, checker=InHouseListingChecker(self.shops.get, TEST_SEARCH, lambda: NOW),
-                          clock=lambda: NOW, close_wait_seconds=wait_seconds)
+                          clock=lambda: NOW, close_wait_seconds=wait_seconds, chat=chat)
         self.client = TestClient(create_console(console, PORT), base_url=HOME)
 
     def open_task(self) -> int:

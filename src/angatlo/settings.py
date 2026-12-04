@@ -4,6 +4,9 @@ Every value is checked for its form at startup, so a mistyped or badly pasted .e
 with the variable's name (never its value), not later as a puzzling error from Meta or Sarvam.
 Real environment variables win over the .env file. The label readers' keys are not here but in
 angatlo.cli.reader_keys, so the live server can never pick up the Gemini test key.
+
+ANGATLO_CHANNEL says how makers reach the bot: web (the chat page, the default) or whatsapp. Meta's four
+keys are needed in WhatsApp mode only; Sarvam's key always.
 """
 from __future__ import annotations
 
@@ -18,14 +21,19 @@ from types import MappingProxyType
 from angatlo.adapters.sarvam import SarvamConfig
 from angatlo.adapters.whatsapp import WhatsAppConfig
 
-REQUIRED = {
+REQUIRED = {  # Meta's four in WhatsApp mode only (WHATSAPP_ONLY); Sarvam's key always
     "whatsapp_token": "WHATSAPP_TOKEN",
     "phone_number_id": "WHATSAPP_PHONE_NUMBER_ID",
     "app_secret": "WHATSAPP_APP_SECRET",
     "verify_token": "WHATSAPP_VERIFY_TOKEN",
     "sarvam_api_key": "SARVAM_API_KEY",
 }
+WHATSAPP_ONLY = ("whatsapp_token", "phone_number_id", "app_secret", "verify_token")
+CHANNELS = ("web", "whatsapp")  # how makers reach the bot: the web chat page, or Meta's WhatsApp webhook
+DEFAULT_CHANNEL = "web"  # Meta restricted the WhatsApp business on 2 Dec; switching back is one line in .env
 OPTIONAL = {
+    "channel": "ANGATLO_CHANNEL",
+    "public_host": "ANGATLO_PUBLIC_HOST",
     "graph_version": "WHATSAPP_GRAPH_VERSION",
     "sarvam_speaker": "SARVAM_SPEAKER",
     "port": "ANGATLO_PORT",
@@ -36,7 +44,10 @@ NUMBERS: dict[str, Callable[[str], object]] = {"port": int, "console_port": int,
 PORT_VARIABLES = ("ANGATLO_PORT", "ANGATLO_CONSOLE_PORT")
 PORTS = range(1024, 65536)  # not a port only an administrator may open
 HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII with no spaces: safe in an HTTP header
+HOST_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")  # a public name, in lower case
 FORMATS = {
+    "ANGATLO_CHANNEL": re.compile("|".join(CHANNELS)),
+    "ANGATLO_PUBLIC_HOST": HOST_NAME,
     "WHATSAPP_TOKEN": HEADER_SAFE,
     "WHATSAPP_PHONE_NUMBER_ID": re.compile(r"\d{1,32}"),
     "WHATSAPP_APP_SECRET": HEADER_SAFE,
@@ -57,26 +68,33 @@ class ConfigError(Exception):
     """Settings are missing or malformed. The message names the variables, never any value."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Settings:
-    whatsapp_token: str = field(repr=False)
-    phone_number_id: str
-    app_secret: str = field(repr=False)
-    verify_token: str = field(repr=False)
     sarvam_api_key: str = field(repr=False)
+    channel: str = DEFAULT_CHANNEL  # one of CHANNELS, one at a time
+    whatsapp_token: str = field(default="", repr=False)  # this and the next three: WhatsApp mode only
+    phone_number_id: str = ""
+    app_secret: str = field(default="", repr=False)
+    verify_token: str = field(default="", repr=False)
+    public_host: str = ""  # the web chat's own address, if it has one besides the tunnel's (server.py)
     graph_version: str = "v26.0"
     sarvam_speaker: str = "priya"
     port: int = 8000  # on 127.0.0.1 only: the tunnel is the one way in
     console_port: int = 8001  # the helper console, on 127.0.0.1 only; the tunnel never points here
     sarvam_daily_rupees: Decimal = Decimal("25")  # the spend guard refuses Sarvam calls past this each day
 
+    def __post_init__(self) -> None:
+        """Settings made in code are checked as those read from the environment are: above all, WhatsApp mode
+        never runs without Meta's app secret, which proves each webhook call came from Meta."""
+        if self.channel not in CHANNELS:
+            raise ConfigError("settings in the wrong form: ANGATLO_CHANNEL (see .env.example)")
+        _check_needed(self.channel, lambda name: getattr(self, name))
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         names = REQUIRED | OPTIONAL
         values = read_variables(env, {variable: FORMATS[variable] for variable in names.values()})
-        missing = [variable for variable in REQUIRED.values() if not values[variable]]
-        if missing:
-            raise ConfigError(f"missing settings: {', '.join(missing)} (see .env.example and TEAM-SETUP.md)")
+        _check_needed(values[OPTIONAL["channel"]] or DEFAULT_CHANNEL, lambda name: values[REQUIRED[name]])
         outside = [variable for variable in PORT_VARIABLES if values[variable] and int(values[variable]) not in PORTS]
         if outside:
             raise ConfigError(f"settings in the wrong form: {', '.join(outside)} (see .env.example)")
@@ -90,7 +108,19 @@ class Settings:
         return WhatsAppConfig(self.phone_number_id, self.whatsapp_token, self.graph_version)
 
     def sarvam(self) -> SarvamConfig:
-        return SarvamConfig(self.sarvam_api_key, speaker=self.sarvam_speaker)
+        """Voice replies as mp3 in web mode, which every phone browser plays; as Ogg Opus on WhatsApp, which
+        plays it as a voice note."""
+        return SarvamConfig(self.sarvam_api_key, speaker=self.sarvam_speaker,
+                            voice_codec="mp3" if self.channel == "web" else "opus")
+
+
+def _check_needed(channel: str, value: Callable[[str], str]) -> None:
+    """ConfigError naming every setting this channel cannot run without and does not have: Sarvam's key always,
+    and Meta's four on WhatsApp."""
+    missing = [REQUIRED[name] for name in REQUIRED
+               if (channel == "whatsapp" or name not in WHATSAPP_ONLY) and not value(name)]
+    if missing:
+        raise ConfigError(f"missing settings: {', '.join(missing)} (see .env.example and TEAM-SETUP.md)")
 
 
 @dataclass(frozen=True)

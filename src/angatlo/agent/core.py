@@ -8,6 +8,7 @@ Gates G0 to G3 accept only a button tap whose id matches the current content has
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
@@ -63,7 +64,10 @@ PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
 TIMER_STAGES = MappingProxyType({PHOTOS_SETTLED: Stage.PHOTOS, VALIDATE_RETRY: Stage.VALIDATING})  # where each is wanted
 BATCH_CODES = MappingProxyType({"spice_mix": "SP", "pickle": "PK", "snack": "SN"})
-READBACK_UNITS = MappingProxyType({"shelf_life_days": "{} days"})  # she may have said months: show the days
+READBACK_UNITS = MappingProxyType({
+    "shelf_life_days": "{} days",  # she may have said months: show the days
+    "mrp": "₹{}", "unit_cost": "₹{}", "selling_price": "₹{}", "annual_sales": "₹{}",
+})
 FIRST_CONTACT = (Stage.NEW, Stage.CLOSED)  # she has not agreed to start, or said no: she gets the guide first
 
 # Validator error fields -> the facts to ask for again.
@@ -219,16 +223,25 @@ def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
 
 
 def _readback(question: Question, value: str) -> Say:
-    shown = value
+    shown = value.rstrip().removesuffix(".")  # "I understood: {value}." adds its own full stop
     if question.kind == Kind.DATE:
-        try:
+        with suppress(ValueError):  # a value that is not an ISO date is shown as she gave it
             shown = date.fromisoformat(value).strftime("%d/%m/%Y")
-        except ValueError:
-            shown = value
     elif question.field in READBACK_UNITS:
-        shown = READBACK_UNITS[question.field].format(value)
+        shown = READBACK_UNITS[question.field].format(_indian_grouping(shown))
     buttons = (Button("RB:yes", "btn_correct"), Button("RB:no", "btn_change"))
     return Say("readback", MappingProxyType({"value": shown}), buttons)
+
+
+def _indian_grouping(number: str) -> str:
+    """12345678.5 as 1,23,45,678.5, as prices are written in India, so she can check it at a glance. Anything that
+    is not a plain number stays as it is."""
+    whole, dot, fraction = number.partition(".")
+    if len(whole) <= 3 or not (whole.isascii() and whole.isdigit()):
+        return number
+    head, tail = whole[:-3], whole[-3:]
+    pairs = [head[max(0, end - 2):end] for end in range(len(head), 0, -2)]
+    return ",".join([*reversed(pairs), tail]) + dot + fraction
 
 
 def _choice_value(case: Case, question: Question, choice: Choice, now: datetime, policy: Policy) -> tuple[str, Source]:
@@ -269,17 +282,31 @@ def _misread(case: Case, question: Question, policy: Policy) -> StepResult:
     misreads = case.misreads + 1
     if misreads >= policy.max_misreads:
         return handoff(replace(case, misreads=misreads), "couldnt_understand", {"question": question.id})
-    return StepResult(replace(case, misreads=misreads),
-                      (_say("not_understood"), question_say(case, question, policy)))
+    # The prompt she did not answer, again: "Is that correct?" while her answer waits for her yes (as resend does).
+    again = question_say(case, question, policy) if case.proposed is None else _readback(question, case.proposed)
+    return StepResult(replace(case, misreads=misreads), (_say("not_understood"), again))
+
+
+def _readback_reply(case: Case, event: Event) -> bool | None:
+    """Her reply to "Is that correct?": True for Correct, False for Change, None for anything else. A plain yes or
+    no, typed or spoken, counts as its button, and comes before her words are read as an answer: a "yes" to her
+    food name's read-back would otherwise become her food name (live run, 4 Dec)."""
+    if isinstance(event, ButtonIn) and event.button_id in ("RB:yes", "RB:no"):
+        return event.button_id == "RB:yes"
+    if isinstance(event, TextIn) and case.proposed is not None:
+        return event.confirms
+    return None
 
 
 def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     question = QUESTIONS[case.pending] if case.pending else None
     if question is None:
         return advance(case, policy)
-    if isinstance(event, ButtonIn) and event.button_id == "RB:yes" and case.proposed is not None:
-        return advance(with_fact(case, question.field, case.proposed, Source.MAKER), policy)
-    if isinstance(event, ButtonIn) and event.button_id == "RB:no":
+    reply = _readback_reply(case, event)
+    if reply and case.proposed is not None:  # her yes answers the read-back, so nothing waits for one any more
+        confirmed = replace(case, proposed=None)
+        return advance(with_fact(confirmed, question.field, case.proposed, Source.MAKER), policy)
+    if reply is False:
         return ask(case, question.id, policy)
     if isinstance(event, ButtonIn) and event.button_id.startswith(f"A:{question.id}:"):
         choice = question.choice(event.button_id.split(":", 2)[2])

@@ -9,6 +9,14 @@
 {% if closed_at %}
 <p class="note">This task was closed at {{ closed_at }}.</p>
 {% endif %}
+{% if written %}
+<p class="note">Your message is in her chat.</p>
+{% elif queued %}
+<p class="note">Your message waits in her queue. It reaches her chat once the bot has finished what it is sending her.</p>
+{% endif %}
+{% if out_of_reach %}
+<div class="problem">{{ out_of_reach }}</div>
+{% endif %}
 
 <div class="task">
   <p>{{ form.task }}
@@ -43,9 +51,26 @@
 
 {% if maker %}<p><a href="/handoffs/{{ task.id }}/shop">Her shop profile</a>: her shop as buyers on ONDC see it.</p>{% endif %}
 
+{% if can_write %}
+<h2>Write to her</h2>
+<form method="post" action="/handoffs/{{ task.id }}/write">
+  <input type="hidden" name="secret" value="{{ secret }}">
+  <textarea name="text" rows="3" maxlength="{{ write_limit }}" aria-label="Your message to her">{{ draft }}</textarea>
+  <div class="hint">It goes into her chat as you type it, marked as from the JanAI Café helper. Write in her language.</div>
+  <p><button type="submit">Send to her chat</button></p>
+</form>
+{% endif %}
+{% if chat_lines %}
+<h2>Her chat</h2>
+<p class="muted">Her last {{ chat_lines|length }} lines, oldest first.</p>
+<table>
+  {% for line in chat_lines %}<tr><td class="muted">{{ line.at }}</td><th>{{ line.who }}</th><td>{{ line.what }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
 <h2>Her case</h2>
 <table>
-  <tr><th>WhatsApp</th><td>{{ maker or "unknown" }}</td></tr>
+  <tr><th>She chats on</th><td>{{ contact }}</td></tr>
   <tr><th>Her case is at</th><td>{{ stage }}</td></tr>
   <tr><th>Her language</th><td>{{ language }}</td></tr>
   {% for name, value in detail %}<tr><th>{{ name|replace("_", " ") }}</th><td>{{ value }}</td></tr>{% endfor %}

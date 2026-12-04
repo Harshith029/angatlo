@@ -25,14 +25,13 @@ import textwrap
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from types import MappingProxyType
 
 import httpx
 
 from angatlo.adapters.edge_page import Drawing, draw_page
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.adapters.whatsapp_profile import Command, Profile, ProfileClient
-from angatlo.agent.messages import GUIDE, MESSAGES
+from angatlo.agent.messages import FIRST_MESSAGES, GUIDE, MESSAGES
 from angatlo.runtime.compose import COMMAND
 from angatlo.runtime.ports import ServiceError
 from angatlo.settings import FORMATS, ConfigError, read_variables
@@ -62,13 +61,7 @@ DESCRIPTION = ("Angatlo helps home food makers get their products ready to sell 
                "rules. Speak or type in Kannada, Telugu, Hindi or English. A JanAI Café helper steps in when "
                "needed. Send /delete any time to delete your data.")
 VERTICAL = "PROF_SERVICES"  # Meta's "Professional services"
-# One in each language and its own script, by Sarvam's code (languages.py). A speaker of each should check them.
-PROMPTS = MappingProxyType({
-    "en-IN": "Check my food label",
-    "kn-IN": "ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ",
-    "te-IN": "నా ఆహార లేబుల్ తనిఖీ చేయండి",
-    "hi-IN": "मेरा फ़ूड लेबल जाँचें",
-})
+PROMPTS = FIRST_MESSAGES  # one in each language; the web chat's language buttons send the same ones
 COMMANDS = (
     Command("start", "Start checking your food label, or carry on where you left off"),
     Command("help", "How Angatlo works"),

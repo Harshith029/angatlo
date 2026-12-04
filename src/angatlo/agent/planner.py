@@ -111,9 +111,20 @@ def _gaps(findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
     return tuple(f for f in findings if f.status in GAP)
 
 
+def _with_a_helper(case: Case, questions: tuple[str, ...]) -> bool:
+    """She chose a helper for one of these questions (such as "I have one" for a lab report), and the helper's
+    task is still open. A choice that opens a task leaves no answer, so without this check another task's
+    close would ask her the same question again."""
+    return any(choice.handoff in case.open_handoffs
+               for question_id in questions for choice in QUESTIONS[question_id].choices if choice.handoff)
+
+
 def _next_label_question(case: Case, findings: tuple[Finding, ...]) -> str | None:
     for finding in _gaps(findings):
-        for question_id in LABEL_QUESTIONS.get(finding.key, ()):
+        questions = LABEL_QUESTIONS.get(finding.key, ())
+        if _with_a_helper(case, questions):
+            continue  # a helper is working on this part of her label
+        for question_id in questions:
             if case.fact(QUESTIONS[question_id].field) is None:
                 return question_id
     return None

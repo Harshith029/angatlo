@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from angatlo.adapters.http import Sleep, base_type, call, json_body, one_line
-from angatlo.runtime.ports import Inbound, InboundKind, Media, OutgoingButton, PermanentError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, OutgoingButton, PermanentError
 
 SERVICE = "WhatsApp"
 GRAPH = "https://graph.facebook.com"
@@ -180,6 +180,10 @@ class WhatsAppClient:
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
+
+    def reaches(self, maker_id: str) -> bool:
+        """Every maker who wrote on WhatsApp, by her number or her username's id; never a web chat maker."""
+        return bool(maker_id.strip()) and not maker_id.startswith(WEB_MAKER)
 
     def send_text(self, to: str, text: str) -> str:
         address = _recipient(to)

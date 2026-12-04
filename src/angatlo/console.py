@@ -9,6 +9,10 @@ requests to 127.0.0.1, so:
 
 Closing a task puts runtime.resolve_handoff into her own queue, behind her messages, and only
 after that marks the task closed, so a failure leaves it open for another try.
+
+In web mode a maker has no number to call, so her task's page shows her chat's last lines and a
+"Write to her" box, whose words go into her chat through her own queue too. A maker on the channel
+that is off (WhatsApp's, while the web chat runs) is marked: nothing reaches her in this mode.
 """
 from __future__ import annotations
 
@@ -32,13 +36,14 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from angatlo.adapters.webchat import ANGATLO, BUTTONS, FILE, HELPER, HER, TAP, Line, WebChat
 from angatlo.agent.draft import listing_facts
 from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import topic
 from angatlo.console_forms import SHOP_FIELDS, current_answers, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
 from angatlo.runtime.listing import NO_PROFILE
-from angatlo.runtime.ports import ListingChecker, PermanentError, ServiceError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, ListingChecker, PermanentError, ServiceError, TemporaryError
 from angatlo.runtime.spend import INDIA, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Handoff,
@@ -61,6 +66,20 @@ SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes 
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
 NO_CASE_SHOP = "The case for this task is no longer here, so her shop profile was not saved."
+BUSY = "The bot is busy. Try again in a minute."
+CHAT_LINES = 20  # her web chat's last lines, on her task's page
+MAX_WRITE_CHARACTERS = 1000  # a helper's message to her, as long as one she may send: she reads it on a phone
+EMPTY_MESSAGE = "Type a message first."
+LONG_MESSAGE = f"Write at most {MAX_WRITE_CHARACTERS} letters: she reads it on her phone."
+OFF_CHANNEL = {  # her task's page, for a maker on the channel that is off
+    "whatsapp": "She chats on WhatsApp, which is off while the web chat runs, so nothing reaches her now. "
+                "Her case still takes what you save here.",
+    "web": "She chats on the web chat, which is off while WhatsApp runs, so nothing reaches her now. "
+           "Her case still takes what you save here.",
+}
+WHO = {HER: "She", ANGATLO: "Angatlo", HELPER: "Helper"}  # who wrote each line of her chat
+HEALTH = ("spent", "cap", "waiting", "timers")  # the top bar, and "files" in web mode
+MB, GB = 1024**2, 1024**3
 CLOSE_WAIT_SECONDS = 15.0  # closing a task sends her the next message, which takes a few seconds
 START_WAIT_SECONDS = 5.0
 STOP_WAIT_SECONDS = 10.0
@@ -100,7 +119,8 @@ class Console:
     shops: SqliteShops
     checker: ListingChecker  # the bot's own listing check, run again to show her listing after a save
     clock: Callable[[], datetime]
-    close_wait_seconds: float = CLOSE_WAIT_SECONDS
+    close_wait_seconds: float = CLOSE_WAIT_SECONDS  # also how long "Write to her" waits for her queue
+    chat: WebChat | None = None  # the bot's web chat in web mode; None in WhatsApp mode
 
 
 @dataclass
@@ -143,11 +163,11 @@ def create_console(console: Console, port: int) -> FastAPI:
                     superseded=superseded)
 
     @app.get("/handoffs/{handoff_id}", response_class=HTMLResponse)
-    def task(request: Request, handoff_id: int) -> Response:
+    def task(request: Request, handoff_id: int, written: int = 0, queued: int = 0) -> Response:
         found = console.handoffs.get(handoff_id)
         if found is None:
             return PlainTextResponse("No such task.", status_code=404)
-        return page(request, "task.html", **_task_context(console, found))
+        return page(request, "task.html", written=written, queued=queued, **_task_context(console, found))
 
     async def guarded_form(request: Request, max_bytes: int = MAX_FORM_BYTES) -> dict[str, str] | Response:
         """The posted form, once it is known to come from this console's own page; else the refusal."""
@@ -167,6 +187,34 @@ def create_console(console: Console, port: int) -> FastAPI:
         if isinstance(submitted, Response):
             return submitted
         return await asyncio.to_thread(close_task, request, handoff_id, submitted)
+
+    @app.post("/handoffs/{handoff_id}/write")
+    async def write(request: Request, handoff_id: int) -> Response:
+        submitted = await guarded_form(request)
+        if isinstance(submitted, Response):
+            return submitted
+        return await asyncio.to_thread(write_to_her, request, handoff_id, submitted)
+
+    def write_to_her(request: Request, handoff_id: int, submitted: Mapping[str, str]) -> Response:
+        found = console.handoffs.get(handoff_id)
+        if found is None:
+            return PlainTextResponse("No such task.", status_code=404)
+        maker, text = _maker_of(console, found), submitted.get("text", "").strip()
+        chat = console.chat
+        if chat is None or not chat.reaches(maker):  # a page from another mode: nothing reaches her now
+            return page(request, "task.html", 409, **_task_context(console, found, ["Nothing was sent."]))
+        problem = _message_problem(text)
+        if problem:
+            return page(request, "task.html", 400, **_task_context(console, found, [problem], draft=text))
+        outcome = _Outcome()
+        if not console.queue.submit(maker, partial(_write, chat, console.audit, found, maker, text, outcome)):
+            return page(request, "task.html", 503, **_task_context(console, found, [BUSY], draft=text))
+        if not outcome.done.wait(console.close_wait_seconds):
+            return RedirectResponse(f"/handoffs/{handoff_id}?queued=1", status_code=303)
+        if outcome.error:
+            problem = f"It could not be written ({outcome.error}). Nothing reached her: try again."
+            return page(request, "task.html", 502, **_task_context(console, found, [problem], draft=text))
+        return RedirectResponse(f"/handoffs/{handoff_id}?written=1", status_code=303)
 
     @app.get("/handoffs/{handoff_id}/shop", response_class=HTMLResponse)
     def shop(request: Request, handoff_id: int, saved: int = 0) -> Response:
@@ -228,8 +276,7 @@ def create_console(console: Console, port: int) -> FastAPI:
         if case is None:  # a first message lost before she had a case: there is nothing to tell
             _apply(console, found, "", facts, outcome)
         elif not console.queue.submit(case.maker_id, partial(_apply, console, found, case.maker_id, facts, outcome)):
-            return page(request, "task.html", 503, **_task_context(
-                console, found, ["The bot is busy. Try again in a minute."], submitted))
+            return page(request, "task.html", 503, **_task_context(console, found, [BUSY], submitted))
         if not outcome.done.wait(console.close_wait_seconds):
             return RedirectResponse(f"/?sent={handoff_id}", status_code=303)
         if outcome.error and not outcome.closed:  # an error after the rows closed is logged, not shown as a failure
@@ -342,6 +389,29 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
                                                                                   "error": type(error).__name__})
 
 
+def _write(chat: WebChat, audit: SqliteAudit, task: Handoff, maker_id: str, text: str, outcome: _Outcome) -> None:
+    """In her queue, so the helper's words land after whatever the bot is still sending her."""
+    try:
+        chat.send_from_helper(maker_id, text)
+    except Exception as error:  # nothing was written; the page shows the error type
+        outcome.error = type(error).__name__
+        LOG.error("a helper's message could not be written", extra={"error": outcome.error})
+    else:
+        try:
+            audit.record(task.case_id, "helper", "wrote to her")
+        except ServiceError as error:  # her chat has the words; only the step in her timeline is missing
+            LOG.warning("a helper's message was not written to the timeline", extra={"error": type(error).__name__})
+    finally:
+        outcome.done.set()
+
+
+def _message_problem(text: str) -> str:
+    """What is wrong with a helper's message to her, or "" when nothing is."""
+    if not text:
+        return EMPTY_MESSAGE
+    return LONG_MESSAGE if len(text) > MAX_WRITE_CHARACTERS else ""
+
+
 def _same_site(request: Request, origins: set[str]) -> bool:
     """Whether a form came from this console's own page, by what the browser says about it.
 
@@ -357,19 +427,73 @@ def _same_site(request: Request, origins: set[str]) -> bool:
 
 
 def _health(console: Console) -> dict[str, str]:
+    """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top."""
     try:
-        return {"spent": f"₹{console.guard.spent_today() / 100:.2f}", "cap": f"₹{console.daily_rupees}",
-                "waiting": str(console.intake.count()), "timers": str(console.timers.count_due())}
+        health = {"spent": f"₹{console.guard.spent_today() / 100:.2f}", "cap": f"₹{console.daily_rupees}",
+                  "waiting": str(console.intake.count()), "timers": str(console.timers.count_due())}
+        if console.chat is not None:
+            health["files"] = f"{console.chat.stored_bytes() / MB:.1f} MB of {console.chat.max_bytes / GB:g} GB"
+        return health
     except ServiceError as error:
         LOG.warning("console health could not be read", extra={"error": type(error).__name__})
-        return dict.fromkeys(("spent", "cap", "waiting", "timers"), "?")
+        return dict.fromkeys((*HEALTH, "files") if console.chat is not None else HEALTH, "?")
 
 
 def _row(console: Console, task: Handoff) -> dict[str, str]:
     case = console.cases.find(task.case_id)
     maker = case.maker_id if case else task.detail.get("maker_id", "")
-    return {"id": str(task.id), "topic": _heading(task.kind), "maker": _masked(maker),
+    reach = " (nothing reaches her now)" if _out_of_reach(console, maker) else ""
+    return {"id": str(task.id), "topic": _heading(task.kind), "maker": _masked(maker) + reach,
             "stage": case.stage.value if case else "no case yet", "opened": _local(task.opened_at)}
+
+
+def _reachable(console: Console, maker_id: str) -> bool:
+    """Whether the channel in use can write to her: the web chat in web mode, WhatsApp otherwise, which
+    reaches every maker but a web one (ports.WEB_MAKER)."""
+    if console.chat is not None:
+        return console.chat.reaches(maker_id)
+    return not maker_id.startswith(WEB_MAKER)
+
+
+def _out_of_reach(console: Console, maker_id: str) -> str:
+    """Why nothing reaches her in this mode, or "" when the channel in use reaches her (or she is unknown)."""
+    if not maker_id or _reachable(console, maker_id):
+        return ""
+    return OFF_CHANNEL["web" if maker_id.startswith(WEB_MAKER) else "whatsapp"]
+
+
+def _contact(maker_id: str) -> str:
+    """Where she chats: her WhatsApp number, for a helper to call her, or the web chat, where her id is a
+    hash of no use to a helper."""
+    if not maker_id:
+        return "unknown"
+    return _masked(maker_id) if maker_id.startswith(WEB_MAKER) else f"WhatsApp, {maker_id}"
+
+
+def _chat_lines(console: Console, maker_id: str) -> list[dict[str, str]]:
+    """Her web chat's last lines, oldest first, in words: her task's page shows none of her files."""
+    if console.chat is None or not console.chat.reaches(maker_id):
+        return []
+    return [{"at": _local(line.written_at), "who": WHO.get(line.side, line.side), "what": _said(line)}
+            for line in console.chat.last_lines(maker_id, CHAT_LINES)]
+
+
+def _said(line: Line) -> str:
+    if line.kind == TAP:
+        return f"tapped “{line.text}”"
+    if line.kind == BUTTONS:
+        return f"{line.text} [{' | '.join(button.title for button in line.buttons)}]"
+    if line.kind == FILE:
+        return f"[{_file_word(line)}] {line.text}".strip()
+    return line.text
+
+
+def _file_word(line: Line) -> str:
+    if line.mime_type.startswith("image/"):
+        return "photo" if line.side == HER else "picture"
+    if line.mime_type.startswith("audio/"):
+        return "voice note"
+    return "PDF" if line.mime_type == "application/pdf" else "file"
 
 
 def _kept_provider_id(console: Console, maker: str) -> str | None:
@@ -410,13 +534,17 @@ def _listing_check(console: Console, task: Handoff) -> str:
 
 
 def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[str, ...] = (),
-                  submitted: Mapping[str, str] | None = None) -> dict[str, Any]:
+                  submitted: Mapping[str, str] | None = None, draft: str = "") -> dict[str, Any]:
+    """Her task's page. `draft` is a message to her that was not sent, kept in its box."""
     case = console.cases.find(task.case_id)
     form = form_for(task.kind, task.detail)
+    maker = case.maker_id if case else task.detail.get("maker_id", "")
     return {
         "task": task, "topic": _heading(task.kind), "form": form, "problems": problems,
         "submitted": dict(submitted) if submitted is not None else current_answers(form, case),
-        "maker": case.maker_id if case else task.detail.get("maker_id", ""),
+        "maker": maker, "contact": _contact(maker), "out_of_reach": _out_of_reach(console, maker),
+        "can_write": console.chat is not None and console.chat.reaches(maker), "draft": draft,
+        "write_limit": MAX_WRITE_CHARACTERS, "chat_lines": _chat_lines(console, maker),
         "stage": case.stage.value if case else "no case yet", "language": (case.language if case else "") or "English",
         "detail": [(name, value) for name, value in task.detail.items() if name != "maker_id"],
         "facts": [(name, fact.value, fact.source.value) for name, fact in case.facts.items()] if case else [],
@@ -432,7 +560,9 @@ def _heading(kind: str) -> str:
 
 
 def _masked(maker_id: str) -> str:
-    return f"…{maker_id[-4:]}" if len(maker_id) > 4 else "…"
+    """Enough of her id to tell makers apart: its last four characters, and "Web chat" for a web maker."""
+    tail = f"…{maker_id[-4:]}" if len(maker_id) > 4 else "…"
+    return f"Web chat {tail}" if maker_id.startswith(WEB_MAKER) else tail
 
 
 def _local(stamp: str) -> str:

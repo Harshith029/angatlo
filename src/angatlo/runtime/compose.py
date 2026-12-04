@@ -41,7 +41,7 @@ def compose(say: Say, language: str, translator: Translator) -> Composed:
     if is_english(language):
         return Composed(body, buttons)
     translated = _translate(body, language, translator)
-    if translated is None or not _keeps_fixed(body, translated):
+    if translated is None or not keeps_fixed(body, translated):
         return Composed(body, buttons)  # never risk a changed price, date, FSSAI number or command in her language
     return Composed(translated, tuple(_translated_title(b, language, translator) for b in buttons))
 
@@ -54,8 +54,9 @@ def _translate(text: str, language: str, translator: Translator) -> str | None:
     return translated.strip() or None
 
 
-def _keeps_fixed(original: str, translated: str) -> bool:
-    """Every number and every /command of the English came through translation as it was."""
+def keeps_fixed(original: str, translated: str) -> bool:
+    """Every number and every /command of the English came through translation as it was. The phrase cache
+    keeps only such a translation (runtime/phrases.py)."""
     lost_commands = Counter(COMMAND.findall(original)) - Counter(COMMAND.findall(translated))
     return not lost_commands and all(run in translated for run in DIGIT_RUN.findall(original))
 

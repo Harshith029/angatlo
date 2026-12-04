@@ -17,7 +17,7 @@ from angatlo.adapters.whatsapp import (
     valid_signature,
     verify_subscription,
 )
-from angatlo.runtime.ports import InboundKind, Media, OutgoingButton, PermanentError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, OutgoingButton, PermanentError, TemporaryError
 
 CONFIG = WhatsAppConfig(phone_number_id="1234567890", access_token="test-token", graph_version="v26.0")
 SECRET = "app-secret"
@@ -170,6 +170,15 @@ def test_a_maker_known_only_by_username_is_answered_through_recipient():
     client.send_text("IN.13491208655302741918", "Namaste")
     sent = json.loads(recorder.requests[0].content)
     assert sent["recipient"] == "IN.13491208655302741918" and "to" not in sent
+
+
+def test_whatsapp_reaches_her_number_or_username_but_never_a_web_chat_maker():
+    """So in WhatsApp mode a web maker's waiting timers and messages are left for the web chat, and nothing
+    is spent on a reply Meta would refuse."""
+    client, recorder = whatsapp()
+    assert client.reaches(MAKER) and client.reaches("IN.13491208655302741918")
+    assert not client.reaches(f"{WEB_MAKER}0123456789abcdef01234567") and not client.reaches("")
+    assert recorder.requests == []
 
 
 def test_reply_buttons_use_the_interactive_button_shape():

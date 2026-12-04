@@ -26,7 +26,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 angatlo = ["templates/*.html", "label_assets/*.md", "label_assets/*.png", "label_assets/fonts/*", "india_post/*.csv",
-           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md"]
+           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md", "static/*.css", "static/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -28,6 +28,17 @@ NO_WORDS = frozenset({"no", "nope", "nahi", "nahin", "na", "ledu", "kadu", "vadd
 NEGATIONS = NO_WORDS | {"not", "never", "dont", "don't", "doesnt", "doesn't", "isnt", "isn't"}
 NEGATION_WINDOW = 2  # a negation this many words before a keyword cancels it ("no lab report")
 MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself, not a yes or no
+# Her reply to "Is that correct?" is a plain yes or no only when each of its words is one of these, as in "Yes,
+# that is correct." A reply with more in it, such as a corrected number, is read as her answer instead.
+CONFIRM_WORDS = YES_WORDS | {"sahi", "theek", "thik", "fine", "exactly", "sure", "true", "ಸರಿ", "सही", "ठीक"}
+WRONG_WORDS = frozenset({"wrong", "incorrect", "galat", "tappu", "गलत", "ತಪ್ಪು", "తప్పు"})
+FILLER_WORDS = frozenset({"that", "that's", "thats", "this", "it", "it's", "its", "is", "all", "the", "very", "good",
+                          "absolutely", "bilkul", "number", "date", "price", "name", "address", "same", "thank",
+                          "thanks", "you", "please", "sir", "madam", "ma'am", "andi", "hai", "है", "ಇದೆ", "అండి"})
+READBACK_WORDS = CONFIRM_WORDS | WRONG_WORDS | NEGATIONS | FILLER_WORDS
+CORRECT_OBJECTS = frozenset({"it", "this", "that", "the", "all", "please"})  # "correct it" asks for a change
+TOKEN_PUNCTUATION = ".,!?;:'\"()"  # taken off each word's ends
+WORD_BREAKS = tuple(".,!?;:")  # these keep two words apart: "not wrong" goes together, "no, wrong" does not
 
 DELETE_WORDS = ("delete", "erase", "mitao", "mita do", "hatao", "తొలగించు", "తొలగించండి", "हटाओ", "मिटाओ", "ಅಳಿಸಿ")
 HUMAN_WORDS = ("helper", "human", "real person", "madad", "sahayam", "సహాయం", "मदद", "ಸಹಾಯ")
@@ -94,7 +105,14 @@ def normalise(text: str) -> str:
 
 
 def _tokens(clean: str) -> list[str]:
-    return [token.strip(".,!?;:'\"()") for token in clean.split()]
+    return [token.strip(TOKEN_PUNCTUATION) for token in clean.split()]
+
+
+def _joined(clean: str) -> list[tuple[str, str]]:
+    """Each two neighbouring words with no punctuation between them: "not wrong" is a pair, "no, wrong" is not."""
+    words = clean.split()
+    return [(first.strip(TOKEN_PUNCTUATION), second.strip(TOKEN_PUNCTUATION)) for first, second in zip(words, words[1:])
+            if not first.endswith(WORD_BREAKS) and not second.startswith(WORD_BREAKS)]
 
 
 def _negated(tokens: list[str], index: int) -> bool:
@@ -227,6 +245,27 @@ class RuleAnswerParser:
         if tokens[0] in HELP_WORDS and set(tokens[1:]) <= HELP_POLITE:
             return Intent.HELP
         return Intent.ANSWER
+
+    def confirmation(self, text: str) -> bool | None:
+        """Her reply to a read-back ("I understood: ... Is that correct?"): True for a plain yes, False for a
+        plain no, None for anything else. Any no, negation or "wrong" makes it a no, "no, ok" too, and so does
+        "correct it": being asked again costs her one answer, while a wrong yes puts a wrong value on her label.
+        A question back ("Is it correct?") and "not wrong" are neither, so the read-back comes again."""
+        clean = normalise(text)
+        tokens = [token for token in _tokens(clean) if token]
+        if not tokens or any(token not in READBACK_WORDS for token in tokens):
+            return None
+        if "?" in clean or tokens[0] == "is":  # she asks back: "Is that right?"
+            return None
+        pairs = _joined(clean)
+        if any({first, second} & NEGATIONS and {first, second} & WRONG_WORDS for first, second in pairs):
+            return None  # "not wrong", "ತಪ್ಪು ಇಲ್ಲ" (no mistake): most likely a yes, so never a no
+        if any((first == "correct" and second in CORRECT_OBJECTS) or (first, second) == ("please", "correct")
+               for first, second in pairs):
+            return False  # "correct it", "please correct": she asks for a change
+        if any(token in NEGATIONS or token in WRONG_WORDS for token in tokens):
+            return False
+        return True if any(token in CONFIRM_WORDS for token in tokens) else None
 
     @staticmethod
     def _choice(clean: str, question: Question) -> str | None:

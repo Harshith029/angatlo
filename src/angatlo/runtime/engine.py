@@ -1,12 +1,13 @@
 """Runs the decision core against the outside world.
 
-For each WhatsApp message: claim it in the inbox (repeats are dropped), turn it into a core event
-(speech to text, the photo gate, the answer parser), call `step()`, carry out the commands through
-the ports, feed their results back as events, and save the case with optimistic locking.
+For each message from her (WhatsApp or the web chat): claim it in the inbox (repeats are dropped), turn
+it into a core event (speech to text, the photo gate, the answer parser), call `step()`, carry out the
+commands through the ports, feed their results back as events, and save the case with optimistic locking.
 
 Failure rules: an outside service failing never loses her message. A send that fails is logged
 and audited as failed; anything unexpected releases the inbox claim so the message can be
-retried, then propagates. Logs carry ids and error types only, never what she said.
+retried, then propagates. Logs carry ids and error types only, never what she said. A maker the
+channel in use cannot reach (Messenger.reaches) is sent nothing, and nothing is spent on her.
 """
 from __future__ import annotations
 
@@ -250,7 +251,12 @@ class Runtime:
         intent = self._s.parser.intent(text)
         if intent == Intent.ANSWER and english:
             intent = self._s.parser.intent(english)
-        return TextIn(text=read, answer=answer, intent=intent)
+        confirms = None
+        if case.proposed is not None:  # "Is that correct?" awaits her: a plain yes or no works as its button
+            confirms = self._s.parser.confirmation(read)
+            if confirms is None and english:  # an odd translation: her own words ("ಹೌದು") may still say it
+                confirms = self._s.parser.confirmation(text)
+        return TextIn(text=read, answer=answer, intent=intent, confirms=confirms)
 
     # ---------- commands to the outside world ----------
 
@@ -286,7 +292,14 @@ class Runtime:
         return True
 
     def _say(self, case: Case, say: Say, audit: bool) -> bool:
-        """Send one message to her, as a voice note too in her language; True if the text went out."""
+        """Send one message to her, as a voice note too in her language; True if the text went out. A maker this
+        channel cannot reach (a WhatsApp maker while the web chat runs) is sent nothing, so nothing is spent on
+        her, not even a translation; her timeline notes each message she did not get."""
+        if not self._s.messenger.reaches(case.maker_id):
+            LOG.info("message not sent: this channel does not reach her", extra={"reply": say.message})
+            if audit:
+                self._s.audit.record(case.case_id, "say_unreachable", say.message)
+            return False
         composed = compose(say, case.language, self._s.translator)
         if composed.buttons:
             sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
@@ -307,7 +320,11 @@ class Runtime:
         self._s.messenger.send_media(case.maker_id, voice)
 
     def _send_label(self, case: Case, command: SendLabel) -> None:
-        """The picture, then the sheet to print: each loaded from where her label was kept and uploaded."""
+        """The picture, then the sheet to print: each loaded from where her label was kept and uploaded. A maker
+        this channel cannot reach gets neither; both stay kept with her label."""
+        if not self._s.messenger.reaches(case.maker_id):
+            LOG.info("label not sent: this channel does not reach her")
+            return
         for media_id in (command.png_id, command.pdf_id):
             self._quietly("send_label", lambda m=media_id: self._s.messenger.send_media(
                 case.maker_id, self._s.renderer.load(case.maker_id, m)))

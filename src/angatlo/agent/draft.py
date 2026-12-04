@@ -16,6 +16,11 @@ from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NA
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
 NO_ALLERGEN_LINE = "none"  # a helper emptied her allergen line, so her label prints none
+# The heading a pack prints before its quantity ("NET WEIGHT:", "Net Wt.", "NETWT", "Nett Wt", "net-weight:",
+# "Weight:"). Her label prints its own. Only a whole heading at the very start counts.
+_HEADING_WORD = r"(?:weight|wt|quantity|qty|contents?|vol(?:ume)?|mass)"
+QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_HEADING_WORD})\b\.?\s*[:\-–]?\s*",
+                              re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
 NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
 
@@ -164,12 +169,19 @@ def _structured_overrides(case: Case) -> dict[str, object]:
     return fields
 
 
+def quantity_only(text: str) -> str:
+    """Her net quantity without the heading her pack printed before it: "NET WEIGHT: 200 g" is "200 g". Her label
+    prints "Net quantity: " itself, which said it twice (live run, 4 Dec)."""
+    return QUANTITY_HEADING.sub("", text, count=1).strip() or text.strip()
+
+
 def merge(case: Case) -> LabelReading:
     """The corrected label: the photo reading with every confirmed fact applied on top."""
     reading = case.reading or LabelReading()
     merged = replace(reading, **_simple_overrides(case), **_structured_overrides(case))
     languages = merged.languages if "English" in merged.languages else (*merged.languages, "English")
-    return _dates(case, replace(merged, languages=languages, unreadable=()))
+    tidy = replace(merged, languages=languages, unreadable=(), net_quantity=quantity_only(merged.net_quantity))
+    return _dates(case, tidy)
 
 
 def product_of(case: Case) -> Product | None:

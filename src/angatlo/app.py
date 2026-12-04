@@ -24,16 +24,19 @@ import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import httpx
 import uvicorn
+from fastapi import FastAPI
 
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS, RetiredKeys, SarvamLabelReader, SarvamReaderConfig
-from angatlo.adapters.photo_check import PhotoCheck
+from angatlo.adapters.photo_check import PhotoCheck, resave
 from angatlo.adapters.render import EdgeLabelDrawer
 from angatlo.adapters.sarvam import SarvamClient
+from angatlo.adapters.webchat import WebChat
 from angatlo.adapters.whatsapp import WhatsAppClient
 from angatlo.console import Console, ConsoleServer, create_console
 from angatlo.intake import KeyedWorker
@@ -42,9 +45,10 @@ from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.listing import InHouseListingChecker
-from angatlo.runtime.ports import ServiceError
+from angatlo.runtime.ports import Messenger, ServiceError
 from angatlo.runtime.sandbox import SandboxSubmitter
 from angatlo.runtime.shops import TEST_SEARCH
+from angatlo.runtime.phrases import KeptPhrases
 from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
@@ -55,6 +59,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteIntake,
     SqliteLabels,
     SqliteMeter,
+    SqlitePhrases,
     SqliteRetiredKeys,
     SqliteShops,
     SqliteSpend,
@@ -65,6 +70,7 @@ from angatlo.runtime.sqlite_store import (
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
+from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
@@ -77,6 +83,7 @@ _STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", 
 @dataclass(frozen=True)
 class Bot:
     runtime: Runtime
+    messenger: Messenger  # the channel in use; its reaches() decides whose timers and leftovers run
     journal: SqliteIntake
     timers: SqliteTimers
     guard: SpendGuard
@@ -98,13 +105,17 @@ class Bot:
 def build(settings: Settings, database: Database, http: httpx.Client | None = None,
           clock: Callable[[], datetime] = utc_now) -> Bot:
     """The runtime on the real adapters and the SQLite stores. `http` replaces every outside connection
-    (the tests' stand-in for Meta and Sarvam); without it each client opens its own."""
-    whatsapp = WhatsAppClient(settings.whatsapp(), http=http)
-    sarvam = SarvamClient(settings.sarvam(), http=http)
+    (the tests' stand-in for Meta and Sarvam); without it each client opens its own. The channel in
+    settings picks the messenger: the web chat, or WhatsApp."""
+    messenger, channel_closers = _messenger(settings, database, http, clock)
+    sarvam_config = settings.sarvam()
+    sarvam = SarvamClient(sarvam_config, http=http)
     reader = SarvamLabelReader(SarvamReaderConfig(settings.sarvam_api_key), http=http,
                                retired=RetiredKeys(SqliteRetiredKeys(database)))
     guard = SpendGuard(SqliteSpend(database, clock=clock), settings.sarvam_daily_rupees, clock=clock)
     voice = GuardedVoice(sarvam, guard)
+    # fixed messages are translated and spoken once per language and voice, then kept (runtime/phrases.py)
+    phrases = KeptPhrases(voice, voice, SqlitePhrases(database, clock), voice=sarvam_config.voice_id)
     timers = SqliteTimers(database, clock=lambda: clock().timestamp())
     cases, handoffs, audit = SqliteCaseStore(database, clock), SqliteHandoffs(database, clock), SqliteAudit(database, clock)
     shops = SqliteShops(database, clock)
@@ -113,26 +124,51 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     drawer = EdgeLabelDrawer()  # Edge starts with the first label, or when the server starts it early
     renderer = LabelMaker(drawer, SqliteLabels(database, clock))
     services = Services(
-        messenger=whatsapp, stt=voice, tts=voice, translator=voice, photo_quality=PhotoCheck(),
+        messenger=messenger, stt=voice, tts=phrases, translator=phrases, photo_quality=PhotoCheck(),
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
         renderer=renderer, checker=checker, submitter=submitter,
         store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
         meter=SqliteMeter(database, clock),
     )
-    return Bot(runtime=Runtime(services, clock=clock), journal=SqliteIntake(database, clock), timers=timers,
+    return Bot(runtime=Runtime(services, clock=clock), messenger=messenger, journal=SqliteIntake(database, clock),
+               timers=timers,
                guard=guard, handoffs=handoffs, cases=cases, audit=audit, shops=shops, checker=checker,
                submitter=submitter, drawer=drawer, renderer=renderer,
-               closers=(whatsapp.close, sarvam.close, reader.close, drawer.close))
+               closers=(*channel_closers, sarvam.close, reader.close, drawer.close))
+
+
+def _messenger(settings: Settings, database: Database, http: httpx.Client | None,
+               clock: Callable[[], datetime]) -> tuple[Messenger, tuple[Callable[[], None], ...]]:
+    """The channel in settings, and what to close with it. Only one runs at a time: in web mode no WhatsApp
+    client exists, so nothing can reach Meta."""
+    if settings.channel == "whatsapp":
+        whatsapp = WhatsAppClient(settings.whatsapp(), http=http)
+        return whatsapp, (whatsapp.close,)
+    return WebChat(database, clock), ()
 
 
 def console_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> ConsoleServer:
-    """The helper console on its own local listener, reading the bot's stores and closing tasks through
-    her own queue."""
+    """The helper console on its own local listener."""
+    return ConsoleServer(console_app(bot, settings, queue), settings.console_port)
+
+
+def console_app(bot: Bot, settings: Settings, queue: KeyedWorker) -> FastAPI:
+    """The helper console's pages, reading the bot's stores and closing tasks through her own queue. In web
+    mode they also show each web maker's chat, and write to her there."""
+    chat = bot.messenger if isinstance(bot.messenger, WebChat) else None
     console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, intake=bot.journal, timers=bot.timers,
                       guard=bot.guard, runtime=bot.runtime, queue=queue, daily_rupees=settings.sarvam_daily_rupees,
-                      shops=bot.shops, checker=bot.checker,
-                      clock=utc_now)
-    return ConsoleServer(create_console(console, settings.console_port), settings.console_port)
+                      shops=bot.shops, checker=bot.checker, clock=utc_now, chat=chat)
+    return create_console(console, settings.console_port)
+
+
+def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
+    """What the chat's routes need, in web mode: her chat, whether she has agreed to start, the photo re-save,
+    and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None in WhatsApp mode."""
+    if not isinstance(bot.messenger, WebChat):
+        return None
+    hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
+    return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave, hosts=hosts)
 
 
 class JsonLines(logging.Formatter):
@@ -231,11 +267,11 @@ def _serve(settings: Settings, path: Path) -> int:
         return 2
     bot = build(settings, database)
     worker = KeyedWorker()
-    scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer)
-    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal,
-                     background=(scheduler, console_for(bot, settings, worker)))
+    scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer, reaches=bot.messenger.reaches)
+    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, reaches=bot.messenger.reaches,
+                     background=(scheduler, console_for(bot, settings, worker)), web=web_chat_for(bot, settings))
     bot.drawer.start()  # Edge starts in the background; the log says whether it did
-    LOG.info("Angatlo is starting", extra={"address": f"http://{HOST}:{settings.port}",
+    LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{HOST}:{settings.port}",
                                            "helper_console": f"http://{HOST}:{settings.console_port}",
                                            "database": str(path), "log": str(log_file),
                                            "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})

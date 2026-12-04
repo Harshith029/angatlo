@@ -145,6 +145,69 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     assert case.language == "te-IN"
 
 
+def test_she_can_answer_a_read_back_by_voice():
+    """Live run, 4 Dec: a spoken "Yes, that is correct." to the read-back of her FSSAI number was not understood,
+    and she was asked for the number again."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.voice("v1", english="My FSSAI number is 2012 3456 7890 12")
+    phone.voice("v2", english="Yes, that is correct.")
+    case = world.case(MAKER)
+    assert case.facts["fssai_number"].value == "20123456789012"
+    assert "not_understood" not in world.audit.said(case.case_id)
+
+
+def test_correct_it_said_at_a_read_back_asks_again_and_saves_nothing():
+    """Review, 4 Dec: a spoken "Correct it." counted as a yes, so the number she asked to change was saved."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.voice("v1", english="My FSSAI number is 2012 3456 7890 12")
+    phone.voice("v2", english="Correct it.")
+    case = world.case(MAKER)
+    assert ("fssai_number" in case.facts, case.pending, case.proposed) == (False, "q_fssai", None)
+
+
+def test_her_own_yes_counts_when_its_translation_is_odd():
+    """Her typed "ಹೌದು" can come back from translation in words the parser does not know. Her own word still
+    says yes."""
+    world = make_world()
+    world.translator.will_translate("ಹೌದು", "It is so")
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.text("20123456789012")
+    phone.text("ಹೌದು")
+    assert world.case(MAKER).facts["fssai_number"].value == "20123456789012"
+
+
+def test_a_confirmed_answer_leaves_no_read_back_waiting():
+    """Review, 4 Dec: her confirmed price stayed waiting for a yes at the price review. So the engine went on
+    reading her replies as a yes or no to a read-back that was long gone."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    phone.tap(phone.last_buttons()[0])  # G1: approve the label she was sent
+    phone.text("40")
+    phone.tap("RB:yes")
+    phone.text("85")
+    phone.tap("RB:yes")
+    case = world.case(MAKER)
+    assert (case.stage, case.proposed) == (Stage.PRICE_REVIEW, None)
+
+
 @pytest.mark.ondc_live
 def test_official_ondc_validator_accepts_the_listing_the_conversation_built(checked_validator_url):  # noqa: F811
     """The headline claim, end to end: run the whole demo conversation, then post the listing it
@@ -265,6 +328,21 @@ def test_a_failed_whatsapp_send_does_not_lose_her_turn():
     case = world.case(MAKER)
     assert case.stage == Stage.CONSENT
     assert world.audit.rows[-1][1:] == ("say_failed", "welcome_consent")
+
+
+def test_nothing_is_written_or_spent_for_a_maker_this_channel_cannot_reach():
+    """A WhatsApp maker while the web chat runs, say. Whatever moves her case on (here a café helper closing
+    her task), no reply is translated, spoken or sent, so none costs anything; her timeline says why."""
+    world = make_world()
+    run_demo(world)  # in Telugu, from her voice notes: each reply would be translated and spoken
+    world.messenger.unreachable.add(MAKER)
+    sent, translated, audited = len(world.messenger.outbox), len(world.translator.calls), len(world.audit.rows)
+    spoken = world.meter.total("sarvam_tts", "characters")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    assert world.case(MAKER).stage == Stage.LABEL_REVIEW  # her case moved on and her label was made...
+    assert (len(world.messenger.outbox), len(world.translator.calls)) == (sent, translated)  # ...but not sent
+    assert world.meter.total("sarvam_tts", "characters") == spoken
+    assert {kind for _, kind, _ in world.audit.rows[audited:]} == {"event", "say_unreachable"}
 
 
 def test_an_unexpected_failure_frees_the_message_for_a_retry():

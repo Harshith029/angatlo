@@ -1,0 +1,449 @@
+/* Angatlo's chat page. Its colours are the logo's: the jar's greens, its red lid, its cream body and its
+   turmeric label band. Big tap targets, plain system fonts (phones carry Kannada, Telugu and Devanagari ones),
+   and nothing loaded from elsewhere. */
+
+:root {
+  --green: #155e3b;
+  --green-2: #1c6e46;
+  --red: #c8361f;
+  --red-dark: #a12814;
+  --cream: #fbf3df;
+  --cream-2: #efe2bf;
+  --turmeric: #f4a51c;
+  --paper: #f6f1e4;
+  --ink: #1f2a24;
+  --ink-soft: #56635b;
+  --white: #ffffff;
+  --tap: 48px;
+  --round: 18px;
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Kannada", "Noto Sans Telugu",
+    "Noto Sans Devanagari", sans-serif;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+button, textarea, input { font: inherit; color: inherit; }
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled { cursor: default; }
+
+:focus-visible { outline: 3px solid var(--turmeric); outline-offset: 2px; }
+
+[hidden] { display: none !important; }
+
+/* ---------- the top bar ---------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px
+    max(14px, env(safe-area-inset-left));
+  background: var(--green);
+  color: var(--white);
+  border-bottom: 4px solid var(--turmeric);
+}
+
+.bar-logo { flex: none; width: 40px; height: 40px; border-radius: 12px; }
+
+.bar-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.25;
+}
+
+.bar-name strong { font-size: 1.15rem; letter-spacing: 0.01em; }
+
+.bar-name span {
+  overflow: hidden;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.88;
+}
+
+.bar-name .offline { color: #ffd98a; opacity: 1; }
+
+.bar-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  padding: 0 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--white);
+  font-weight: 600;
+}
+
+/* ---------- her chat ---------- */
+
+.chat {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left));
+}
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+.outbox:not(:empty) { margin-top: 10px; }
+
+.line { display: flex; flex-direction: column; max-width: 86%; }
+
+.line-angatlo, .line-helper { align-self: flex-start; }
+
+.line-her { align-self: flex-end; align-items: flex-end; }
+
+.bubble { padding: 10px 14px; border-radius: var(--round); overflow-wrap: anywhere; }
+
+/* Angatlo writes on its label: cream, with the turmeric band down its side */
+.line-angatlo .bubble {
+  border: 1px solid var(--cream-2);
+  border-left: 6px solid var(--turmeric);
+  border-top-left-radius: 6px;
+  background: var(--cream);
+}
+
+.line-helper .bubble {
+  border: 1px solid var(--cream-2);
+  border-left: 6px solid var(--red);
+  border-top-left-radius: 6px;
+  background: var(--white);
+}
+
+.line-her .bubble { border-top-right-radius: 6px; background: var(--green); color: var(--white); }
+
+.who { margin: 0 0 4px; color: var(--red-dark); font-size: 0.8rem; font-weight: 700; }
+
+.words { margin: 0; white-space: pre-wrap; }
+
+.time { margin: 3px 8px 0; color: var(--ink-soft); font-size: 0.72rem; }
+
+/* Angatlo's buttons: big, and greyed once she has answered */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.chip {
+  min-height: var(--tap);
+  padding: 8px 18px;
+  border: 2px solid var(--green);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--green);
+  font-weight: 650;
+}
+
+.chip:active:not(:disabled) { background: var(--green); color: var(--white); }
+
+.chip:disabled { border-color: var(--cream-2); background: transparent; color: var(--ink-soft); }
+
+.chip.chosen:disabled { border-color: var(--green); background: var(--green); color: var(--white); opacity: 0.75; }
+
+/* photos, her label, voice notes and the print sheet */
+.picture {
+  display: block;
+  overflow: hidden;
+  min-height: 120px;
+  border-radius: 12px;
+  background: var(--cream-2);
+}
+
+.picture img { display: block; width: 100%; max-width: 320px; max-height: 420px; object-fit: contain; }
+
+.line-her .picture img { max-width: 220px; }
+
+.file-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  margin-top: 8px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.download { background: var(--green); color: var(--white); }
+
+.open-full { padding-left: 0; color: var(--green); text-decoration: underline; }
+
+.bubble audio { display: block; width: 260px; max-width: 100%; height: 44px; }
+
+.bubble > * + .words { margin-top: 8px; }
+
+/* her messages on their way */
+.outbox .bubble { opacity: 0.72; }
+
+.status { margin: 4px 8px 0; color: var(--ink-soft); font-size: 0.8rem; }
+
+.status:empty { display: none; }
+
+.again {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 6px 0;
+  color: var(--red-dark);
+  font-size: 0.85rem;
+  font-weight: 650;
+  text-align: right;
+}
+
+.again span + span { text-decoration: underline; }
+
+.line.failed .bubble { border: 2px solid var(--red); background: var(--white); color: var(--ink); opacity: 1; }
+
+.line.dropped .bubble { border: 2px dashed var(--red); background: var(--white); color: var(--ink-soft); opacity: 1; }
+
+.line.dropped .status { color: var(--red-dark); font-weight: 600; text-align: right; }
+
+/* ---------- her first screen ---------- */
+
+.welcome { max-width: 560px; margin: 4px auto 20px; text-align: center; }
+
+.welcome-logo {
+  width: 88px;
+  height: 88px;
+  border-radius: 24px;
+  box-shadow: 0 8px 22px rgba(21, 94, 59, 0.28);
+}
+
+.welcome h1 { margin: 12px 0 4px; color: var(--green); font-size: 1.9rem; letter-spacing: 0.01em; }
+
+.tagline { max-width: 32ch; margin: 0 auto 22px; font-size: 1.05rem; }
+
+/* the same words in each language, each kept whole, wrapping between them */
+.choose {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 16px;
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+/* each language is a little jar label: cream, with the turmeric band at its foot */
+.language {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 116px;
+  padding: 14px 16px;
+  border: 2px solid var(--cream-2);
+  border-bottom: 9px solid var(--turmeric);
+  border-radius: 16px;
+  background: var(--cream);
+  text-align: left;
+}
+
+.language:active { transform: translateY(1px); border-color: var(--green); border-bottom-color: var(--turmeric); }
+
+.language-name { color: var(--green); font-size: 1.45rem; font-weight: 700; line-height: 1.25; }
+
+.language-first { font-size: 0.92rem; }
+
+.privacy { max-width: 42ch; margin: 18px auto 0; color: var(--ink-soft); font-size: 0.85rem; }
+
+/* ---------- the bottom: her tools and her words ---------- */
+
+.composer {
+  padding: 10px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
+  border-top: 1px solid var(--cream-2);
+  background: var(--white);
+}
+
+.composer > * { max-width: 720px; margin-right: auto; margin-left: auto; }
+
+.notice {
+  margin-top: 0;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #fde9e4;
+  color: var(--red-dark);
+  font-size: 0.9rem;
+}
+
+.tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 70px;
+  padding: 8px 4px;
+  border: 2px solid var(--cream-2);
+  border-radius: 16px;
+  background: var(--cream);
+  color: var(--green);
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.tool-speak { border-color: var(--green); background: var(--green); color: var(--white); }
+
+.write { position: relative; display: flex; align-items: flex-end; gap: 8px; }
+
+.write textarea {
+  flex: 1;
+  min-height: var(--tap);
+  max-height: 9rem;
+  padding: 10px 16px;
+  border: 2px solid var(--cream-2);
+  border-radius: 24px;
+  background: var(--paper);
+  resize: none;
+  field-sizing: content;
+}
+
+.write textarea:focus { border-color: var(--green-2); outline: none; }
+
+.counter { position: absolute; top: -22px; right: 60px; color: var(--ink-soft); font-size: 0.75rem; }
+
+.send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: 50%;
+  background: var(--green);
+  color: var(--white);
+}
+
+.recording { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+.recording-now {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--red-dark);
+  font-weight: 650;
+}
+
+.recording-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--red); animation: beat 1.2s ease-in-out infinite; }
+
+@keyframes beat { 50% { opacity: 0.25; } }
+
+.stop { flex: 2; min-height: 58px; border-radius: 16px; background: var(--red); color: var(--white); font-weight: 700; }
+
+.cancel {
+  flex: 1;
+  min-height: 58px;
+  border: 2px solid var(--cream-2);
+  border-radius: 16px;
+  background: var(--cream);
+  font-weight: 600;
+}
+
+.file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+/* ---------- the menu ---------- */
+
+.menu {
+  width: min(92vw, 420px);
+  padding: 20px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--white);
+  color: var(--ink);
+}
+
+.menu::backdrop { background: rgba(16, 40, 28, 0.5); }
+
+.menu h2 { margin: 0 0 12px; color: var(--green); font-size: 1.2rem; }
+
+.menu h3 { margin: 18px 0 8px; color: var(--ink-soft); font-size: 0.95rem; }
+
+.menu-list { display: flex; flex-direction: column; gap: 8px; }
+
+.menu-list button {
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 2px solid var(--cream-2);
+  border-radius: 14px;
+  background: var(--cream);
+  font-weight: 600;
+  text-align: left;
+}
+
+.menu-list .danger { border-color: #f3c9bf; background: #fdf0ed; color: var(--red-dark); }
+
+.menu-languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+
+.menu-languages button {
+  min-height: var(--tap);
+  border: 2px solid var(--cream-2);
+  border-radius: 12px;
+  background: var(--white);
+  font-weight: 600;
+}
+
+.menu-languages button[aria-pressed="true"] { border-color: var(--green); background: var(--green); color: var(--white); }
+
+.menu-close {
+  width: 100%;
+  min-height: var(--tap);
+  margin-top: 16px;
+  border-radius: 14px;
+  background: var(--green);
+  color: var(--white);
+  font-weight: 650;
+}
+
+/* ---------- a laptop screen ---------- */
+
+@media (min-width: 760px) {
+  :root { font-size: 16px; }
+  .welcome { max-width: 760px; }
+  .languages { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-dot { animation: none; }
+  .language:active { transform: none; }
+}

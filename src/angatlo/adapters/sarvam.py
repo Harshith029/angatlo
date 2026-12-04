@@ -8,7 +8,13 @@ Shapes follow docs.sarvam.ai:
   WhatsApp plays OGG/Opus as a voice note, so we ask for opus at 16 kHz (Sarvam refuses opus at
   its default 22.05 kHz). If that opus ever comes back outside an Ogg container, replies switch
   to mp3 for good: WhatsApp still plays mp3, as an audio file rather than a voice note.
+  The web chat asks for mp3 from the start (SarvamConfig.voice_codec): every phone browser plays it.
 - POST /translate (JSON): mayura:v1, at most 1,000 characters, digits kept as 0-9.
+Each limit is checked before any request, by check_audio, check_speech and check_translation; the spend
+guard asks the same three first, so a call Sarvam would refuse is not charged (runtime/spend.py). One gap:
+check_audio can time an Ogg voice note (WhatsApp's), but not a WebM or MP4 one (the web chat's). The chat's
+page stops recording at 28 seconds, so only a script sends a longer one; it is charged, then refused, and
+the web chat counts it against its network address's spend (webchat.py).
 """
 from __future__ import annotations
 
@@ -39,6 +45,7 @@ OGG_OPUS_GRANULE_RATE = 48_000  # Ogg Opus counts granule positions in 48 kHz sa
 AUDIO_FILE_NAMES = {"audio/ogg": "voice.ogg", "audio/opus": "voice.opus", "audio/mpeg": "voice.mp3",
                     "audio/mp4": "voice.m4a", "audio/aac": "voice.aac", "audio/amr": "voice.amr",
                     "audio/wav": "voice.wav", "audio/webm": "voice.webm"}
+VOICE_CODECS = ("opus", "mp3")  # opus for WhatsApp's voice notes, mp3 for the web chat
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,17 @@ class SarvamConfig:
     translate_model: str = "mayura:v1"
     speaker: str = "priya"  # a bulbul:v3 voice
     keyterms: tuple[str, ...] = ("FSSAI", "ONDC", "GST", "Angatlo")  # words the recogniser should expect
+    voice_codec: str = "opus"  # the format a reply is first asked for, one of VOICE_CODECS
+
+    def __post_init__(self) -> None:
+        if self.voice_codec not in VOICE_CODECS:
+            raise ValueError(f"voice_codec must be one of {', '.join(VOICE_CODECS)}, not {self.voice_codec!r}")
+
+    @property
+    def voice_id(self) -> str:
+        """The voice a reply is made in. Kept voice notes are filed under it (runtime/phrases.py), so one made
+        in another voice or format is never sent."""
+        return f"{self.voice_model}/{self.speaker}/{self.voice_codec}"
 
 
 class SarvamClient:
@@ -64,19 +82,43 @@ class SarvamClient:
         self._http = http or httpx.Client()
         self._sleep = sleep
         self._auth = {"api-subscription-key": config.api_key}
-        self._codec = "opus"
+        self._codec = config.voice_codec
 
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
 
-    def transcribe(self, audio: Media) -> Transcript:
-        """Her voice note in English, with the language she spoke ("" when Sarvam could not tell)."""
+    @staticmethod
+    def check_audio(audio: Media) -> None:
+        """Raises PermanentError for a voice note Sarvam would refuse, before anything is paid for or sent: an
+        empty one, or an Ogg one over 30 seconds. A WebM or MP4 one's length is not read (see above)."""
         if not audio.data:
             raise PermanentError("Sarvam STT: the voice note is empty")
         seconds = ogg_duration_seconds(audio.data)
         if seconds is not None and seconds > MAX_SPEECH_SECONDS:
             raise PermanentError(f"Sarvam STT: {seconds:.0f} s is over the {MAX_SPEECH_SECONDS} s limit")
+
+    @staticmethod
+    def check_speech(text: str, language: str) -> None:
+        """Raises PermanentError for a reply Sarvam would refuse to speak."""
+        if language not in SUPPORTED_LANGUAGES:
+            raise PermanentError(f"Sarvam TTS: cannot speak {language or 'an unknown language'}")
+        if not text.strip() or len(text) > MAX_SPEAK_CHARACTERS:
+            raise PermanentError(f"Sarvam TTS: the text must be 1 to {MAX_SPEAK_CHARACTERS} characters")
+
+    @staticmethod
+    def check_translation(text: str, source: str, target: str) -> None:
+        """Raises PermanentError for a translation Sarvam would refuse. Into the same language nothing is
+        sent, so then only the languages are checked."""
+        for language in (source, target):
+            if language not in SUPPORTED_LANGUAGES:
+                raise PermanentError(f"Sarvam translate: {language or 'no language'} is not supported")
+        if source != target and (not text.strip() or len(text) > MAX_TRANSLATE_CHARACTERS):
+            raise PermanentError(f"Sarvam translate: the text must be 1 to {MAX_TRANSLATE_CHARACTERS} characters")
+
+    def transcribe(self, audio: Media) -> Transcript:
+        """Her voice note in English, with the language she spoke ("" when Sarvam could not tell)."""
+        self.check_audio(audio)
         mime = base_type(audio.mime_type) or "application/octet-stream"
         form = {"model": self._config.speech_model, "mode": "translate", "language_code": "unknown"}
         if self._config.keyterms:
@@ -89,11 +131,9 @@ class SarvamClient:
                           english=_text(reply.get("transcript")).strip())
 
     def speak(self, text: str, language: str) -> Media:
-        """A reply as audio/ogg (a WhatsApp voice note), or as audio/mpeg once opus has failed us."""
-        if language not in SUPPORTED_LANGUAGES:
-            raise PermanentError(f"Sarvam TTS: cannot speak {language or 'an unknown language'}")
-        if not text.strip() or len(text) > MAX_SPEAK_CHARACTERS:
-            raise PermanentError(f"Sarvam TTS: the text must be 1 to {MAX_SPEAK_CHARACTERS} characters")
+        """A reply as audio/ogg (a WhatsApp voice note), or as audio/mpeg: for the web chat, or once opus has
+        failed us."""
+        self.check_speech(text, language)
         if self._codec == "opus":
             audio = self._synthesise(text, language, "opus")
             if audio.startswith(b"OggS"):
@@ -103,13 +143,9 @@ class SarvamClient:
         return Media("", "audio/mpeg", self._synthesise(text, language, "mp3"))
 
     def translate(self, text: str, source: str, target: str) -> str:
-        for language in (source, target):
-            if language not in SUPPORTED_LANGUAGES:
-                raise PermanentError(f"Sarvam translate: {language or 'no language'} is not supported")
+        self.check_translation(text, source, target)
         if source == target:
             return text
-        if not text.strip() or len(text) > MAX_TRANSLATE_CHARACTERS:
-            raise PermanentError(f"Sarvam translate: the text must be 1 to {MAX_TRANSLATE_CHARACTERS} characters")
         request = {"input": text, "source_language_code": source, "target_language_code": target,
                    "model": self._config.translate_model, "mode": "modern-colloquial",
                    "numerals_format": "international"}

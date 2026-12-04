@@ -1,6 +1,6 @@
 """Angatlo's storage: one SQLite file for cases, the inbox, the intake journal, the audit log, usage,
-the spend ledger, handoffs, timers, shop profiles, the test seller app's listings and the label reader's
-retired job keys.
+the spend ledger, handoffs, timers, shop profiles, the test seller app's listings, the label reader's
+retired job keys and the kept fixed messages in each language.
 
 - The file lives outside OneDrive, whose syncing locks a busy file: %LOCALAPPDATA%\\Angatlo\\angatlo.db.
 - WAL mode, so reading never blocks writing. Every thread has its own connection, and a write waits
@@ -17,6 +17,7 @@ using it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -35,7 +36,7 @@ from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, PermanentError, TemporaryError
 from angatlo.runtime.shops import TEST_SELLER_APP, decode_profile, encode_profile
 from angatlo.runtime.strict_json import as_mapping, as_text
 
@@ -78,6 +79,26 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
     """CREATE TABLE IF NOT EXISTS labels (
         maker_id TEXT NOT NULL, label_hash TEXT NOT NULL, png BLOB NOT NULL, pdf BLOB NOT NULL,
         draft INTEGER NOT NULL, version INTEGER NOT NULL, made_at TEXT NOT NULL, PRIMARY KEY (maker_id, label_hash))""",
+    # Fixed messages in each language, and their voice notes (runtime/phrases.py). Nothing of hers is in them, so
+    # they are kept for every maker and not deleted with her case. New tables only, so still version 2.
+    """CREATE TABLE IF NOT EXISTS phrase_translations (
+        english_sha TEXT NOT NULL, language TEXT NOT NULL, translated TEXT NOT NULL, translated_sha TEXT NOT NULL,
+        kept_at TEXT NOT NULL, PRIMARY KEY (english_sha, language))""",
+    "CREATE INDEX IF NOT EXISTS phrase_translations_by_text ON phrase_translations (translated_sha, language)",
+    """CREATE TABLE IF NOT EXISTS phrase_voices (
+        text_sha TEXT NOT NULL, language TEXT NOT NULL, voice TEXT NOT NULL, mime_type TEXT NOT NULL,
+        audio BLOB NOT NULL, kept_at TEXT NOT NULL, PRIMARY KEY (text_sha, language, voice))""",
+    # The web chat (adapters/webchat.py): her chat, both sides, and its files; deleted with her case. New tables
+    # only, so still version 2. AUTOINCREMENT, so a line id is never used twice, even after a delete.
+    """CREATE TABLE IF NOT EXISTS web_lines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, maker_id TEXT NOT NULL, message_id TEXT, side TEXT NOT NULL,
+        kind TEXT NOT NULL, body TEXT NOT NULL, buttons TEXT NOT NULL, media_id TEXT NOT NULL,
+        written_at TEXT NOT NULL, UNIQUE (maker_id, message_id))""",
+    "CREATE INDEX IF NOT EXISTS web_lines_by_maker ON web_lines (maker_id, id)",
+    """CREATE TABLE IF NOT EXISTS web_media (
+        media_id TEXT PRIMARY KEY, maker_id TEXT NOT NULL, side TEXT NOT NULL, mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL, data BLOB NOT NULL, kept_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS web_media_by_maker ON web_media (maker_id, side)",
 )
 _INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
 _PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -247,14 +268,17 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and in the same step all else kept under her number: her waiting timers, her shop
-        profile (her address, location pin and phone), her drawn labels and the test listings she approved."""
+        """Her case goes, and in the same step all else kept under her id: her waiting timers, her shop
+        profile (her address, location pin and phone), her drawn labels, the test listings she approved, and
+        on the web chat her chat and its files."""
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM labels WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM web_lines WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM web_media WHERE maker_id = ?", (maker_id,))
 
 
 class SqliteInbox:
@@ -578,6 +602,41 @@ class SqliteRetiredKeys:
         self._db.change("INSERT INTO retired_keys (key) VALUES (?) ON CONFLICT DO NOTHING", (key,))
 
 
+class SqlitePhrases:
+    """The phrase cache's store (runtime/phrases.PhraseStore): fixed messages in each language and their voice
+    notes, filed under each text's SHA-256. Only catalogue texts reach it, never anything of hers, so it is
+    kept for every maker and not deleted with her case. Of two workers keeping the same phrase, the first wins."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def translation(self, english: str, language: str) -> str | None:
+        rows = self._db.rows("SELECT translated FROM phrase_translations WHERE english_sha = ? AND language = ?",
+                             (_sha(english), language))
+        return rows[0][0] if rows else None
+
+    def keep_translation(self, english: str, language: str, translated: str) -> None:
+        self._db.change("INSERT INTO phrase_translations (english_sha, language, translated, translated_sha, kept_at) "
+                        "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        (_sha(english), language, translated, _sha(translated), _stamp(self._clock())))
+
+    def is_translation(self, text: str, language: str) -> bool:
+        """True if the text is a kept translation of a fixed message into this language."""
+        return bool(self._db.rows("SELECT 1 FROM phrase_translations WHERE translated_sha = ? AND language = ? "
+                                  "LIMIT 1", (_sha(text), language)))
+
+    def voice(self, text: str, language: str, voice: str) -> Media | None:
+        rows = self._db.rows("SELECT mime_type, audio FROM phrase_voices WHERE text_sha = ? AND language = ? "
+                             "AND voice = ?", (_sha(text), language, voice))
+        return Media("", rows[0][0], bytes(rows[0][1])) if rows else None
+
+    def keep_voice(self, text: str, language: str, voice: str, audio: Media) -> None:
+        self._db.change("INSERT INTO phrase_voices (text_sha, language, voice, mime_type, audio, kept_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        (_sha(text), language, voice, audio.mime_type, audio.data, _stamp(self._clock())))
+
+
 @contextmanager
 def _sql_errors() -> Iterator[None]:
     """SQLite's own errors as the ports' errors, named by SQLite's error code and never by any value.
@@ -600,6 +659,10 @@ def _code(error: sqlite3.Error) -> str:
 def _stamp(moment: datetime) -> str:
     """A time as fixed-width UTC text, so times compare correctly as text."""
     return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 _HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"

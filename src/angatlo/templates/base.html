@@ -38,7 +38,7 @@
 <header>
   <a href="/">Angatlo helper console</a>
   <span class="health">Sarvam today: {{ health.spent }} of {{ health.cap }} · Messages being handled: {{ health.waiting }}
-    · Timers due: {{ health.timers }}</span>
+    · Timers due: {{ health.timers }}{% if health.files %} · Web chat files: {{ health.files }}{% endif %}</span>
 </header>
 <main>
 {% block main %}{% endblock %}

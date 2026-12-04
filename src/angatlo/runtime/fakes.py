@@ -35,6 +35,10 @@ class FakeMessenger:
         self.fail_sends_with: Exception | None = None
         self.media: dict[str, Media] = {}  # files she "sent", for tests that need real bytes (a real photo check)
         self.sent_media: list[tuple[str, Media]] = []  # files sent to her, bytes and all
+        self.unreachable: set[str] = set()  # makers on the channel that is off, as WhatsApp's are in web mode
+
+    def reaches(self, maker_id: str) -> bool:
+        return maker_id not in self.unreachable
 
     def _record(self, to: str, kind: str, content: str, buttons: tuple[str, ...] = ()) -> str:
         if self.fail_sends_with is not None:

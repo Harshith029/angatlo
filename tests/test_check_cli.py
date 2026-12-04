@@ -9,9 +9,11 @@ import pytest
 from angatlo.cli import check
 from angatlo.cli.check import main
 
-GOOD = {"WHATSAPP_TOKEN": "EAAtoken123", "WHATSAPP_PHONE_NUMBER_ID": "1234567890",
+GOOD = {"ANGATLO_CHANNEL": "whatsapp",  # WhatsApp mode, which needs every key; web mode needs no Meta keys (WEB)
+        "WHATSAPP_TOKEN": "EAAtoken123", "WHATSAPP_PHONE_NUMBER_ID": "1234567890",
         "WHATSAPP_APP_SECRET": "appsecret42", "WHATSAPP_VERIFY_TOKEN": "verify-me-please",
         "SARVAM_API_KEY": "sk_sarvam_999", "GEMINI_TEST_API_KEY": "AIzaGemini77"}
+WEB = {"SARVAM_API_KEY": "sk_sarvam_999", "GEMINI_TEST_API_KEY": "AIzaGemini77"}  # web mode, the default
 SECRETS = ("EAAtoken123", "appsecret42", "verify-me-please", "sk_sarvam_999", "AIzaGemini77")
 DELIVERS = {"health_status": {"can_send_message": "AVAILABLE", "entities": [
     {"entity_type": "PHONE_NUMBER", "id": "1234567890", "can_send_message": "AVAILABLE"},
@@ -213,7 +215,7 @@ def test_broken_lines_in_the_env_file_are_reported_by_number(tmp_path, capsys, m
     client, _ = services()
     code = main([], http=client)
     out = capsys.readouterr().out
-    assert code == 1 and "line 7 is not NAME=value" in out and "AIzaPastedAlone" not in out
+    assert code == 1 and f"line {len(GOOD) + 1} is not NAME=value" in out and "AIzaPastedAlone" not in out
 
 
 def test_a_blocked_app_is_sent_to_metas_dashboard_before_a_new_token(capsys):
@@ -271,3 +273,32 @@ def test_metas_words_reach_the_screen_as_one_short_plain_line(capsys):
     code, out, _ = run(capsys, GOOD, health=httpx.Response(200, json=noisy))
     line = next(line for line in out.splitlines() if "141006" in line)
     assert code == 1 and "\x1b" not in out and "Card[2J declined. Call x" in line and len(line) < 600
+
+
+def test_in_web_mode_meta_is_neither_needed_nor_called(capsys):
+    """The web chat runs without Meta's keys: Meta restricted the WhatsApp business on 2 Dec."""
+    code, out, seen = run(capsys, WEB)
+    assert code == 0 and "FIX" not in out and "WHATSAPP_" not in out
+    assert out.splitlines()[0].split() == ["ok", "WhatsApp:", "off:", "the", "bot", "runs", "the", "web", "chat,",
+                                           "so", "Meta's", "keys", "are", "not", "needed", "(ANGATLO_CHANNEL)"]
+    assert [request.url.host for request in seen] == ["api.sarvam.ai", "generativelanguage.googleapis.com"]
+    assert out.splitlines()[-1] == "Every key works. Start the bot and open the chat page to try it."
+    assert out.isascii()  # a Windows console in any code page can show it
+
+
+def test_web_mode_is_the_default_and_may_be_named(capsys):
+    _, default, _ = run(capsys, WEB)
+    _, named, _ = run(capsys, WEB | {"ANGATLO_CHANNEL": "web"})
+    assert named == default
+
+
+def test_in_web_mode_a_whatsapp_key_in_the_wrong_form_still_stops_the_bot(capsys):
+    """The bot refuses any setting in the wrong form, whichever channel it runs (settings.read_variables)."""
+    code, out, _ = run(capsys, WEB | {"WHATSAPP_TOKEN": "EAA token pasted twice"}, "--offline")
+    assert code == 1 and "FIX  WHATSAPP_TOKEN: not in the right form" in out and "pasted twice" not in out
+
+
+def test_a_channel_in_the_wrong_form_is_named_and_every_key_is_checked(capsys):
+    code, out, seen = run(capsys, WEB | {"ANGATLO_CHANNEL": "telegram"}, "--offline")
+    assert code == 1 and "FIX  ANGATLO_CHANNEL: not in the right form" in out and "telegram" not in out
+    assert "WHATSAPP_TOKEN: empty" in out and seen == []  # checked as for WhatsApp, the mode that needs the most

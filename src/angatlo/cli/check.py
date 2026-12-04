@@ -13,8 +13,11 @@ asks each service one free question with it:
 - Sarvam: its Document AI capabilities, which only a valid key may see;
 - Gemini: the model's details, which proves the key and the model name.
 --offline skips those calls.
-Even a full pass is not proof that replies arrive: on 3 Dec health_status passed while Meta dropped each reply,
-because it had restricted the business. So a pass ends by asking for one message from a phone.
+In web mode (ANGATLO_CHANNEL empty or web) WhatsApp is off: Meta's four keys are not needed, and Meta is not
+called. A key in the wrong form is still named in either mode, because the bot will not start with one.
+Even a full pass is not proof that WhatsApp replies arrive: on 3 Dec health_status passed while Meta dropped each
+reply, because it had restricted the business. So in WhatsApp mode a pass ends by asking for one message from a
+phone.
 """
 from __future__ import annotations
 
@@ -33,7 +36,8 @@ from angatlo.adapters.http import call, json_body, one_line
 from angatlo.cli.reader_keys import FORMATS as READER_FORMATS
 from angatlo.cli.reader_keys import ReaderKeys
 from angatlo.runtime.ports import ServiceError, TemporaryError
-from angatlo.settings import FORMATS, environment, find_env_file, read_env_file
+from angatlo.settings import (DEFAULT_CHANNEL, FORMATS, REQUIRED, WHATSAPP_ONLY, environment, find_env_file,
+                              read_env_file)
 
 GRAPH = "https://graph.facebook.com"
 SARVAM_CAPABILITIES = "https://api.sarvam.ai/doc-ai/v1/capabilities"
@@ -49,6 +53,8 @@ WHERE = {  # every key the setup needs, and where it comes from (the steps of th
     "GEMINI_TEST_API_KEY": "Gemini, aistudio.google.com > Get API key",
 }
 OPTIONAL = ("WHATSAPP_GRAPH_VERSION", "SARVAM_SPEAKER", "GEMINI_MODEL", "SARVAM_DOC_LANGUAGE")
+CHANNEL = "ANGATLO_CHANNEL"  # web (the default) or whatsapp: which keys the bot needs
+META_KEYS = frozenset(REQUIRED[name] for name in WHATSAPP_ONLY)  # needed in WhatsApp mode only
 WHATSAPP_ADVICE = {
     "190": "the token is wrong or has expired: generate it again (WhatsApp point 7)",
     "100": "the phone number ID is wrong, or the token cannot see it: check both (WhatsApp points 6 and 7)",
@@ -68,7 +74,8 @@ PARTS = {"PHONE_NUMBER": "The number", "WABA": "The WhatsApp Business account", 
 SUPPORT = "see Business Support Home (business.facebook.com)"
 MAX_SAID = 300  # Meta's words for one reason, as much of them as a line needs
 WORKS = ("Every key works. Meta can still hold back replies in ways this check can't see (as on 2-3 Dec). "
-         "Send one message from a phone to be sure.")  # the last line when every call passed
+         "Send one message from a phone to be sure.")  # the last line when every call passed, in WhatsApp mode
+WORKS_WEB = "Every key works. Start the bot and open the chat page to try it."  # the same, in web mode
 WELL_FORMED = "Every key is there and in the right form. Run this again without --offline to try each one."
 _CODE = re.compile(r"\(code ([A-Za-z0-9_.-]+)\)")
 _STATUS = re.compile(r"HTTP (\d{3})")
@@ -99,21 +106,36 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             print(f"{path} could not be read ({type(error).__name__}).")
             return 1
         print(f"Checking {path}")
-    results += _filled(env)
+    channel, said = _channel(env)
+    results += said + _filled(env, channel)
     if not args.offline:
-        results += _live(env, http)
-    return _report(results, tried=not args.offline)
+        results += _live(env, http, channel)
+    return _report(results, tried=not args.offline, channel=channel)
 
 
-def _filled(values: Mapping[str, str]) -> list[Result]:
+def _channel(values: Mapping[str, str]) -> tuple[str, list[Result]]:
+    """The channel the bot will run, and what to say about it. A channel in the wrong form stops the bot, so it
+    is named, and the keys are checked as for WhatsApp, the mode that needs the most."""
+    value = values.get(CHANNEL, "").strip() or DEFAULT_CHANNEL
+    if not ALL_FORMATS[CHANNEL].fullmatch(value):
+        return "whatsapp", [Result(False, CHANNEL, "not in the right form: web or whatsapp, or leave it empty for web")]
+    if value == "web":
+        return value, [Result(True, "WhatsApp", "off: the bot runs the web chat, so Meta's keys are not needed "
+                                                f"({CHANNEL})")]
+    return value, []
+
+
+def _filled(values: Mapping[str, str], channel: str) -> list[Result]:
     results = []
     for name, where in WHERE.items():
         value = values.get(name, "").strip()
-        if not value:
-            results.append(Result(False, name, f"empty; it comes from {where}"))
-        elif not ALL_FORMATS[name].fullmatch(value):
+        if value and not ALL_FORMATS[name].fullmatch(value):  # the bot will not start with it, in either mode
             results.append(Result(False, name, "not in the right form; paste it again, "
                                                "with nothing before or after it"))
+        elif channel == "web" and name in META_KEYS:
+            continue  # the web chat runs without Meta
+        elif not value:
+            results.append(Result(False, name, f"empty; it comes from {where}"))
         else:
             results.append(Result(True, name, "filled in"))
     for name in OPTIONAL:
@@ -123,10 +145,11 @@ def _filled(values: Mapping[str, str]) -> list[Result]:
     return results
 
 
-def _live(values: Mapping[str, str], http: httpx.Client | None) -> list[Result]:
+def _live(values: Mapping[str, str], http: httpx.Client | None, channel: str) -> list[Result]:
     client = http or httpx.Client()
     try:
-        return _whatsapp(values, client) + _sarvam(values, client) + _gemini(values, client)
+        meta = _whatsapp(values, client) if channel == "whatsapp" else []
+        return meta + _sarvam(values, client) + _gemini(values, client)
     finally:
         if http is None:
             client.close()
@@ -296,7 +319,7 @@ def _advice(error: ServiceError, by_code: Mapping[str, str], service: str) -> st
     return f"{service} refused it ({text})"
 
 
-def _report(results: Sequence[Result], *, tried: bool) -> int:
+def _report(results: Sequence[Result], *, tried: bool, channel: str) -> int:
     """Each result, then one last line. A pass says only what was proven: the keys' form, or that they work."""
     for result in results:
         print(f"  {'ok ' if result.ok else 'FIX'}  {result.what}: {result.detail}")
@@ -304,7 +327,10 @@ def _report(results: Sequence[Result], *, tried: bool) -> int:
     if fixes:
         print(f"{fixes} thing(s) to fix. Fix them, then run this again.")
         return 1
-    print(WORKS if tried else WELL_FORMED)
+    if not tried:
+        print(WELL_FORMED)
+    else:
+        print(WORKS if channel == "whatsapp" else WORKS_WEB)
     return 0
 
 

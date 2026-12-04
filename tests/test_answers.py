@@ -81,6 +81,56 @@ def test_no_inside_another_word_is_not_a_no():
     assert parse("q_gst_registered", "I know it") is None
 
 
+@pytest.mark.parametrize("text", [
+    "yes", "Yes, that is correct.", "correct", "That's right", "ok", "Haan ji, sahi hai", "ಹೌದು", "ಸರಿ", "అవును",
+    "Yes, the number is correct, thank you.", "YES!", "ok fine", "it is correct", "Correct number", "all correct",
+    "Correct, thank you.",
+])
+def test_a_plain_yes_to_a_read_back_confirms_it(text):
+    """Live run, 4 Dec: a spoken "Yes, that is correct." to "I understood: 10015022003936. Is that correct?" was
+    not understood."""
+    assert PARSER.confirmation(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "no", "No, that's wrong.", "not correct", "galat hai", "ಇಲ್ಲ", "no, ok", "nahi ji", "yes no", "No, wrong.",
+    "that's not right",
+])
+def test_a_plain_no_to_a_read_back_asks_again(text):
+    """A no, a wrong or a yes with a no: being asked again costs her one answer, a wrong yes costs her label."""
+    assert PARSER.confirmation(text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "", "   ", "hmm", "thank you", "no problem", "yes but the last digit is 7", "no, it is 10015022003937",
+    "Sambar Podi",
+])
+def test_anything_more_than_a_plain_yes_or_no_is_read_as_her_answer(text):
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "correct it", "Correct this.", "please correct it", "Please correct.", "correct the price", "Ok, correct that",
+])
+def test_correct_as_a_request_to_change_is_a_no(text):
+    """Review, 4 Dec: "correct it" counted as a yes, because "correct" is a yes word and "it" a filler word. So the
+    value she asked to change would have gone onto her label. Now she is asked again."""
+    assert PARSER.confirmation(text) is False
+
+
+@pytest.mark.parametrize("text", ["is it correct?", "Is that right", "is it fine", "Correct?", "Right?"])
+def test_a_question_back_is_neither_a_yes_nor_a_no(text):
+    """She asks instead of answering, so the read-back comes again for her answer."""
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("text", ["not wrong", "It's not incorrect.", "galat nahi hai", "ತಪ್ಪು ಇಲ್ಲ", "tappu ledu"])
+def test_not_wrong_is_neither_a_yes_nor_a_no(text):
+    """ "Not wrong", or "ತಪ್ಪು ಇಲ್ಲ" (no mistake), most likely means yes. Read as a no, it asked her the question
+    again each time she said it. Now the read-back comes again, and after three tries a helper takes over."""
+    assert PARSER.confirmation(text) is None
+
+
 @pytest.mark.parametrize("text, expected", [
     ("it is veg", "veg"), ("non veg", "non-veg"), ("yes", "veg"), ("no", "non-veg"),
 ])

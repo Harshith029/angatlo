@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from conftest import GOOD_LABEL
 
 from angatlo.agent.core import step
 from angatlo.agent.events import (
@@ -264,6 +265,25 @@ def test_a_shelf_life_is_read_back_with_its_unit():
     assert readback.params["value"] == "360 days"
 
 
+@pytest.mark.parametrize("question_id, typed, shown", [
+    ("q_storage_text", "Store in a cool, dry place. Close the pack after opening.",
+     "Store in a cool, dry place. Close the pack after opening"),
+    ("q_mrp", "82", "₹82"),
+    ("q_mrp", "82.", "₹82"),
+    ("q_mrp", "1250.50", "₹1,250.50"),
+    ("q_annual_sales", "300000", "₹3,00,000"),
+    ("q_annual_sales", "12345678", "₹1,23,45,678"),
+])
+def test_a_read_back_shows_her_answer_with_one_full_stop_and_rupees_as_rupees(question_id, typed, shown):
+    """Live run, 4 Dec: "...Close the pack after opening.. Is that correct?", and "I understood: 82." for her MRP.
+    Rupees are grouped as on her price tags (₹3,00,000, review of 4 Dec). What is saved is still her answer as
+    she gave it."""
+    asked = replace(read_and_categorised(), stage=Stage.ASKING, pending=question_id, proposed=None)
+    case, commands = run(asked, answer(typed))
+    readback = next(c for c in commands if isinstance(c, Say) and c.message == "readback")
+    assert (readback.params["value"], case.proposed) == (shown, typed)
+
+
 def test_answers_are_read_back_before_they_count():
     case, commands = run(read_and_categorised(), answer("20123456789012"))
     assert said(commands) == ["readback"]
@@ -276,6 +296,38 @@ def test_change_on_a_read_back_asks_again():
     case, commands = run(read_and_categorised(), answer("2012345"), ButtonIn("RB:no"))
     assert case.pending == "q_fssai"
     assert said(commands)[-1] == "ask_fssai"
+
+
+def test_a_plain_yes_or_no_to_a_read_back_counts_as_its_button():
+    """Live run, 4 Dec: she said "Yes, that is correct." to "I understood: 10015022003936. Is that correct?", was
+    told "Sorry, I did not catch that" and asked for the number again. Only the Correct button worked."""
+    case, _ = run(read_and_categorised(), answer("20123456789012"), TextIn(text="Yes, that is correct.", confirms=True))
+    assert case.facts["fssai_number"].value == "20123456789012"
+    case, commands = run(read_and_categorised(), answer("20123456789012"), TextIn(text="No", confirms=False))
+    assert (case.pending, case.proposed, said(commands)[-1]) == ("q_fssai", None, "ask_fssai")
+
+
+def test_a_yes_or_no_to_a_read_back_is_never_saved_as_her_answer():
+    """The parser reads a reply against the question, so a "yes" to her food name's read-back was a new food name
+    ("yes"), and a "no" to her additives' read-back chose "no additives"."""
+    naming = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_food_name", proposed=None)
+    case, _ = run(naming, answer("Sambar Podi"), TextIn(text="yes", answer="yes", confirms=True))
+    assert case.facts["food_name"].value == "Sambar Podi"
+    adding = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_additives", proposed=None)
+    case, commands = run(adding, answer("citric acid"), TextIn(text="no", answer="none", confirms=False))
+    assert ("additives" in case.facts, case.pending, said(commands)[-1]) == (False, "q_additives", "ask_additives")
+
+
+def test_a_yes_with_nothing_to_confirm_is_not_understood():
+    _, commands = run(read_and_categorised(), TextIn(text="yes", confirms=True))
+    assert said(commands) == ["not_understood", "ask_fssai"]
+
+
+def test_a_reply_not_understood_at_a_read_back_repeats_the_read_back():
+    """Live run, 4 Dec: after "Sorry, I did not catch that" she was asked for her FSSAI number again, while the
+    number she had given still waited for her yes."""
+    case, commands = run(read_and_categorised(), answer("20123456789012"), TextIn(text="hmm"))
+    assert (said(commands)[-2:], case.proposed) == (["not_understood", "readback"], "20123456789012")
 
 
 def test_three_misheard_answers_hand_over_to_a_helper():
@@ -310,6 +362,24 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
     assert case.stage == Stage.RENDERING
     assert any(isinstance(c, RenderLabel) for c in commands)
+
+
+def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_closes():
+    """Live run, 4 Dec: she said she has a lab report, so a helper took over the nutrition values. When the FSSAI
+    check closed first, she was asked about the lab report again."""
+    no_nutrition = replace(GOOD_LABEL, nutrition_text="", nutrients=())
+    case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(no_nutrition),
+                         ButtonIn("A:q_category:pickle"))
+    assert (case.pending, case.open_handoffs) == ("q_nutrition", frozenset({"verify_fssai"}))
+    case, commands = run(case, ButtonIn("A:q_nutrition:have"))
+    assert case.open_handoffs == frozenset({"verify_fssai", "nutrition_report"})
+
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    assert (case.stage, case.pending, said(commands)) == (Stage.WAITING, None, ["waiting"])
+
+    values = "Per 100 g: Energy=250 kcal; Protein=2.5 g; Carbohydrate=10 g; Total sugars=1 g; Total fat=22 g"
+    case, commands = run(case, HelperResolved("nutrition_report", {"nutrition": values}))
+    assert case.stage == Stage.RENDERING and any(isinstance(c, RenderLabel) for c in commands)
 
 
 def _rendered():
