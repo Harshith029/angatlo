@@ -23,6 +23,7 @@ from angatlo.runtime.spend import SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
     SqliteAudit,
+    SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteIntake,
@@ -90,7 +91,7 @@ class Desk:
         self.spend = SqliteSpend(database, clock=lambda: NOW)
         self.shops = SqliteShops(database, clock=lambda: NOW)
         console = Console(handoffs=self.handoffs, cases=self.cases, audit=self.audit,
-                          meter=SqliteMeter(database), read_jobs=2,
+                          meter=SqliteMeter(database), read_jobs=2, batches=SqliteBatches(database),
                           intake=SqliteIntake(database), timers=SqliteTimers(database),
                           guard=SpendGuard(self.spend, Decimal("25"), clock=lambda: NOW),
                           runtime=runtime or self.world.runtime, queue=self.queue, daily_rupees=Decimal("25"),
@@ -638,9 +639,11 @@ def test_a_whole_demo_case_shows_on_its_trace_and_in_the_list_of_cases(desk):
     assert usage  # her photos were read and her voice notes heard
     trace = desk.client.get(f"/trace/{case.case_id}").text
     assert f"₹{priced(usage, read_jobs=2)}" in trace
-    for message in ("label_ready", "listing_passes", "submitted"):
+    for message in ("label_ready", "listing_passes", "submitted", "freshness"):
         assert message in trace
     assert re.search(r"A passing listing</th><td>\d+ s</td>", trace)
+    # her batch: packed 1 Dec with 120 days' shelf life, sold by her until its use-by date, online until 36 days before
+    assert "<td>SP-261203-1</td><td>01/12/2026</td><td>120 days</td><td>31/03/2027</td><td>23/02/2027</td>" in trace
     assert f"WhatsApp …{MAKER[-4:]}" in trace and MAKER not in trace  # judges may see it: never her number
     listed = desk.client.get("/cases").text
     assert f'href="/trace/{case.case_id}"' in listed and f"₹{priced(usage, read_jobs=2)}" in listed
@@ -663,6 +666,11 @@ def test_a_deleted_cases_trace_keeps_only_what_it_used(desk):
 @pytest.mark.parametrize("case_id", ["nosuchcase", "x" * 65, "c1.json"])
 def test_a_trace_for_no_such_case_is_not_found(desk, case_id):
     assert desk.client.get(f"/trace/{case_id}").status_code == 404
+
+
+def test_a_case_with_no_approved_label_says_it_has_no_batch_yet(desk):
+    desk.cases.save(Case("c9f3a1", WEB_ID, stage=Stage.ASKING), expected_version=0)
+    assert "No batch yet" in desk.client.get("/trace/c9f3a1").text
 
 
 def test_the_list_of_cases_says_when_there_are_none(desk):

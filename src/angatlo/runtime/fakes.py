@@ -285,6 +285,23 @@ class RecordingMeter:
         return self._totals[(service, unit)]
 
 
+class RecordingBatches:
+    """Her batch log, as a list: (maker, case, batch, packed on, shelf life days, label hash), one entry a batch."""
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[str, str, str, str, int, str]] = []
+        self._guard = threading.Lock()
+
+    def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
+               label_hash: str) -> None:
+        entry = (maker_id, case_id, batch, packed_on, shelf_life_days, label_hash)
+        with self._guard:  # labelled again: the same entry, in its place, with the latest
+            if any((kept[0], kept[2]) == (maker_id, batch) for kept in self.kept):
+                self.kept = [entry if (kept[0], kept[2]) == (maker_id, batch) else kept for kept in self.kept]
+            else:
+                self.kept = [*self.kept, entry]
+
+
 class FakeWorld:
     """Every fake wired into a Runtime, with handles for tests to script and inspect."""
 
@@ -296,13 +313,14 @@ class FakeWorld:
         self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
         self.store, self.inbox, self.handoffs = InMemoryCaseStore(), InMemoryInbox(), RecordingHandoffs()
         self.timers, self.audit, self.meter = ManualTimers(), RecordingAudit(), RecordingMeter()
+        self.batches = RecordingBatches()
         case_ids = itertools.count(1)
         services = Services(
             messenger=self.messenger, stt=self.stt, tts=self.tts, translator=self.translator,
             photo_quality=photo_quality or self.photo_quality, reader=self.reader, parser=RuleAnswerParser(),
             renderer=self.renderer,
             checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,
-            handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter,
+            handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter, batches=self.batches,
         )
         self.runtime = Runtime(services, clock=clock, policy=policy, new_case_id=lambda: f"case-{next(case_ids)}")
 

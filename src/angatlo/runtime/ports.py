@@ -159,3 +159,10 @@ class AuditLog(Protocol):
 
 class Meter(Protocol):
     def record(self, case_id: str, service: str, unit: str, quantity: float) -> None: ...
+
+
+class BatchLog(Protocol):
+    """Each batch she labelled, kept while she has a case here: deleting her case deletes her batches."""
+
+    def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
+               label_hash: str) -> None: ...  # a batch she labels again keeps one entry, with the latest

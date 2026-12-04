@@ -52,7 +52,8 @@ def _date(iso: str | None) -> date | None:
         return None
 
 
-def _day_month_year(value: date) -> str:
+def day_month_year(value: date) -> str:
+    """A date as her label prints it: 31/03/2027."""
     return value.strftime("%d/%m/%Y")
 
 
@@ -130,9 +131,9 @@ def _dates(case: Case, reading: LabelReading) -> LabelReading:
     if packed is None:
         return reading
     days = case.fact("shelf_life_days")
-    use_by = (f"Use by: {_day_month_year(packed + timedelta(days=int(days)))}"
+    use_by = (f"Use by: {day_month_year(packed + timedelta(days=int(days)))}"
               if days and days.isdigit() else reading.use_by_or_expiry)
-    return replace(reading, mfg_or_pack_date=f"Pkd: {_day_month_year(packed)}", use_by_or_expiry=use_by)
+    return replace(reading, mfg_or_pack_date=f"Pkd: {day_month_year(packed)}", use_by_or_expiry=use_by)
 
 
 def _simple_overrides(case: Case) -> dict[str, object]:

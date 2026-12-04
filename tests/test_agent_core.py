@@ -19,6 +19,7 @@ from angatlo.agent.events import (
     Purge,
     ReadFailed,
     ReadLabel,
+    RecordBatch,
     Rendered,
     RenderFailed,
     RenderLabel,
@@ -36,7 +37,7 @@ from angatlo.agent.events import (
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Case, Stage
+from angatlo.agent.state import Case, Stage, without_facts
 from angatlo.models import LabelReading
 from angatlo.rules.items import ITEM_KEYS
 
@@ -468,6 +469,20 @@ def _approved_label():
     return run(case, ButtonIn(last_buttons(commands)[0]))
 
 
+def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_life_she_gave():
+    case, commands = _rendered()
+    _, commands = run(case, ButtonIn(last_buttons(commands)[0]))
+    assert [c for c in commands if isinstance(c, RecordBatch)] == [
+        RecordBatch("SP-261203-1", "2026-12-01", 120, case.label_hash or "")]
+
+
+def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
+    """Dates printed on her own pack are kept as printed, never parsed, so they give no dates to keep."""
+    case, commands = _rendered()
+    _, commands = run(without_facts(case, ("packing_date",)), ButtonIn(last_buttons(commands)[0]))
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+
+
 def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     case, _ = _approved_label()
     case, _ = confirmed(case, "80")
@@ -476,7 +491,8 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     assert case.pending == "q_selling_price"
 
 
-def test_full_spice_journey_ends_submitted_in_test_mode():
+def _listing_being_saved():
+    """The spice journey from her approved label to her test listing being saved."""
     case, _ = _approved_label()
     case, _ = confirmed(case, "40")
     case, commands = confirmed(case, "85")
@@ -492,9 +508,26 @@ def test_full_spice_journey_ends_submitted_in_test_mode():
     assert case.stage == Stage.SUBMIT_REVIEW
     case, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert any(isinstance(c, SubmitListing) for c in commands)
-    case, commands = run(case, Submitted("SANDBOX-1"))
+    return case
+
+
+def test_full_spice_journey_ends_submitted_in_test_mode():
+    case, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
     assert case.stage == Stage.SUBMITTED
-    assert said(commands)[-1] == "submitted"
+    assert said(commands) == ["submitted", "freshness"]
+
+
+def test_once_her_listing_is_saved_she_is_told_until_when_her_batch_may_be_sold_herself_and_online():
+    """Packed on 1 Dec 2026 with 120 days' shelf life, so her label's use-by date is 31 Mar 2027. Online, FSSAI wants
+    30% of the shelf life (36 days) or 45 days still left when it reaches the buyer: 36 days before is 23 Feb."""
+    _, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
+    [told] = [c for c in commands if isinstance(c, Say) and c.message == "freshness"]
+    assert dict(told.params) == {"batch": "SP-261203-1", "use_by": "31/03/2027", "online_by": "23/02/2027"}
+
+
+def test_without_the_packing_date_she_gave_she_is_told_only_that_her_listing_is_saved():
+    _, commands = run(without_facts(_listing_being_saved(), ("packing_date",)), Submitted("SANDBOX-1"))
+    assert said(commands) == ["submitted"]
 
 
 def run_with(policy, case, *events):

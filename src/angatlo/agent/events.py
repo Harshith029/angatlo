@@ -160,9 +160,19 @@ class StartTimer:
 
 
 @dataclass(frozen=True)
+class RecordBatch:
+    """Keep this batch in her batch log: she approved the label it is packed under (gate G1)."""
+
+    batch: str  # as her label prints it
+    packed_on: str  # ISO yyyy-mm-dd, the packing date she gave
+    shelf_life_days: int
+    label_hash: str  # the label she approved for it
+
+
+@dataclass(frozen=True)
 class Purge:
     """Delete everything stored about this case."""
 
 
 Command = (Say | SendLabel | ReadLabel | RenderLabel | ValidateListing | SubmitListing | OpenHandoff
-           | StartTimer | Purge)
+           | StartTimer | RecordBatch | Purge)

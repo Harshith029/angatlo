@@ -29,7 +29,7 @@ The statement names the hard part: the rules vary by product and by scale. To se
 1. **Her label.** FSSAI's labelling rules give 15 items to check, and which ones apply depends on the product. A spice mix needs no nutrition table, but a pickle does.
 2. **The ONDC listing.** A packaged-food item on ONDC needs fixed fields in ONDC's exact format: the maker's name and address, the common name, the net quantity, the month and year of packing, customer care, the ingredients, nutrition, additives and the FSSAI licence number. FSSAI's order on the ONDC model (18 March 2026) also asks for a clear label image. ONDC's old validator also wants a barcode number (EAN), which home makers rarely have. But ONDC's own spec and its current Protocol Workbench accept a seller code instead ([research](research/ean-barcode-path.md)).
 3. **Where she may sell.** Selling to another state needs GST (Goods and Services Tax) registration. Below the GST threshold and without registration, she may sell online only inside her own state, after a PAN enrolment.
-4. **Shelf life left.** Each channel wants enough shelf life left on a batch. ONDC needs 30% or 45 days left, and Amazon needs 3 months. So a batch can stop being sellable on one channel before another.
+4. **Shelf life left.** Food sold online must reach the buyer with enough shelf life left. FSSAI's rule for e-commerce food businesses asks for 30% of the shelf life or 45 days (the FSS Licensing and Registration Amendment Regulations, 2018, repeated in FSSAI's advisory of 3 Dec 2024). It covers ONDC and every other app. Her own sales run until the use-by date on her label. So a batch stops being sellable online before it stops being sellable by her.
 5. **Her price.** Without a cost sheet, she may sell below cost.
 
 ## 3. Users
@@ -65,8 +65,8 @@ The team and the judges also use the `/trace/{case}` page, which shows every ste
    |---|---|
    | Registration | `fssai_tier()` says whether basic registration or a licence is needed. A café helper confirms her FSSAI number on FoSCoS. `gst_route()` gives her GST route. |
    | Labelling | The 15 label items, the questions, and the corrected label |
-   | Batch records | The batch-number question saves a batch record (a minimal batch log) |
-   | Shelf life | The use-by date comes from her own shelf-life trial or a lab report. Freshness windows are worked out per channel. |
+   | Batch records | Approving her label keeps the batch with its packing date and shelf life (a minimal batch log) |
+   | Shelf life | The use-by date comes from her own shelf-life trial or a lab report. Freshness windows are worked out for her own sales and for online sales. |
    | Costing | The cost sheet, the lowest safe price, and a warning below it |
 
 4. **Where she may legally sell.** For example: "in your state now, after a PAN enrolment; across India after GST registration". The ONDC delivery area is set to match.

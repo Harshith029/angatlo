@@ -137,7 +137,8 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     assert case.submission_ref == "SANDBOX-1"
     assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert "not_understood" in said and "listing_passes" in said
-    assert said[-1] == "submitted"
+    assert said[-2:] == ["submitted", "freshness"]
+    assert world.batches.kept == [(MAKER, case.case_id, "SP-261203-1", "2026-12-01", 120, case.label_hash)]
     assert world.reader.calls == [("p2", "p3")]
     assert [h[1] for h in world.handoffs.opened] == ["verify_fssai"]
     assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]

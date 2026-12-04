@@ -49,7 +49,9 @@ from angatlo.agent.planner import (
     advance,
     allergen_groups,
     ask,
+    batch_of,
     consent_say,
+    freshness_say,
     handoff,
     label_review,
     price_key,
@@ -342,7 +344,9 @@ def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepR
 def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     expected = f"G1:{short(case.label_hash or '')}"
     if isinstance(event, ButtonIn) and event.button_id == expected:
-        return advance(replace(case, approvals=case.approvals | {expected}), policy)
+        planned = advance(replace(case, approvals=case.approvals | {expected}), policy)
+        batch = batch_of(case)  # the label she approved is the one this batch is packed under: keep it in her log
+        return StepResult(planned.case, (batch, *planned.commands) if batch else planned.commands)
     if isinstance(event, ButtonIn) and event.button_id == "CHANGE:label":
         return handoff(case, "label_change", {"label_hash": case.label_hash or ""})
     return _reprompt(case, now, policy)
@@ -397,9 +401,9 @@ def _submit_review(case: Case, event: Event, now: datetime, policy: Policy) -> S
 
 
 def _submitting(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    if isinstance(event, Submitted):
+    if isinstance(event, Submitted):  # then until when her batch may be sold, by her and online
         done = replace(case, submission_ref=event.reference, stage=Stage.SUBMITTED)
-        return StepResult(done, (_say("submitted", reference=event.reference),))
+        return StepResult(done, (_say("submitted", reference=event.reference), *freshness_say(done)))
     if isinstance(event, SubmitFailed):
         return handoff(case, "listing_error", {"errors": event.reason})
     return _reprompt(case, now, policy)

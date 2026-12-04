@@ -1,6 +1,6 @@
 """Angatlo's storage: one SQLite file for cases, the inbox, the intake journal, the audit log, usage,
-the spend ledger, handoffs, timers, shop profiles, the test seller app's listings, the label reader's
-retired job keys and the kept fixed messages in each language.
+the spend ledger, handoffs, timers, shop profiles, her drawn labels and batch log, the test seller app's
+listings, the label reader's retired job keys, the kept fixed messages in each language and the web chat.
 
 - The file lives outside OneDrive, whose syncing locks a busy file: %LOCALAPPDATA%\\Angatlo\\angatlo.db.
 - WAL mode, so reading never blocks writing. Every thread has its own connection, and a write waits
@@ -26,7 +26,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -100,6 +100,13 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
         media_id TEXT PRIMARY KEY, maker_id TEXT NOT NULL, side TEXT NOT NULL, mime_type TEXT NOT NULL,
         size INTEGER NOT NULL, data BLOB NOT NULL, kept_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS web_media_by_maker ON web_media (maker_id, side)",
+    # Her batch log (SqliteBatches): each batch she labelled, once, with the dates on the label she last approved for
+    # it; deleted with her case. New tables only, so still version 2.
+    """CREATE TABLE IF NOT EXISTS batches (
+        maker_id TEXT NOT NULL, case_id TEXT NOT NULL, batch TEXT NOT NULL, packed_on TEXT NOT NULL,
+        shelf_life_days INTEGER NOT NULL, label_hash TEXT NOT NULL, approved_at TEXT NOT NULL,
+        PRIMARY KEY (maker_id, batch))""",
+    "CREATE INDEX IF NOT EXISTS batches_by_case ON batches (case_id)",
 )
 _INBOUND_TEXTS = ("message_id", "maker_id", "text", "media_id", "button_id")
 _PASSING = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -282,13 +289,14 @@ class SqliteCaseStore:
 
     def purge(self, maker_id: str) -> None:
         """Her case goes, and in the same step all else kept under her id: her waiting timers, her shop
-        profile (her address, location pin and phone), her drawn labels, the test listings she approved, and
-        on the web chat her chat and its files."""
+        profile (her address, location pin and phone), her drawn labels, her batch log, the test listings she
+        approved, and on the web chat her chat and its files."""
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM labels WHERE maker_id = ?", (maker_id,))
+            connection.execute("DELETE FROM batches WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM web_lines WHERE maker_id = ?", (maker_id,))
             connection.execute("DELETE FROM web_media WHERE maker_id = ?", (maker_id,))
@@ -568,6 +576,59 @@ class SqliteLabels:
                 "DELETE FROM labels WHERE maker_id = ? AND rowid NOT IN (SELECT rowid FROM labels WHERE maker_id = ? "
                 "ORDER BY made_at DESC, rowid DESC LIMIT ?)", (maker_id, maker_id, KEPT_LABELS))
         return True
+
+
+@dataclass(frozen=True)
+class KeptBatch:
+    batch: str
+    packed_on: str  # ISO yyyy-mm-dd, the packing date she gave
+    shelf_life_days: int
+    label_hash: str  # the label she last approved for it
+    approved_at: str  # when she did, as UTC text
+
+
+class SqliteBatches:
+    """The BatchLog port: each batch she labelled, once, with the packing date and shelf life on the label she last
+    approved for it. Like her labels, kept only while she has a case here: deleting her case deletes her batches in
+    the same step (SqliteCaseStore.purge)."""
+
+    def __init__(self, database: Database, clock: Clock = utc_now) -> None:
+        self._db = database
+        self._clock = clock
+
+    def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
+               label_hash: str) -> None:
+        with self._db.transaction() as connection:
+            if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ?", (maker_id,)).fetchall():
+                LOG.info("batch not kept: her case is no longer here")
+                return
+            connection.execute(
+                "INSERT INTO batches (maker_id, case_id, batch, packed_on, shelf_life_days, label_hash, approved_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (maker_id, batch) DO UPDATE SET case_id = excluded.case_id, "
+                "packed_on = excluded.packed_on, shelf_life_days = excluded.shelf_life_days, "
+                "label_hash = excluded.label_hash, approved_at = excluded.approved_at",
+                (maker_id, case_id, batch, packed_on, shelf_life_days, label_hash, _stamp(self._clock())))
+
+    def for_case(self, case_id: str) -> list[KeptBatch]:
+        """Her case's batches in the order she first labelled them. A row that does not read back is left out
+        and logged, so one damaged row cannot hide the rest."""
+        kept = []
+        for batch, packed_on, days, label_hash, approved_at in self._db.rows(
+                "SELECT batch, packed_on, shelf_life_days, label_hash, approved_at FROM batches WHERE case_id = ? "
+                "ORDER BY rowid", (case_id,)):
+            if not isinstance(days, int) or not _is_iso_date(packed_on):
+                LOG.warning("a kept batch does not read back")
+                continue
+            kept.append(KeptBatch(str(batch), str(packed_on), days, str(label_hash), str(approved_at)))
+        return kept
+
+
+def _is_iso_date(value: object) -> bool:
+    try:
+        date.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)

@@ -19,6 +19,20 @@
   {% for words, after in milestones %}<tr><th>{{ words }}</th><td>{{ after }}</td></tr>
   {% endfor %}
 </table>
+
+<h2>Her batches</h2>
+{% if batches %}
+<table>
+  <tr><th>Batch</th><th>Packed on</th><th>Shelf life</th><th>She sells it until</th>
+    <th>Online orders reach buyers by</th><th>Label approved</th></tr>
+  {% for batch, packed, shelf, use_by, online_by, approved in batches %}<tr><td>{{ batch }}</td><td>{{ packed }}</td><td>{{ shelf }}</td><td>{{ use_by }}</td><td>{{ online_by }}</td><td class="muted">{{ approved }}</td></tr>
+  {% endfor %}
+</table>
+<p class="hint">She sells it herself until the use-by date on her label. Online, FSSAI's rule for e-commerce is
+  that food reaches the buyer with 30% of its shelf life or 45 days still left.</p>
+{% else %}
+<p class="muted">No batch yet: one is kept when she approves a label with her packing date and shelf life.</p>
+{% endif %}
 {% endif %}
 
 <h2>What her case used</h2>

@@ -35,6 +35,7 @@ from angatlo.agent.events import (
     Purge,
     ReadFailed,
     ReadLabel,
+    RecordBatch,
     Rendered,
     RenderFailed,
     RenderLabel,
@@ -59,6 +60,7 @@ from angatlo.runtime.compose import ENGLISH, compose, is_english
 from angatlo.runtime.ports import (
     AnswerParser,
     AuditLog,
+    BatchLog,
     CaseStore,
     HandoffQueue,
     Inbound,
@@ -104,6 +106,7 @@ class Services:
     timers: Timers
     audit: AuditLog
     meter: Meter
+    batches: BatchLog
 
 
 class Runtime:
@@ -278,6 +281,10 @@ class Runtime:
             self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
         elif isinstance(command, StartTimer):
             self._quietly("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
+        elif isinstance(command, RecordBatch):  # her batch log is a record: losing it never costs her the turn
+            self._quietly("batch", lambda: self._s.batches.record(case.maker_id, case.case_id, command.batch,
+                                                                  command.packed_on, command.shelf_life_days,
+                                                                  command.label_hash))
         else:
             raise TypeError(f"no runtime handler for {type(command).__name__}")
         return None

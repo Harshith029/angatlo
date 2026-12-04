@@ -25,7 +25,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -38,9 +38,10 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from angatlo.adapters.webchat import ANGATLO, BUTTONS, FILE, HELPER, HER, TAP, Line, WebChat
-from angatlo.agent.draft import listing_facts
+from angatlo.agent.draft import day_month_year, listing_facts
 from angatlo.agent.india_time import india_clock, india_date
 from angatlo.agent.messages import topic
+from angatlo.channels import freshness
 from angatlo.console_forms import SHOP_FIELDS, current_answers, form_for, read_form, read_shop, shop_answers
 from angatlo.intake import Worker
 from angatlo.runtime.costs import (
@@ -58,7 +59,9 @@ from angatlo.runtime.ports import WEB_MAKER, ListingChecker, PermanentError, Ser
 from angatlo.runtime.spend import SpendGuard
 from angatlo.runtime.sqlite_store import (
     Handoff,
+    KeptBatch,
     SqliteAudit,
+    SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteIntake,
@@ -129,6 +132,7 @@ class Console:
     audit: SqliteAudit
     meter: SqliteMeter  # what each case used, priced on its page
     read_jobs: int  # the jobs a label read may take, each priced (adapters/label_reader_sarvam.py, ATTEMPTS)
+    batches: SqliteBatches  # her batch log, with until when each batch may be sold, on her case's page
     intake: SqliteIntake
     timers: SqliteTimers
     guard: SpendGuard
@@ -607,8 +611,21 @@ def _trace_context(console: Console, case_id: str) -> dict[str, Any] | None:
         "milestones": [(words, took(steps, message)) for message, words in MILESTONES],
         "usage": [_usage_row(key, quantity, console.read_jobs) for key, quantity in sorted(usage.items())],
         "total": f"₹{priced(usage, console.read_jobs)}",
+        "batches": [_batch_row(kept) for kept in console.batches.for_case(case_id)],
         "steps": [(_local(at), kind, name) for at, kind, name in shown], "hidden": len(steps) - len(shown),
     }
+
+
+def _batch_row(kept: KeptBatch) -> tuple[str, ...]:
+    """A batch's line: its number, packing date and shelf life, until when she may sell it herself (its use-by
+    date) and until when online orders of it must reach buyers (channels.py), and when she approved its label."""
+    try:
+        dates = freshness(date.fromisoformat(kept.packed_on), kept.shelf_life_days)
+        use_by, online_by = day_month_year(dates.use_by), day_month_year(dates.online_by)
+    except ValueError:
+        use_by = online_by = "no date: check her shelf life"
+    return (kept.batch, day_month_year(date.fromisoformat(kept.packed_on)), f"{kept.shelf_life_days} days",
+            use_by, online_by, _local(kept.approved_at))
 
 
 def _usage_row(key: tuple[str, str], quantity: float, read_jobs: int) -> tuple[str, str, str]:

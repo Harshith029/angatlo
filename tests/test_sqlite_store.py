@@ -17,7 +17,9 @@ from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Permanent
 from angatlo.runtime.sqlite_store import (
     CaseUsage,
     Database,
+    KeptBatch,
     SqliteAudit,
+    SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteInbox,
@@ -348,7 +350,7 @@ def sqlite_runtime(world: FakeWorld, database: Database) -> Runtime:
                         renderer=world.renderer, checker=world.checker, submitter=world.submitter,
                         store=SqliteCaseStore(database), inbox=SqliteInbox(database),
                         handoffs=SqliteHandoffs(database), timers=world.timers, audit=SqliteAudit(database),
-                        meter=SqliteMeter(database))
+                        meter=SqliteMeter(database), batches=SqliteBatches(database))
     return Runtime(services, clock=lambda: NOW)
 
 
@@ -363,10 +365,43 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     case = SqliteCaseStore(again).load(MAKER)
     said = [name for kind, name in SqliteAudit(again).rows(case.case_id) if kind == "say"]
     assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
-    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"] and said[-1] == "submitted"
+    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
+    assert said[-2:] == ["submitted", "freshness"]
+    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1"]
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()
+
+
+def test_her_batch_log_keeps_each_batch_once_with_its_latest_approved_dates(database):
+    SqliteCaseStore(database).save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches = SqliteBatches(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-02", 90, "hash-b")  # approved again after a change
+    batches.record(MAKER, "c1", "SP-261210-1", "2026-12-10", 120, "hash-c")
+    assert batches.for_case("c1") == [
+        KeptBatch("SP-261201-1", "2026-12-02", 90, "hash-b", "2026-12-03T05:00:00.000+00:00"),
+        KeptBatch("SP-261210-1", "2026-12-10", 120, "hash-c", "2026-12-03T06:00:00.000+00:00")]
+    assert batches.for_case("c2") == []
+
+
+def test_no_batch_is_kept_without_her_case_and_deleting_her_case_deletes_her_batches(database):
+    store, batches = SqliteCaseStore(database), SqliteBatches(database, clock=lambda: T0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")  # no case of hers yet
+    assert batches.for_case("c1") == []
+    store.save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    store.purge(MAKER)
+    assert batches.for_case("c1") == []
+
+
+def test_a_damaged_batch_row_is_left_out_not_guessed_at(database, path):
+    SqliteCaseStore(database).save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches = SqliteBatches(database, clock=lambda: T0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    batches.record(MAKER, "c1", "SP-261202-1", "2026-12-02", 120, "hash-b")
+    raw_sql(path, "UPDATE batches SET packed_on = 'soon' WHERE batch = 'SP-261201-1'")
+    assert [kept.batch for kept in batches.for_case("c1")] == ["SP-261202-1"]
 
 
 def test_a_helper_closes_the_rows_that_were_open_and_never_one_opened_later(database):

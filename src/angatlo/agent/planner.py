@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
-from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
-from angatlo.agent.events import Button, Command, OpenHandoff, RenderLabel, Say, ValidateListing
+from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, product_of
+from angatlo.agent.events import Button, Command, OpenHandoff, RecordBatch, RenderLabel, Say, ValidateListing
 from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
 from angatlo.agent.policy import Policy
@@ -25,6 +26,7 @@ from angatlo.agent.questions import (
     Question,
 )
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
+from angatlo.channels import freshness
 from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
 from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
@@ -294,6 +296,36 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
         return StepResult(replace(case, stage=Stage.SUBMITTING), (Say("submitting"),))
     return StepResult(replace(case, stage=Stage.SUBMITTED),
                       (Say("submitted", MappingProxyType({"reference": case.submission_ref})),))
+
+
+# ---------- her batch ----------
+
+def batch_of(case: Case) -> RecordBatch | None:
+    """Her batch as her label prints it, with the packing date and shelf life she gave; None until all three are
+    known. Dates printed on her own pack are kept as printed and never parsed, so they give none."""
+    batch = merge(case).batch.strip()
+    days = case.fact("shelf_life_days") or ""
+    try:
+        packed = date.fromisoformat(case.fact("packing_date") or "")
+    except ValueError:
+        return None
+    if not batch or not days.isdigit() or int(days) < 1:
+        return None
+    return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
+
+
+def freshness_say(case: Case) -> tuple[Say, ...]:
+    """Until when she may sell her batch herself, and until when online orders of it must reach buyers
+    (channels.py). Nothing while her batch or its dates are not known."""
+    kept = batch_of(case)
+    if kept is None:
+        return ()
+    try:
+        dates = freshness(date.fromisoformat(kept.packed_on), kept.shelf_life_days)
+    except ValueError:
+        return ()
+    return (Say("freshness", MappingProxyType({"batch": kept.batch, "use_by": day_month_year(dates.use_by),
+                                               "online_by": day_month_year(dates.online_by)})),)
 
 
 def summary_counts(case: Case) -> dict[str, str]:

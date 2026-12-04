@@ -139,7 +139,7 @@ From step 4 on, nothing changes. Replies are written into her chat, and her page
   |---|---|
   | `questions.py` | Maps each gap to a question: the answer type, the buttons, and which draft field the answer fills |
   | `draft.py` | A `LabelDraft` that records where each field came from. It is merged into the `LabelReading` before every re-check. |
-  | `channels.py` | Freshness windows per channel (not built yet) |
+  | `channels.py` | Until when each batch may be sold: by her, and online under FSSAI's rule (built 4 Dec) |
   | `areas.py` | The sales radius as ONDC delivery areas: her own state's PIN codes, from India Post's directory (built 2 Dec) |
   | `catalogue.py` | Builds the full ONDC `on_search` envelope (see below) |
 
@@ -152,10 +152,14 @@ From step 4 on, nothing changes. Replies are written into her chat, and her page
 - It builds the full `on_search` envelope.
 - The price is her approved price, and the MRP (maximum retail price) is the maximum.
 
-`channels.py` in more detail:
+`channels.py` in more detail (built 4 Dec):
 
-- **Freshness.** From her shelf life and packing date, it works out for each channel when a batch stops being sellable. ONDC needs 30% or 45 days left, and Amazon needs 3 months.
-- **Sales radius.** It follows `gst_route()`: in her state now, after a PAN enrolment (Notification 34/2023-Central Tax); across India after GST registration (CGST Act, section 24(i)). The ONDC item's delivery area is set to match.
+- **Freshness.** From her packing date and shelf life it gives each batch two dates. She may sell it herself until the use-by date on her label. Online, on ONDC or any other app, an order must reach the buyer while 30% of the shelf life or 45 days is still left, so the last day is the use-by date minus the smaller of the two (30% is rounded up to whole days).
+- **The source.** FSSAI's rule for e-commerce food businesses: "shelf life of 30 percent or 45 days before expiry at the time of delivery to the consumer" (FSS (Licensing and Registration of Food Business) Amendment Regulations, 2018, as FSSAI's press note gives them; repeated in FSSAI's advisory RCD-13/1/2024-Regulatory-FSSAI of 3 Dec 2024). The rule says "or", and it is read as written: either one is enough.
+- **No app's own rule.** An earlier draft of this plan said Amazon needs 3 months left. No official or public source for India was found, so it was dropped. ONDC sets no rule of its own here; FSSAI's covers it.
+- **Where it shows.** After her test listing is saved, she is told both dates for her batch. The helper console shows them on her case's page, beside her batch log (below).
+- **Her batch log.** When she approves a label (gate G1) with the packing date and shelf life she gave, the batch is kept in `batches` (`SqliteBatches`): one entry a batch, with the label she last approved for it. It is deleted with her case. Dates printed on her own pack are kept as printed and never parsed, so they give no entry.
+- **Sales radius** is not here: it follows `registration.gst_route()` and `runtime/listing.service_area` (`areas.py`, below). That means in her state now, after a PAN enrolment (Notification 34/2023-Central Tax), and across India after GST registration (CGST Act, section 24(i)). The ONDC item's delivery area is set to match.
 
 `areas.py` (built 2 Dec, after the first live run found her listing still said all of India):
 

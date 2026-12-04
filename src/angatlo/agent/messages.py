@@ -100,6 +100,11 @@ MESSAGES = MappingProxyType({
     "submitting": "Submitting your test listing now.",
     "submitted": ("Done! Your test listing is saved (reference {reference}). It is not live on ONDC, so buyers "
                   "cannot see it yet."),
+    # Until when her batch may be sold (channels.py): FSSAI's e-commerce rule, read as written ("30 percent or 45 days")
+    "freshness": ("Batch {batch}: you can sell it yourself, in your shop or at fairs, until {use_by}, the use-by date "
+                  "on your label. Online, on ONDC or any app, FSSAI's rule is that food must reach the buyer with 30% "
+                  "of its shelf life or 45 days still left. So online orders of this batch must reach buyers by "
+                  "{online_by}."),
     # data and closing
     "confirm_delete": "Do you want me to delete everything about your case? This cannot be undone.",
     "kept": "Okay, nothing was deleted.",

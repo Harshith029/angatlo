@@ -91,10 +91,10 @@
 ### Claude builds
 
 - [x] GST radius: an in-state delivery area (pincode lists or a circle), with an envelope that also passes ONDC's validator. Done 2 Dec: her state's PIN codes (type 11) from India Post's directory; ONDC's official validator accepted every state's area.
-- [ ] Freshness windows
-- [ ] Price floor
-- [ ] `/trace/{case}`
-- [ ] Minimal batch log: the batch-number question saves a batch record
+- [x] Freshness windows. Done 4 Dec (`channels.py`): she sells a batch herself until her label's use-by date; online orders must reach buyers while 30% of the shelf life or 45 days is left (FSSAI's e-commerce rule). She is told both dates after her test listing is saved.
+- [x] Price floor: below the lowest safe price she is warned and asked again.
+- [x] `/trace/{case}`. Done 4 Dec: every step, how long her label and listing took, and what her case cost at most, on the helper console.
+- [x] Minimal batch log. Done 4 Dec: approving her label keeps the batch with its packing date and shelf life (`batches`), shown with its dates on her case's page; deleted with her case.
 
 ### Team does
 
@@ -105,7 +105,7 @@
 ### Claude builds
 
 - [ ] Accuracy run on the 15 held-out labels, with the prompt frozen: `python -m angatlo.cli.evaluate` writes `docs/eval-report.md`
-- [ ] The ₹ per case report
+- [x] The ₹ per case report. Done 4 Dec: `python -m angatlo.cli.cost_report` wrote `docs/cost-report.md` from the bot's database.
 
 ### Team does
 

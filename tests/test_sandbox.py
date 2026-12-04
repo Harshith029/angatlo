@@ -195,7 +195,15 @@ def test_she_is_told_plainly_it_is_a_test_listing_before_and_after_she_approves(
     told = world.messenger.texts(MAKER)
     [question] = [text for text in told if text.startswith("Your listing passes")]
     assert "test listing" in question and "not go live on ONDC" in question
-    assert "TEST-20261203-1" in told[-1] and "test listing" in told[-1] and "not live on ONDC" in told[-1]
+    assert "TEST-20261203-1" in told[-2] and "test listing" in told[-2] and "not live on ONDC" in told[-2]
+
+
+def test_last_she_is_told_until_when_her_batch_may_be_sold_herself_and_online(database):
+    """Packed on 1 Dec with 120 days' shelf life: her label's use-by date is 31 Mar 2027, and online orders must reach
+    buyers while 30% of the shelf life (36 days) is left, so by 23 Feb (channels.py)."""
+    world, _, _ = demo_with_the_test_seller_app(database)
+    last = world.messenger.texts(MAKER)[-1]
+    assert "SP-261203-1" in last and "31/03/2027" in last and "23/02/2027" in last and "FSSAI" in last
 
 
 def test_a_listing_the_test_seller_app_refuses_goes_to_a_cafe_helper(database):
