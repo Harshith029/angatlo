@@ -13,6 +13,7 @@ from angatlo.catalogue import WorkingHours
 from angatlo.console_forms import FOSCOS, current_answers, form_for, read_form, read_shop
 from angatlo.runtime.shops import TEST_SELLER_APP
 from angatlo.models import LabelReading, Product, Status
+from angatlo.rules.allergens import declared_groups
 from angatlo.rules.label_rules import check_label
 
 TODAY = date(2026, 12, 3)
@@ -112,6 +113,13 @@ def test_the_fssai_check_records_what_foscos_said():
     assert facts_from("verify_fssai", {"fssai_verified": "no"}) == {"fssai_verified": "no"}
 
 
+def test_the_fssai_check_records_which_number_was_checked():
+    """What FoSCoS said holds only for that number: if hers changes later, the bot asks for another check
+    (agent/planner.py)."""
+    assert facts_from("verify_fssai", {"fssai_verified": "yes"}, {"number": "10015022003936"}) == {
+        "fssai_checked": "10015022003936", "fssai_verified": "yes"}
+
+
 def test_a_choice_that_is_not_offered_is_refused():
     facts, problems = read_form(form_for("verify_fssai", {}), {"fssai_verified": "maybe"}, TODAY)
     assert facts == {} and len(problems) == 1
@@ -119,7 +127,7 @@ def test_a_choice_that_is_not_offered_is_refused():
 
 def test_a_new_fssai_number_needs_all_14_digits_and_counts_as_verified():
     assert facts_from("register_fssai", {"fssai_number": "2012 3456 7890 12"}) == {
-        "fssai_number": "20123456789012", "fssai_verified": "yes"}
+        "fssai_number": "20123456789012", "fssai_verified": "yes", "fssai_checked": "20123456789012"}
     facts, problems = read_form(form_for("register_fssai", {}), {"fssai_number": "2012345"}, TODAY)
     assert facts == {} and "14" in problems[0]
 
@@ -249,10 +257,18 @@ def test_a_changed_allergen_line_is_kept_as_typed():
         {"allergen_line": "Contains: peanut, milk"}, [])
 
 
-@pytest.mark.parametrize("line", ["Mustard", "Containsx: milk", "Contained milk"])
-def test_an_allergen_line_starts_with_the_word_contains(line):
+@pytest.mark.parametrize("line", ["Mustard", "Containsx: milk", "Contained milk", "May contain milk"])
+def test_an_allergen_line_needs_the_word_contains(line):
     facts, problems = changed({**LINES, "allergen_line": line})
     assert facts == {} and len(problems) == 1 and "Contains" in problems[0]
+
+
+@pytest.mark.parametrize("line", ["Allergen information: Contains wheat, milk", "ALLERGY ADVICE: contains peanuts"])
+def test_an_allergen_line_as_packs_print_it_is_kept_as_the_label_rules_read_it(line):
+    """Live run, 4 Dec: the form filled in her allergen line as her pack prints it, then refused it once the
+    helper corrected it, because it did not start with "Contains". The label rules read the word anywhere."""
+    assert changed({**LINES, "allergen_line": line}) == ({"allergen_line": line}, [])
+    assert declared_groups(line)  # what the label rules then read from it
 
 
 def test_her_ingredients_get_room_for_a_long_list_but_not_an_endless_one():
@@ -278,3 +294,16 @@ def test_empty_overlong_or_odd_text_is_refused_with_a_plain_message(typed):
 
 def test_a_task_naming_an_unknown_question_falls_back_to_marking_done():
     assert form_for("couldnt_understand", {"question": "q_gone"}).fields == ()
+
+
+WEB_TASKS = [("couldnt_understand", {"question": "q_mrp"}), ("label_change", {}), ("maker_asked", {}),
+             ("message_lost", {})]
+
+
+@pytest.mark.parametrize(("kind", "detail"), WEB_TASKS, ids=[kind for kind, _ in WEB_TASKS])
+def test_a_web_makers_task_says_to_write_to_her_as_she_has_no_number_to_call(kind, detail):
+    """Live run, 4 Dec: her label-change task said "Call her", but a web chat maker has no phone number."""
+    web, whatsapp = form_for(kind, detail, web=True), form_for(kind, detail)
+    assert "Call" not in web.task and '"Write to her" box' in web.task
+    assert "Call" in whatsapp.task and "Write to her" not in whatsapp.task
+    assert web.fields == whatsapp.fields  # only the words change, never what is saved

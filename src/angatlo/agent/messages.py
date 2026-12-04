@@ -9,19 +9,23 @@ from types import MappingProxyType
 MAX_BUTTONS = 3
 MAX_TITLE = 20
 GUIDE = "guide"
+GUIDE_WEB = "guide_web"  # the guide on the web chat, whose page has a Menu where WhatsApp has commands
+_HOW_IT_WORKS = ("Namaste! I am Angatlo. I help home food makers get their food label right and get ready to sell "
+                 "online.\n\n"
+                 "How it works:\n"
+                 "1. Send clear photos of your label: the front, the back and every side with writing.\n"
+                 "2. Answer my questions by voice note or text, in your own language, or tap the buttons.\n"
+                 "3. Check the corrected label I make, and approve it.\n"
+                 "4. I check your online listing against ONDC's rules.\n\n")
 
 MESSAGES = MappingProxyType({
     # how it works, then consent: her first message gets both (WhatsApp no longer tells a bot that a chat was
-    # opened). The commands it names are the ones set on the number (cli/whatsapp_profile.py).
-    GUIDE: ("Namaste! I am Angatlo. I help home food makers get their food label right and get ready to sell "
-            "online.\n\n"
-            "How it works:\n"
-            "1. Send clear photos of your label: the front, the back and every side with writing.\n"
-            "2. Answer my questions by voice note or text, in your own language, or tap the buttons.\n"
-            "3. Check the corrected label I make, and approve it.\n"
-            "4. I check your online listing against ONDC's rules.\n\n"
-            "Any time, send /help to see this again, /helper to talk to a JanAI Café helper, or /delete to "
-            "delete your data."),
+    # opened). The commands it names are the ones set on the number (cli/whatsapp_profile.py); the web chat's
+    # page has the same three in its Menu (templates/chat.html).
+    GUIDE: _HOW_IT_WORKS + ("Any time, send /help to see this again, /helper to talk to a JanAI Café helper, or "
+                            "/delete to delete your data."),
+    GUIDE_WEB: _HOW_IT_WORKS + ("Any time, open the Menu at the top of this page to see this again, talk to a JanAI "
+                                "Café helper, or delete your data."),
     "welcome_consent": ("I keep your label photos and answers only to help you, and you can say 'delete' at any "
                         "time. Shall we start?"),
     "goodbye": "Okay. Message me any time if you change your mind.",
@@ -40,6 +44,7 @@ MESSAGES = MappingProxyType({
     "ask_additives": "Do you add any preservative, colour or other additive? Tell me which, or press None.",
     "ask_address": "Please tell me your business name and full address with PIN code.",
     "ask_fssai": "Please tell me your 14-digit FSSAI number.",
+    "fssai_on_label": "Your label shows FSSAI number {number}. Is that your number?",
     "ask_net_qty": "How much is in one pack? For example: 200 g.",
     "ask_mrp": "What is the MRP, the maximum price, in rupees?",
     "ask_care": "Which phone number or email should customers use for complaints?",
@@ -123,6 +128,9 @@ MESSAGES = MappingProxyType({
     "btn_use_price": "Use this price",
     "btn_submit": "Submit",
 })
+
+# The web chat's own wording for a message that names WhatsApp's commands (runtime/compose.py).
+WEB_WORDING = MappingProxyType({GUIDE: GUIDE_WEB})
 
 # Under the guide while her language is not known yet (she has written only in Latin letters, or sent only a
 # photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns every

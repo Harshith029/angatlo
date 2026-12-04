@@ -10,6 +10,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from random import Random
 
 import pytest
 import uvicorn
@@ -19,7 +20,7 @@ from test_photo_check import phone_photo
 from test_webchat_flow import CARE, KANNADA, MARK, PDF, Web, no_hidden_data
 
 from angatlo.agent.messages import FIRST_MESSAGES
-from angatlo.webchat import COOKIE, maker_for
+from angatlo.webchat import COOKIE, WebChatSetup, WebLimits, maker_for
 
 pytestmark = pytest.mark.render
 
@@ -142,6 +143,38 @@ def agree_and_send_her_label(phone: Watched, web: Web) -> None:
     angatlo_says(page, f"{MARK}What kind of product is this?")
 
 
+def detailed_photo(width: int = 4000, height: int = 3000) -> bytes:
+    """A photo with detail in every pixel, which JPEG cannot squeeze: about 4 MB at 3072 pixels, 1.5 MB at 2048."""
+    noise = Image.frombytes("RGB", (width, height), Random(4).randbytes(width * height * 3))
+    buffer = io.BytesIO()
+    noise.save(buffer, "JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def test_a_photo_over_the_limit_at_3072_pixels_goes_at_2048(tmp_path, monkeypatch, edge):
+    """The page sends a photo at 3072 pixels, or at 2048 when it is over the limit at 3072. A phone photo stays
+    under 5 MB at 3072, so the limit here is 3 MB."""
+    made = WebChatSetup
+    monkeypatch.setattr("angatlo.app.WebChatSetup",
+                        lambda *args, **kwargs: made(*args, **kwargs, limits=WebLimits(photo_bytes=3 * 1024**2)))
+    web = Web(tmp_path, monkeypatch)
+    server = Served(web.app)
+    try:
+        phone = Watched(edge, server.address, PHONE)
+        page = phone.page
+        page.locator(f'.language[data-language="{KANNADA}"]').click()
+        tap(page, f"{MARK}Yes")
+        page.locator("#gallery-input").set_input_files(files=[{
+            "name": "label.jpg", "mimeType": "image/jpeg", "buffer": detailed_photo()}])
+        expect(page.locator("#log .line-her .picture img")).to_have_count(1, timeout=20_000)
+        source = page.locator("#log .line-her .picture img").get_attribute("src")
+        assert Image.open(io.BytesIO(phone.fetch(source))).size == (2048, 1536)
+        assert phone.close() == []
+    finally:
+        server.stop()
+        web.close()
+
+
 def test_at_phone_size_she_starts_in_kannada_and_her_photo_goes_the_right_way_up_without_its_hidden_data(served, edge):
     web, address = served
     phone = Watched(edge, address, PHONE)
@@ -154,7 +187,7 @@ def test_at_phone_size_she_starts_in_kannada_and_her_photo_goes_the_right_way_up
     expect(page.locator("#log .line-angatlo .chip").first).to_be_disabled()  # answered: no more taps
     source = page.locator("#log .line-her .picture img").get_attribute("src")
     photo = Image.open(io.BytesIO(phone.fetch(source)))
-    assert photo.size == (1536, 2048)  # stood up as the phone held it, then made at most 2048 pixels
+    assert photo.size == (2304, 3072)  # stood up as the phone held it, then made at most 3072 pixels
     assert no_hidden_data(photo)
     expect(page.locator("#text")).to_be_in_viewport()
     assert fits_the_screen(page)

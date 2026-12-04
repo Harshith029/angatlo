@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from angatlo.agent.events import Say
-from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MAX_TITLE, MESSAGES
+from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MAX_TITLE, MESSAGES, WEB_WORDING
 from angatlo.runtime.ports import OutgoingButton, ServiceError, Translator
 
 ENGLISH = "en-IN"
@@ -33,8 +33,10 @@ def is_english(language: str) -> bool:
     return not language or language.startswith("en")
 
 
-def compose(say: Say, language: str, translator: Translator) -> Composed:
-    body = MESSAGES[say.message].format_map(_KeepUnknown(say.params))
+def compose(say: Say, language: str, translator: Translator, web: bool = False) -> Composed:
+    """`web`: she chats on the web chat, whose page has a Menu where WhatsApp has commands (WEB_WORDING)."""
+    message = WEB_WORDING.get(say.message, say.message) if web else say.message
+    body = MESSAGES[message].format_map(_KeepUnknown(say.params))
     buttons = tuple(OutgoingButton(b.id, MESSAGES[b.title]) for b in say.buttons)
     if not language and say.message == GUIDE:  # her language is not known yet: say how to switch to it
         body = "\n\n".join((body, "\n".join(LANGUAGE_HINTS.values())))

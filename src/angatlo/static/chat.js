@@ -13,7 +13,9 @@
   const QUICK_FOR_MS = 60000;
   const SLOW_MS = 10000;
   const NOTICE_MS = 7000;
-  const PHOTO_SIDE = 2048; // as WhatsApp sends a photo
+  // A photo's longer side: 3072 keeps a small nutrition table readable (at 2048 it was not, live run, 4 Dec);
+  // 2048, as WhatsApp sends a photo, for one too detailed to fit LIMITS.photo at 3072.
+  const PHOTO_SIDES = [3072, 2048];
   const PHOTO_QUALITY = 0.85;
   const NEAR_BOTTOM_PX = 160;
   const COUNTER_FROM = 100; // the counter shows once she has fewer letters left than this
@@ -483,18 +485,30 @@
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  // ---------- photos: drawn the right way up, at most 2048 pixels, as JPEG ----------
+  // ---------- photos: drawn the right way up, at most 3072 pixels, as JPEG ----------
 
   async function shrink(file) {
     const picture = await decode(file);
+    try {
+      let blob = null;
+      for (const side of PHOTO_SIDES) {
+        blob = await draw(picture, side);
+        if (blob.size <= LIMITS.photo) break; // else smaller; one still too big is refused before it is sent
+      }
+      return blob;
+    } finally {
+      if (typeof picture.close === "function") picture.close();
+    }
+  }
+
+  async function draw(picture, side) {
     const width = picture.naturalWidth || picture.width;
     const height = picture.naturalHeight || picture.height;
-    const scale = Math.min(1, PHOTO_SIDE / Math.max(width, height, 1));
+    const scale = Math.min(1, side / Math.max(width, height, 1));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
     canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
-    if (typeof picture.close === "function") picture.close();
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", PHOTO_QUALITY));
     canvas.width = 0; // a phone frees the drawing's memory at once
     canvas.height = 0;

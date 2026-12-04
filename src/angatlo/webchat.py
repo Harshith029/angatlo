@@ -138,7 +138,7 @@ class WebLimits:
     upload_bytes_per_hour: int = 100 * 1024**2
     upload_bytes_per_day: int = 300 * 1024**2
     text_characters: int = MAX_TRANSLATE_CHARACTERS  # what one translation takes
-    photo_bytes: int = 5 * 1024**2  # the page sends each photo at 2048 pixels
+    photo_bytes: int = 5 * 1024**2  # the page sends each photo at 3072 pixels, or 2048 if that is too big
     voice_bytes: int = 2 * 1024**2  # the page stops recording at 28 seconds
 
 

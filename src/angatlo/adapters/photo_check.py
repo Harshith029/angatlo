@@ -49,11 +49,13 @@ WORKING_SIZE = 1200  # photos are judged at this longer side; WhatsApp sends the
 MAX_DECODED_PIXELS = 25_000_000
 _DECODES = threading.BoundedSemaphore(2)  # at most two decodes at once, however many workers there are
 MIN_MEASURABLE = 16  # pixels; below this there is nothing to measure blur on
-RESAVE_LONG_SIDE = 2048  # a photo saved again for the web chat is at most this on its longer side, as in WhatsApp HD
+# A photo saved again for the web chat is at most this on its longer side: at 2048 a small nutrition table could
+# not be read (live run, 4 Dec).
+RESAVE_LONG_SIDE = 3072
 RESAVE_QUALITY = 85
 # resave works in colour and holds a copy or two while it turns the photo upright and lays it on white, so it
 # opens fewer pixels than the grey check: a 4096-pixel square (a JPEG counted after draft(), as above). The chat's
-# page sends at most 2048 pixels on the longer side.
+# page sends at most 3072 pixels on the longer side (static/chat.js).
 RESAVE_MAX_PIXELS = 4096 * 4096
 # Photos come from strangers, so only the formats WhatsApp actually delivers are parsed; Pillow's other
 # readers (EPS through Ghostscript, for one) have a history of security holes and are never reached.

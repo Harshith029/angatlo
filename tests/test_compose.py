@@ -6,7 +6,7 @@ import pytest
 from angatlo.adapters.sarvam import MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.whatsapp import MAX_TEXT
 from angatlo.agent.events import Intent, Say
-from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MESSAGES
+from angatlo.agent.messages import GUIDE, GUIDE_WEB, LANGUAGE_HINTS, MESSAGES
 from angatlo.languages import script_language
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.compose import compose
@@ -59,3 +59,26 @@ def test_every_command_the_guide_names_does_what_it_says():
     named = re.findall(r"/[a-z]+", MESSAGES[GUIDE])
     assert {command: parser.intent(command) for command in named} == {
         "/help": Intent.HELP, "/helper": Intent.HUMAN, "/delete": Intent.DELETE}
+
+
+def test_the_web_chat_guide_points_at_the_menu_not_at_whatsapps_commands():
+    """Live run, 4 Dec: the web chat's guide said "send /help, /helper or /delete", WhatsApp's commands, while
+    her page has a Menu with the same three choices."""
+    body = compose(Say(GUIDE), "en-IN", IdentityTranslator(), web=True).body
+    assert body == MESSAGES[GUIDE_WEB]
+    assert "Menu" in body and not re.search(r"/[a-z]+", body)
+
+
+def test_on_the_web_too_the_guide_ends_with_a_line_in_each_language_while_hers_is_not_known():
+    body = compose(Say(GUIDE), "", IdentityTranslator(), web=True).body
+    assert body.startswith(MESSAGES[GUIDE_WEB]) and body.endswith("\n".join(LANGUAGE_HINTS.values()))
+
+
+def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
+    assert MESSAGES[GUIDE].rsplit("\n\n", 1)[0] == MESSAGES[GUIDE_WEB].rsplit("\n\n", 1)[0]
+    assert len(MESSAGES[GUIDE_WEB]) <= MAX_TRANSLATE_CHARACTERS
+
+
+def test_other_messages_read_the_same_on_both_channels():
+    say = Say("ask_fssai")
+    assert compose(say, "en-IN", IdentityTranslator(), web=True) == compose(say, "en-IN", IdentityTranslator())

@@ -21,6 +21,7 @@ from angatlo.agent.state import Case, Stage
 from angatlo.app import (
     AlreadyRunning,
     Bot,
+    DriverStopped,
     InstanceLock,
     JsonLines,
     Plain,
@@ -267,6 +268,24 @@ def test_log_lines_are_json_with_ids_and_error_types_never_message_text():
                                                                              "ValueError")
     assert "test_app.py" in line["where"]
     assert "20123456789012" not in json.dumps(line)
+
+
+def asyncio_error(message: str) -> logging.LogRecord:
+    return logging.makeLogRecord({"name": "asyncio", "levelno": logging.ERROR, "levelname": "ERROR", "msg": message})
+
+
+def test_playwrights_driver_stopping_with_the_bot_is_not_logged_as_an_error():
+    """Live run, 4 Dec: Ctrl+C reaches Playwright's driver too, which stops first, so every stop of the bot logged
+    "Future exception was never retrieved" as an ERROR, though nothing had failed."""
+    record = asyncio_error("Future exception was never retrieved\nfuture: <Future finished exception="
+                           "Exception('Connection closed while reading from the driver')>")
+    assert DriverStopped().filter(record)
+    assert (record.levelname, record.getMessage()) == ("INFO", "Playwright's driver stopped with the bot")
+
+
+def test_any_other_asyncio_error_stays_an_error():
+    record = asyncio_error("Task exception was never retrieved")
+    assert DriverStopped().filter(record) and (record.levelname, record.levelno) == ("ERROR", logging.ERROR)
 
 
 def test_the_bot_will_not_start_without_its_settings(capsys):

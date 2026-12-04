@@ -77,6 +77,7 @@ from angatlo.runtime.ports import (
     TextToSpeech,
     Timers,
     Translator,
+    WEB_MAKER,
 )
 
 LOG = logging.getLogger(__name__)
@@ -300,7 +301,7 @@ class Runtime:
             if audit:
                 self._s.audit.record(case.case_id, "say_unreachable", say.message)
             return False
-        composed = compose(say, case.language, self._s.translator)
+        composed = compose(say, case.language, self._s.translator, web=case.maker_id.startswith(WEB_MAKER))
         if composed.buttons:
             sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
                                                                                composed.buttons))

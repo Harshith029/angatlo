@@ -6,6 +6,7 @@ submission (G3). Every approval key is a content hash, so any later change asks 
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
@@ -31,6 +32,9 @@ from angatlo.rules.allergens import detect_allergen_groups
 from angatlo.rules.label_rules import check_label
 
 FSSAI_DIGITS = 14
+CHECKED_NUMBER = "fssai_checked"  # the FSSAI number a helper checked on FoSCoS: fssai_verified holds for it only
+VERIFY_FSSAI = "verify_fssai"
+NOT_DIGITS = re.compile(r"\D")
 GAP = (Status.MISSING, Status.UNCLEAR)
 
 
@@ -73,9 +77,31 @@ def allergen_groups(case: Case) -> frozenset[str]:
     return detect_allergen_groups(merge(case).ingredients)
 
 
-def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = ()) -> StepResult:
+def printed_answer(case: Case, question: Question) -> str | None:
+    """The answer her label already shows, for her yes instead of her typing it: her FSSAI number, when the reader
+    read all 14 digits and only the logo is missing (live run, 4 Dec). None once she has given it herself."""
+    if question.id != "q_fssai" or case.fact("fssai_number") is not None:
+        return None
+    number = NOT_DIGITS.sub("", merge(case).fssai_number)
+    return number if len(number) == FSSAI_DIGITS else None
+
+
+def printed_say(number: str) -> Say:
+    """"Your label shows FSSAI number ... Is that your number?", answered as a read-back: Yes saves it as hers."""
+    return Say("fssai_on_label", MappingProxyType({"number": number}),
+               (Button("RB:yes", "btn_yes"), Button("RB:no", "btn_change")))
+
+
+def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = (),
+        offer_printed: bool = True) -> StepResult:
+    """Ask her a question; one her label already answers is offered for her yes (printed_answer), unless she has
+    just said that answer is not hers (`offer_printed` False)."""
     asked = replace(case, stage=Stage.ASKING, pending=question_id, proposed=None, misreads=0)
-    return StepResult(asked, (*before, question_say(asked, QUESTIONS[question_id], policy)))
+    question = QUESTIONS[question_id]
+    printed = printed_answer(asked, question) if offer_printed else None
+    if printed is not None:
+        return StepResult(replace(asked, proposed=printed), (*before, printed_say(printed)))
+    return StepResult(asked, (*before, question_say(asked, question, policy)))
 
 
 def handoff(case: Case, kind: str, detail: dict[str, str], before: tuple[Command, ...] = ()) -> StepResult:
@@ -145,12 +171,20 @@ def _unreadable_gaps(case: Case, findings: tuple[Finding, ...]) -> tuple[Finding
 
 
 def _open_fssai_check(case: Case, merged: LabelReading) -> tuple[Case, tuple[Command, ...]]:
-    """A café helper checks every FSSAI number on FoSCoS before the label is printed."""
-    kind = "verify_fssai"
-    if len(merged.fssai_number) != FSSAI_DIGITS or kind in case.open_handoffs | case.done_handoffs:
+    """A café helper checks every FSSAI number on FoSCoS before the label is printed. What FoSCoS said holds only
+    for the number checked (CHECKED_NUMBER): a number she gives after it is checked again (live run, 4 Dec)."""
+    kind = VERIFY_FSSAI
+    number = NOT_DIGITS.sub("", merged.fssai_number)
+    if len(number) != FSSAI_DIGITS:
+        return case, ()
+    checked = case.fact(CHECKED_NUMBER)
+    if kind in case.done_handoffs and checked is not None and checked != number:
+        stale = without_facts(case, ("fssai_verified", CHECKED_NUMBER))
+        case = replace(stale, done_handoffs=stale.done_handoffs - {kind})
+    if kind in case.open_handoffs | case.done_handoffs:
         return case, ()
     opened = replace(case, open_handoffs=case.open_handoffs | {kind})
-    return opened, (OpenHandoff(kind, MappingProxyType({"number": merged.fssai_number})),)
+    return opened, (OpenHandoff(kind, MappingProxyType({"number": number})),)
 
 
 def _render(case: Case, merged: LabelReading, product: Product, full_hash: str,

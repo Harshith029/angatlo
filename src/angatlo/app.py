@@ -76,6 +76,7 @@ LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
 LOG_BYTES, LOG_BACKUPS = 5_000_000, 3
 QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Meta's media URLs carry signatures
+DRIVER_CLOSED = "Connection closed while reading from the driver"  # Playwright's words when its driver has gone
 # Record fields that are not ours to log; uvicorn adds a coloured copy of each message as color_message.
 _STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
 
@@ -191,6 +192,22 @@ class Plain(logging.Formatter):
         return f"{when} {record.levelname} {record.name}: {record.getMessage()}" + (f" ({extras})" if extras else "")
 
 
+class DriverStopped(logging.Filter):
+    """Ctrl+C reaches Playwright's driver (a process of the label drawer's own) as well as the bot, and the driver
+    stops first. asyncio then logs "Future exception was never retrieved ... Connection closed while reading from
+    the driver" as an ERROR at every stop (live run, 4 Dec), though nothing failed: it is logged as INFO. A label
+    that cannot be drawn is still logged by the drawer itself (adapters/render.py)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR and DRIVER_CLOSED in record.getMessage():
+            record.levelno, record.levelname = logging.INFO, logging.getLevelName(logging.INFO)
+            record.msg, record.args, record.exc_info = "Playwright's driver stopped with the bot", (), None
+        return True
+
+
+DRIVER_STOPPED = DriverStopped()
+
+
 def configure_logging(folder: Path) -> Path:
     """Log to the console and to a rotating JSON-lines file in `folder`; the file's path."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -204,6 +221,7 @@ def configure_logging(folder: Path) -> Path:
     root.setLevel(logging.INFO)
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger("asyncio").addFilter(DRIVER_STOPPED)  # the same filter once, however often this runs
     return path
 
 

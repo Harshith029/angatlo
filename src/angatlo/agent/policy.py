@@ -16,7 +16,7 @@ class Policy:
     # Assumptions until a seller app confirms its terms; shown to her in the price message.
     courier_per_unit: Decimal = Decimal("0")
     commission_pct: Decimal = Decimal("10")
-    default_storage: str = "Store in a cool, dry place. Keep the lid closed."
+    default_storage: str = "Store in a cool, dry place. Close the pack tightly after opening."  # a jar or a pouch
 
 
 DEFAULT_POLICY = Policy()

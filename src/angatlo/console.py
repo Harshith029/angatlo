@@ -537,8 +537,8 @@ def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[s
                   submitted: Mapping[str, str] | None = None, draft: str = "") -> dict[str, Any]:
     """Her task's page. `draft` is a message to her that was not sent, kept in its box."""
     case = console.cases.find(task.case_id)
-    form = form_for(task.kind, task.detail)
     maker = case.maker_id if case else task.detail.get("maker_id", "")
+    form = form_for(task.kind, task.detail, web=maker.startswith(WEB_MAKER))
     return {
         "task": task, "topic": _heading(task.kind), "form": form, "problems": problems,
         "submitted": dict(submitted) if submitted is not None else current_answers(form, case),

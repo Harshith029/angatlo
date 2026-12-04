@@ -16,12 +16,14 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
 from angatlo.agent.draft import NO_ALLERGEN_LINE, merge
+from angatlo.agent.planner import CHECKED_NUMBER
 from angatlo.areas import state_named, states_of
 from angatlo.agent.messages import MESSAGES, topic
 from angatlo.agent.questions import LABEL_QUESTIONS, QUESTIONS, Kind, Question
 from angatlo.agent.state import Case
 from angatlo.catalogue import Address, Shop, WorkingHours
 from angatlo.models import LabelReading
+from angatlo.rules.allergens import CONTAINS
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.shops import TEST_SELLER_APP, shop_problems
@@ -42,6 +44,12 @@ DONE_TASKS = MappingProxyType({
     "fssai_licence": "Her yearly sales need an FSSAI licence, not a registration. Help her apply, then mark this done.",
     "render_failed": "Her new label could not be made. Mark this done to try again.",
     "listing_error": "Her online listing failed its check (see the details). Fix it, then mark this done to check again.",
+})
+# A web chat maker has no number to call: a helper reaches her through her task page's box (live run, 4 Dec).
+WRITE_BOX = 'the "Write to her" box on this page'
+WEB_DONE_TASKS = MappingProxyType({
+    "maker_asked": f"She asked to talk to a person. Write to her in {WRITE_BOX}, then mark this done.",
+    "message_lost": f"One of her messages could not be handled. Write to her in {WRITE_BOX}, then mark this done.",
 })
 HINTS = MappingProxyType({Kind.DATE: "Day/month/year, such as 1/12/2026.", Kind.NUMBER: "A number, such as 120."})
 # The helper's wording for the two questions whose WhatsApp wording points at her buttons: (label, hint).
@@ -91,21 +99,23 @@ LABEL_LINES = (
 )
 
 
-def form_for(kind: str, detail: Mapping[str, str]) -> Form:
-    """The form that closes a task of this kind, given the details the bot opened it with."""
-    if kind == "verify_fssai":
-        return Form(kind, f"Check FSSAI number {detail.get('number', '(not given)')} on FoSCoS, then say what "
-                          "you found.",
+def form_for(kind: str, detail: Mapping[str, str], web: bool = False) -> Form:
+    """The form that closes a task of this kind, given the details the bot opened it with. For a maker on the web
+    chat (`web`), the words say to write to her, not to call her; the fields are the same."""
+    if kind == "verify_fssai":  # what FoSCoS said holds for this number only, so the number is saved with it
+        number = detail.get("number", "")
+        return Form(kind, f"Check FSSAI number {number or '(not given)'} on FoSCoS, then say what you found.",
                     (FormField("fssai_verified", "On FoSCoS, this number is", "choice",
                                (("yes", "valid and active"), ("no", "not found, or not active"))),),
-                    link=FOSCOS)
+                    link=FOSCOS, always=MappingProxyType({CHECKED_NUMBER: number} if number else {}))
     if kind == "register_fssai":
         return Form(kind, "Help her register with FSSAI, then type her new 14-digit number.",
                     (FormField("fssai_number", "Her new FSSAI number", "fssai"),),
                     always=MappingProxyType({"fssai_verified": "yes"}))
     if kind == "couldnt_understand" and detail.get("question") in QUESTIONS:
         question = QUESTIONS[detail["question"]]
-        return Form(kind, f"The bot could not understand her answer. Call her and type it here. It asked: "
+        reach = f"Ask her in {WRITE_BOX}" if web else "Call her"
+        return Form(kind, f"The bot could not understand her answer. {reach}, then type her answer here. It asked: "
                           f"\"{MESSAGES[question.prompt]}\"", _fields_for((question,)))
     if kind.startswith("resolve:"):
         item = kind.split(":", 1)[1]
@@ -122,9 +132,11 @@ def form_for(kind: str, detail: Mapping[str, str]) -> Form:
                                                                            ("own_trial", "her own trial"))),
                      *_fields_for((QUESTIONS["q_shelf_days"],))))
     if kind == "label_change":
-        return Form(kind, "She wants to change her label. Call her, ask what is wrong, and correct only those "
-                          "lines. Everything else on her label stays as it is.", LABEL_LINES, only_changes=True)
-    return Form(kind, DONE_TASKS.get(kind, f"Finish \"{topic(kind)}\" with her, then mark this done."))
+        ask = f"Ask her what is wrong in {WRITE_BOX}" if web else "Call her, ask what is wrong"
+        return Form(kind, f"She wants to change her label. {ask}, and correct only those lines. Everything else on "
+                          "her label stays as it is.", LABEL_LINES, only_changes=True)
+    words = WEB_DONE_TASKS.get(kind) if web else None
+    return Form(kind, words or DONE_TASKS.get(kind, f"Finish \"{topic(kind)}\" with her, then mark this done."))
 
 
 def label_lines(reading: LabelReading) -> dict[str, str]:
@@ -313,6 +325,8 @@ def read_form(form: Form, submitted: Mapping[str, str], today: date,
         return {}, problems
     if nutrients:
         facts["nutrition"] = "Per 100 g: " + "; ".join(nutrients)
+    if facts.get("fssai_verified") == "yes" and "fssai_number" in facts:  # a number she was just registered with
+        facts[CHECKED_NUMBER] = facts["fssai_number"]
     return facts, []
 
 
@@ -342,9 +356,9 @@ def _read(item: FormField, raw: str, today: date) -> tuple[str | None, str]:
                 f"an FSSAI number has {FSSAI_DIGITS} digits.")
     if item.kind == "nutrient":
         return _amount(raw), "type a plain amount, such as 2.5."
-    if item.kind == "allergen_line":
-        starts_right = re.match(r"contains\b", raw, re.IGNORECASE) is not None
-        return (raw if starts_right else None), 'start it with "Contains:", or leave it empty.'
+    if item.kind == "allergen_line":  # read as the label rules read it: by the word "contains", anywhere in it
+        declares = CONTAINS.search(raw.lower()) is not None
+        return (raw if declares else None), 'it needs the word "Contains", such as "Contains: milk", or leave it empty.'
     if item.kind == "question":
         value = _PARSER.parse(raw, QUESTIONS[item.question], today)
         if value in BOT_ONLY_ANSWERS.get(item.question, ()):

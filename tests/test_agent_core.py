@@ -8,6 +8,7 @@ import pytest
 from conftest import GOOD_LABEL
 
 from angatlo.agent.core import step
+from angatlo.agent.draft import merge
 from angatlo.agent.events import (
     ButtonIn,
     HelperResolved,
@@ -243,6 +244,12 @@ def test_the_storage_line_is_quoted_without_a_stray_full_stop():
     assert ".'." not in text and text.endswith("Is that right?")
 
 
+def test_the_storage_line_she_is_offered_fits_a_pouch_as_well_as_a_jar():
+    """Live run, 4 Dec: her papad pouch was offered "Keep the lid closed", and a pouch has no lid."""
+    storage = DEFAULT_POLICY.default_storage.lower()
+    assert "lid" not in storage and "pack" in storage and storage.startswith("store in a cool, dry place")
+
+
 def summary_of(reading):
     _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(reading))
     return next(c.params for c in commands if isinstance(c, Say) and c.message == "summary")
@@ -328,6 +335,57 @@ def test_a_reply_not_understood_at_a_read_back_repeats_the_read_back():
     number she had given still waited for her yes."""
     case, commands = run(read_and_categorised(), answer("20123456789012"), TextIn(text="hmm"))
     assert (said(commands)[-2:], case.proposed) == (["not_understood", "readback"], "20123456789012")
+
+
+# Her label as the reader read it in the live run of 4 Dec: all 14 digits of her FSSAI number, but no FSSAI logo.
+LABELLED = replace(SAMBAR, fssai_number="10015022003936")
+CHECKED_LABEL_NUMBER = HelperResolved("verify_fssai", {"fssai_checked": "10015022003936", "fssai_verified": "yes"})
+
+
+def labelled():
+    return run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(LABELLED),
+               ButtonIn("A:q_category:spice_mix"))
+
+
+def test_the_fssai_number_her_label_shows_is_offered_for_her_yes_not_asked_for_again():
+    """Live run, 4 Dec: the reader read all 14 digits of her FSSAI number and only the logo was missing, yet she
+    was asked to type the number."""
+    case, commands = labelled()
+    offer = [c for c in commands if isinstance(c, Say)][-1]
+    assert (offer.message, dict(offer.params), case.proposed) == (
+        "fssai_on_label", {"number": "10015022003936"}, "10015022003936")
+    assert [b.id for b in offer.buttons] == ["RB:yes", "RB:no"]
+    case, _ = run(case, TextIn(text="Yes", confirms=True))
+    assert case.facts["fssai_number"].value == "10015022003936" and merge(case).fssai_logo
+
+
+def test_no_to_the_number_on_her_label_asks_her_for_it_and_does_not_offer_it_again():
+    case, commands = run(labelled()[0], ButtonIn("RB:no"))
+    assert (case.pending, case.proposed, said(commands)[-1]) == ("q_fssai", None, "ask_fssai")
+    case, commands = run(case, answer("2012345"), ButtonIn("RB:no"))
+    assert said(commands)[-1] == "ask_fssai"
+
+
+def test_a_reply_not_understood_at_her_labels_number_offers_it_again():
+    case, commands = run(labelled()[0], TextIn(text="hmm"))
+    assert said(commands) == ["not_understood", "fssai_on_label"] and case.proposed == "10015022003936"
+
+
+def test_a_number_she_gives_after_another_was_checked_is_checked_before_her_label():
+    """Live run, 4 Dec: a helper checked one number on FoSCoS, and a number she gave after it would have gone onto
+    her label unchecked."""
+    case, _ = run(labelled()[0], ButtonIn("RB:no"), answer("20123456789012"), ButtonIn("RB:yes"))
+    case, commands = run(case, CHECKED_LABEL_NUMBER, answer("9876543211"), ButtonIn("RB:yes"))
+    opened = [(c.kind, dict(c.detail)) for c in commands if isinstance(c, OpenHandoff)]
+    assert opened == [("verify_fssai", {"number": "20123456789012"})]
+    assert "fssai_verified" not in case.facts and "verify_fssai" in case.open_handoffs
+
+
+def test_the_number_she_confirmed_is_checked_once():
+    case, _ = run(labelled()[0], ButtonIn("RB:yes"))
+    case, commands = run(case, CHECKED_LABEL_NUMBER, answer("9876543211"), ButtonIn("RB:yes"))
+    assert not [c for c in commands if isinstance(c, OpenHandoff) and c.kind == "verify_fssai"]
+    assert case.facts["fssai_verified"].value == "yes"
 
 
 def test_three_misheard_answers_hand_over_to_a_helper():

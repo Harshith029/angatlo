@@ -237,8 +237,8 @@ def test_a_label_change_opens_with_her_label_and_her_case_takes_only_the_changed
     assert desk.close(task_id, fixed).status_code == 303
     case = desk.cases.load(MAKER)
     assert case.stage == Stage.LABEL_REVIEW and case.label_hash != first  # drawn again, for her to approve
-    assert {name for name, fact in case.facts.items() if fact.source == Source.HELPER} == {"fssai_verified",
-                                                                                           "ingredients"}
+    assert {name for name, fact in case.facts.items() if fact.source == Source.HELPER} == {
+        "fssai_verified", "fssai_checked", "ingredients"}  # the check saves the number it checked
     phone.tap(phone.last_buttons()[0])
     assert desk.cases.load(MAKER).pending == "q_unit_cost"
 

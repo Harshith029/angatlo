@@ -234,10 +234,15 @@ def test_a_photo_is_turned_the_right_way_up_before_its_tag_is_dropped():
     assert Image.open(io.BytesIO(resave(phone_photo(orientation=1)))).size == (1600, 1200)
 
 
-@pytest.mark.parametrize("size, kept", [((4000, 3000), (RESAVE_LONG_SIDE, 1536)), ((1200, 900), (1200, 900))],
-                         ids=["large", "small"])
+@pytest.mark.parametrize("size, kept", [((4000, 3000), (RESAVE_LONG_SIDE, RESAVE_LONG_SIDE * 3 // 4)),
+                                        ((1200, 900), (1200, 900))], ids=["large", "small"])
 def test_a_large_photo_comes_down_to_the_working_size_and_a_small_one_keeps_its_size(size, kept):
     assert Image.open(io.BytesIO(resave(label_photo(*size)))).size == kept
+
+
+def test_a_photo_saved_again_keeps_enough_pixels_for_a_small_nutrition_table():
+    """Live run, 4 Dec: at 2048 pixels on the longer side, her pack's nutrition table could not be read."""
+    assert Image.open(io.BytesIO(resave(label_photo(4000, 3000)))).size == (3072, 2304)
 
 
 def test_a_see_through_label_is_laid_on_white():
@@ -282,7 +287,7 @@ def test_a_photo_too_big_to_decode_safely_is_not_saved_again(monkeypatch):
 
 def test_a_photo_saved_again_stops_at_fewer_pixels_than_the_check_takes():
     """resave works in colour, with a copy or two while it turns the photo and lays it on white, so it stops at a
-    4096-pixel square, below the grey check's limit; the page sends at most 2048 on the longer side."""
+    4096-pixel square, below the grey check's limit; the page sends at most 3072 on the longer side."""
     buffer = io.BytesIO()
     Image.new("L", (4097, 4096), 200).save(buffer, "PNG")
     assert resave(buffer.getvalue()) is None

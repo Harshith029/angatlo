@@ -156,3 +156,12 @@ def test_the_top_bar_shows_how_full_the_web_files_are_in_web_mode_only(database)
     desk.chat.send_media(HER, Media("", "image/png", b"x" * (3 * 1024**2 // 2)))
     assert "Web chat files: 1.5 MB of 2 GB" in desk.client.get("/").text
     assert "Web chat files" not in Desk(database).client.get("/").text
+
+
+def test_a_web_makers_label_change_task_says_to_write_to_her_not_to_call_her(database):
+    """Live run, 4 Dec: her task said "Call her, ask what is wrong", but a web chat maker has no number."""
+    desk = web_desk(database)
+    desk.cases.save(Case("c1", HER, stage=Stage.WAITING, open_handoffs=frozenset({"label_change"})), 0)
+    desk.handoffs.open("c1", "label_change", {"label_hash": "abc123"})
+    page = desk.client.get(f"/handoffs/{desk.open_task()}").text
+    assert "Call her" not in page and "Ask her what is wrong in the" in page

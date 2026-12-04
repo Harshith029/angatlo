@@ -43,6 +43,8 @@ from angatlo.agent.hashing import short
 from angatlo.agent.india_time import india_date
 from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
+    CHECKED_NUMBER,
+    VERIFY_FSSAI,
     StepResult,
     advance,
     allergen_groups,
@@ -51,6 +53,8 @@ from angatlo.agent.planner import (
     handoff,
     label_review,
     price_key,
+    printed_answer,
+    printed_say,
     question_say,
     submit_key,
     summary_counts,
@@ -73,7 +77,7 @@ FIRST_CONTACT = (Stage.NEW, Stage.CLOSED)  # she has not agreed to start, or sai
 # Validator error fields -> the facts to ask for again.
 LISTING_ERROR_FACTS = (
     ("nutritional_info", ("nutrition",)),
-    ("brand_owner_FSSAI_license_no", ("fssai_number", "fssai_verified")),
+    ("brand_owner_FSSAI_license_no", ("fssai_number", "fssai_verified", CHECKED_NUMBER)),
     ("month_year_of_manufacture_packing_import", ("packing_date",)),
     ("net_quantity", ("net_quantity",)),
     ("contact_details_consumer_care", ("consumer_care",)),
@@ -104,7 +108,7 @@ def resend(case: Case, policy: Policy) -> StepResult:
         return StepResult(case, (consent_say(policy),))
     if case.stage == Stage.ASKING and case.pending:
         if case.proposed is not None:
-            return StepResult(case, (_readback(QUESTIONS[case.pending], case.proposed),))
+            return StepResult(case, (_waiting_readback(case, QUESTIONS[case.pending], case.proposed),))
         return StepResult(case, (question_say(case, QUESTIONS[case.pending], policy),))
     if case.stage == Stage.LABEL_REVIEW:
         return label_review(case)
@@ -233,6 +237,12 @@ def _readback(question: Question, value: str) -> Say:
     return Say("readback", MappingProxyType({"value": shown}), buttons)
 
 
+def _waiting_readback(case: Case, question: Question, value: str) -> Say:
+    """The read-back still waiting for her yes, again: her label's own FSSAI number is offered as her label shows
+    it (planner.printed_answer), any other answer as she gave it."""
+    return printed_say(value) if value == printed_answer(case, question) else _readback(question, value)
+
+
 def _indian_grouping(number: str) -> str:
     """12345678.5 as 1,23,45,678.5, as prices are written in India, so she can check it at a glance. Anything that
     is not a plain number stays as it is."""
@@ -283,7 +293,8 @@ def _misread(case: Case, question: Question, policy: Policy) -> StepResult:
     if misreads >= policy.max_misreads:
         return handoff(replace(case, misreads=misreads), "couldnt_understand", {"question": question.id})
     # The prompt she did not answer, again: "Is that correct?" while her answer waits for her yes (as resend does).
-    again = question_say(case, question, policy) if case.proposed is None else _readback(question, case.proposed)
+    again = (question_say(case, question, policy) if case.proposed is None
+             else _waiting_readback(case, question, case.proposed))
     return StepResult(replace(case, misreads=misreads), (_say("not_understood"), again))
 
 
@@ -306,8 +317,8 @@ def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
     if reply and case.proposed is not None:  # her yes answers the read-back, so nothing waits for one any more
         confirmed = replace(case, proposed=None)
         return advance(with_fact(confirmed, question.field, case.proposed, Source.MAKER), policy)
-    if reply is False:
-        return ask(case, question.id, policy)
+    if reply is False:  # never the answer she just said no to, even when her label shows it
+        return ask(case, question.id, policy, offer_printed=False)
     if isinstance(event, ButtonIn) and event.button_id.startswith(f"A:{question.id}:"):
         choice = question.choice(event.button_id.split(":", 2)[2])
         return _chose(case, question, choice, now, policy) if choice else resend(case, policy)
@@ -353,7 +364,7 @@ def _listing_errors(case: Case, errors: tuple[str, ...], policy: Policy) -> Step
         return handoff(case, "listing_error", {"errors": "; ".join(errors)})
     cleared = without_facts(case, names)
     if "fssai_verified" in names:
-        cleared = replace(cleared, done_handoffs=cleared.done_handoffs - {"verify_fssai"})
+        cleared = replace(cleared, done_handoffs=cleared.done_handoffs - {VERIFY_FSSAI})
     planned = advance(cleared, policy)
     problem = names[0].replace("_", " ")
     return StepResult(planned.case, (_say("listing_needs_fix", problem=problem), *planned.commands))

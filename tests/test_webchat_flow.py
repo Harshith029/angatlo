@@ -288,6 +288,7 @@ def test_her_first_message_in_kannada_brings_the_guide_and_the_question_to_start
         ("angatlo", "buttons", ""), ("angatlo", "file", "audio/mpeg")]
     guide, consent = lines[1], lines[3]
     assert guide["text"].startswith(MARK) and consent["text"].startswith(MARK)
+    assert "Menu" in guide["text"] and "/help" not in guide["text"]  # her page has no commands, but a Menu
     assert [(button["id"], button["title"][:2]) for button in consent["buttons"]] == [(CONSENT, MARK), ("G0:no", MARK)]
     spoken = [json.loads(request.content) for request in web.sarvam.asked("text-to-speech")]
     assert [(ask["language_code"], ask["output_audio_codec"]) for ask in spoken] == [(KANNADA, "mp3")] * 2
