@@ -15,8 +15,9 @@ language should read them before makers do:
   the bot's spend guard and the day's cap. The page's own words come last, to read with the rest: they are in
   the page's code (webchat_words.py), so their fixes go there.
 - `apply` saves the sheet's corrected column, all together or not at all. A correction must keep every number and
-  /command of the English as it is, be in the language's own letters, and fit a button (20 characters) when it
-  is one. The bot sends it from its next message on and makes its voice note once. No restart is needed.
+  /command of the English as it is, name no other /command, be in the language's own letters, and fit a button
+  (20 characters) when it is one. The bot sends it from its next message on and makes its voice note once. No
+  restart is needed. A sheet Excel saved with semicolons, as it does where a comma is the decimal mark, reads too.
 - `forget` drops Sarvam's kept translations into a language, so each is asked for again the next time it is sent:
   after Sarvam changes its translation model, say. The team's corrections stay, unless --corrections.
 
@@ -28,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import math
 import sys
 from collections import Counter
@@ -44,7 +46,7 @@ import httpx
 from angatlo.adapters.sarvam import MAX_SPEAK_CHARACTERS, SUPPORTED_LANGUAGES, SarvamClient
 from angatlo.agent.messages import MAX_TITLE, MESSAGES
 from angatlo.languages import script_language
-from angatlo.runtime.compose import COMMAND, DIGIT_RUN, ENGLISH, keeps_fixed
+from angatlo.runtime.compose import COMMAND, DIGIT_RUN, ENGLISH, added_commands, keeps_fixed
 from angatlo.runtime.phrases import FIXED_TEXTS, KeptPhrases
 from angatlo.runtime.ports import ServiceError
 from angatlo.runtime.spend import TRANSLATE_PAISE_PER_1000_CHARACTERS, GuardedVoice, SpendGuard
@@ -179,6 +181,9 @@ def _problem(name: str, language: str, made_from: str, words: str, seen: set[tup
         return f"it is too long to be spoken: {MAX_SPEAK_CHARACTERS:,} characters at most"
     if name.startswith(BUTTON) and len(words) > MAX_TITLE:
         return f"a button has room for {MAX_TITLE} characters, and this has {len(words)}"
+    added = added_commands(english, words)
+    if added:
+        return f"it names a command the English does not: {', '.join(added)}"
     if not keeps_fixed(english, words):
         return f"keep these exactly as the English has them: {', '.join(_kept_as_is(english))}"
     if script_language(words) != SCRIPT_OF.get(language, language):
@@ -300,11 +305,12 @@ def _apply(path: Path, database: Database, now: Clock) -> int:
 def _read(path: Path) -> list[dict[str, str | None]]:
     try:
         with path.open(encoding="utf-8-sig", newline="") as file:
-            reader = csv.DictReader(file)
-            missing = [column for column in NEEDED if column not in (reader.fieldnames or ())]
-            if missing:
-                raise SheetError(f"{path} is not a sheet made by `phrases sheet`: it has no {missing[0]} column.")
-            return list(reader)
+            text = file.read()
+        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=_delimiter(text))
+        missing = [column for column in NEEDED if column not in (reader.fieldnames or ())]
+        if missing:
+            raise SheetError(f"{path} is not a sheet made by `phrases sheet`: it has no {missing[0]} column.")
+        return list(reader)
     except UnicodeDecodeError:
         raise SheetError(f"{path} is not saved as CSV UTF-8. Open it, and save it again as "
                          "'CSV UTF-8 (Comma delimited)'.") from None
@@ -312,6 +318,13 @@ def _read(path: Path) -> list[dict[str, str | None]]:
         raise SheetError(f"{path} could not be read as a CSV file ({error}).") from None
     except OSError as error:
         raise SheetError(f"{path} could not be read ({type(error).__name__}).") from None
+
+
+def _delimiter(text: str) -> str:
+    """"," as `sheet` writes it, or ";" as Excel saves "CSV" where a comma is the decimal mark (code review, 4 Dec),
+    told apart by the header, as the graders' sheets are (evaluation.py)."""
+    header = text.partition("\n")[0]
+    return ";" if header.count(";") > header.count(",") else ","
 
 
 def _forget(language: str, corrections: bool, database: Database) -> int:

@@ -57,10 +57,18 @@ def _translate(text: str, language: str, translator: Translator) -> str | None:
 
 
 def keeps_fixed(original: str, translated: str) -> bool:
-    """Every number and every /command of the English came through translation as it was. The phrase cache
+    """Every number and every /command of the English came through translation whole, as often as the English has
+    it, and the translation names no /command of its own. "120" keeps no "20", nor "25" a "2" and a "5" (code
+    review, 4 Dec); she would type a command the English never named (security review, 4 Dec). The phrase cache
     keeps only such a translation (runtime/phrases.py)."""
-    lost_commands = Counter(COMMAND.findall(original)) - Counter(COMMAND.findall(translated))
-    return not lost_commands and all(run in translated for run in DIGIT_RUN.findall(original))
+    numbers = Counter(DIGIT_RUN.findall(original)) <= Counter(DIGIT_RUN.findall(translated))
+    commands = Counter(COMMAND.findall(original)) <= Counter(COMMAND.findall(translated))
+    return numbers and commands and not added_commands(original, translated)
+
+
+def added_commands(original: str, translated: str) -> list[str]:
+    """The /commands a translation names that its English does not, in order."""
+    return sorted(set(COMMAND.findall(translated)) - set(COMMAND.findall(original)))
 
 
 def _translated_title(button: OutgoingButton, language: str, translator: Translator) -> OutgoingButton:

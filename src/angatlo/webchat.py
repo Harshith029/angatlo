@@ -9,7 +9,8 @@ The tunnel makes these routes public, so each one keeps these rules:
   own, so a browser asks this site first before sending one from another site, and this site never says
   yes. Reads of her chat and her files are refused when the browser says another site asked for them.
 - Only the host names on the list are served, so a stranger's domain pointed at this laptop (DNS
-  rebinding) gets nothing.
+  rebinding) gets nothing. A Host header that is not plainly a name, with or without a port, is refused
+  first: the list's check reads only a name's start and end.
 - Limits for one network address (the tunnel's CF-Connecting-IP; for an IPv6 phone, its whole /64):
   messages and reads a minute, new chats an hour, uploaded bytes an hour and a day, and what its messages
   may cost on Sarvam in an hour. Each message is counted at that cost before the bot takes it, counted
@@ -42,6 +43,7 @@ A refused request gets {"error": code}, which her page reads: no_cookie (401), n
 bad_request (400), not_json (415), not_yet (409, she has not agreed), too_large (413), not_a_photo and
 not_a_voice_note (415), limited and her_uploads (429), full (507), busy (503) and not_found (404). A message
 taken gets {"line": id}, her line in her chat; 0 when there is none, because her chat was deleted since.
+Her page itself, refused over the limit, says so in words, in every language.
 """
 from __future__ import annotations
 
@@ -66,7 +68,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -100,6 +102,9 @@ JSON_SECONDS = 20.0  # for a typed message or a tap, at most 16 KB, to come in w
 MAX_BUTTON_ID, MAX_TITLE = 256, 100
 LOCAL_NAMES = ("127.0.0.1", "localhost")  # this laptop, over plain http
 DEFAULT_HOSTS = (*LOCAL_NAMES, "*.trycloudflare.com")  # and the quick tunnel's names, over https
+HOST_FORM = re.compile(r"[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*(?::[0-9]{1,5})?", re.IGNORECASE)  # a name, a port
+MAX_HOST = 253 + len(":65535")  # the longest name DNS allows, and a port
+PAGE_WAIT = "\n".join(WORDS[language]["wait"] for language in ORDER)  # her page refused over the limit: her language unknown
 HERE = Path(__file__).parent
 TEMPLATES = HERE / "templates"
 LOGO = HERE / "whatsapp_assets" / "angatlo-logo.svg"  # Angatlo's one logo, as on WhatsApp and the printed guide
@@ -216,7 +221,8 @@ def add_web_chat(app: FastAPI, setup: WebChatSetup, admit: Admit) -> None:
     """The chat's routes and rules on the bot's server, in web mode (server.create_app)."""
     routes = _Routes(setup, admit)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(setup.hosts))
-    app.add_middleware(_SafetyHeaders)  # added last, so it runs first: the host check's refusals carry them too
+    app.add_middleware(_WellFormedHost)  # added after the host check, so it runs before it
+    app.add_middleware(_SafetyHeaders)  # added last, so it runs first: the host checks' refusals carry them too
     app.add_exception_handler(_Refused, _refusal)
     app.add_exception_handler(Exception, _crashed)
     app.add_api_route("/", routes.page, methods=["GET"])
@@ -249,6 +255,8 @@ async def _refusal(request: Request, error: Exception) -> Response:
     refused = error if isinstance(error, _Refused) else _Refused(500, "error")
     LOG.log(logging.WARNING if refused.status >= 500 else logging.INFO, "web chat request refused",
             extra={"why": refused.code, "status": refused.status})
+    if refused.status == 429 and request.url.path == "/":  # her page itself: words she can read, not code
+        return PlainTextResponse(PAGE_WAIT, status_code=429)
     return JSONResponse({"error": refused.code}, status_code=refused.status)
 
 
@@ -523,7 +531,7 @@ class _Scan:
 
 def _scan(host: str) -> _Scan | None:
     """The QR code of her page's own address, at a public name only: a phone cannot open this laptop's names.
-    The host is one on the list, as the host check has passed."""
+    The host is plainly a name and one on the list, as the host checks have passed (add_web_chat)."""
     if not host or host.split(":")[0] in LOCAL_NAMES:
         return None
     return _scan_of(host)
@@ -553,6 +561,25 @@ class _Turns:
                 del self._held[maker]
             else:
                 self._held[maker] = (lock, users - 1)
+
+
+class _WellFormedHost:
+    """Refuses a Host header that is not plainly a name, with or without a port, before the host check reads it.
+    That check reads only what comes before the first ":" and the name's end, so "x.trycloudflare.com:@evil.example"
+    passed it, and her page then drew a QR code of an address elsewhere (security review, 4 Dec)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not _well_formed(Headers(scope=scope).get("host", "")):
+            await PlainTextResponse("Invalid host header", status_code=400)(scope, receive, send)
+            return
+        await self._app(scope, receive, send)
+
+
+def _well_formed(host: str) -> bool:
+    return len(host) <= MAX_HOST and HOST_FORM.fullmatch(host) is not None
 
 
 class _SafetyHeaders:

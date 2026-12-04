@@ -9,7 +9,7 @@ from angatlo.agent.events import Intent, Say
 from angatlo.agent.messages import GUIDE, GUIDE_WEB, LANGUAGE_HINTS, MESSAGES
 from angatlo.languages import script_language
 from angatlo.runtime.answers import RuleAnswerParser
-from angatlo.runtime.compose import compose
+from angatlo.runtime.compose import compose, keeps_fixed
 from angatlo.runtime.fakes import IdentityTranslator
 
 
@@ -47,6 +47,22 @@ def test_a_translation_that_changes_a_command_is_not_sent():
 
 def test_a_translation_that_keeps_every_number_and_command_is_sent():
     assert compose(Say(GUIDE), "kn-IN", Rewrites("Namaste", "ನಮಸ್ತೆ")).body.startswith("ನಮಸ್ತೆ")
+
+
+@pytest.mark.parametrize(("english", "translated"), [
+    ("Send 20 photos.", "ಕಳುಹಿಸಿ 120 ಫೋಟೋ."),
+    ("Send 2 and 5 photos.", "ಕಳುಹಿಸಿ 25 ಫೋಟೋ."),
+    ("Send 1 photo, then 1 more.", "1 ಫೋಟೋ ಕಳುಹಿಸಿ."),
+    ("Is this food vegetarian?", "ಇದು ಸಸ್ಯಾಹಾರಿ ಆಹಾರವೇ? /delete"),
+], ids=["changed-around-it", "run-together", "one-of-two", "a-command-added"])
+def test_a_translation_keeps_each_number_whole_and_names_no_command_of_its_own(english, translated):
+    """Code review, 4 Dec: "120" passed for "20", because the English number was found inside it. Security review,
+    4 Dec: a team correction could name a /command the English does not, which she would then type."""
+    assert not keeps_fixed(english, translated)
+
+
+def test_a_translation_may_put_the_numbers_in_its_own_order_and_add_one():
+    assert keeps_fixed("Send 2 photos, then wait 5 minutes.", "5 ನಿಮಿಷ ಕಾಯಿರಿ, ನಂತರ 2 ಫೋಟೋ ಕಳುಹಿಸಿ. ಹಂತ 1.")
 
 
 def test_the_guide_fits_one_sarvam_translation_and_one_whatsapp_message():

@@ -22,6 +22,7 @@ from angatlo.server import create_app
 from angatlo.settings import Settings
 from angatlo.webchat import (
     COOKIE,
+    DEFAULT_HOSTS,
     LOGO,
     PHOTO_PAISE,
     POLICY,
@@ -97,12 +98,12 @@ class Site:
     """The web chat as she reaches it from her phone."""
 
     def __init__(self, chat: WebChat, worker=None, limiter=None, limits: WebLimits = WebLimits(), bot=None,
-                 clock=None) -> None:
+                 clock=None, hosts: tuple[str, ...] = ("testserver", "127.0.0.1")) -> None:
         self.chat, self.bot, self.agreed, self.steps = chat, bot or Bot(chat), set(), {}
         timing = {"clock": clock} if clock else {}
         setup = WebChatSetup(chat, agreed=lambda maker: maker in self.agreed, clean_photo=resave,
                              step=lambda maker: self.steps.get(maker, NOT_STARTED),
-                             hosts=("testserver", "127.0.0.1"), limits=limits, **timing)
+                             hosts=hosts, limits=limits, **timing)
         self.app = create_app(Settings(sarvam_api_key="k"), self.bot, worker=worker or RunNow(), limiter=limiter,
                               web=setup)
         self.client = TestClient(self.app, base_url=SITE)
@@ -335,6 +336,25 @@ def test_a_host_name_not_on_the_list_gets_nothing(chat):
     client = Site(chat).client
     assert client.get("/", headers={"Host": "rebound.example"}).status_code == 400
     assert client.get("/chat/lines", headers={"Host": "rebound.example"}).status_code == 400
+
+
+@pytest.mark.parametrize("host", [
+    "x.trycloudflare.com:@evil.example",
+    "evil.example?.trycloudflare.com",
+    "evil.example#.trycloudflare.com",
+    "<b>.trycloudflare.com",
+    "a" * 2500 + ".trycloudflare.com",
+], ids=["at-sign", "query", "fragment", "markup", "too-long-for-a-qr-code"])
+def test_a_host_that_is_not_plainly_a_name_and_port_is_refused_before_the_page(chat, host):
+    """Security review, 4 Dec: Starlette's host check reads only what comes before the first ":" and the name's
+    ending, so these passed it. The page then drew a QR code of an address elsewhere, or failed on one too long."""
+    reply = Site(chat, hosts=DEFAULT_HOSTS).client.get("/", headers={"Host": host})
+    assert reply.status_code == 400 and 'class="scan"' not in reply.text
+
+
+def test_a_tunnel_name_still_gets_her_page_and_its_code(chat):
+    reply = Site(chat, hosts=DEFAULT_HOSTS).client.get("/", headers={"Host": "quiet-river.trycloudflare.com"})
+    assert reply.status_code == 200 and qr_svg("https://quiet-river.trycloudflare.com/") in reply.text
 
 
 def test_reads_of_her_chat_from_another_site_are_refused(chat):
@@ -704,6 +724,15 @@ def test_one_network_address_may_read_so_often_a_minute(chat):
     lines, file, page = site.client.get("/chat/lines"), site.client.get(line["file"]), site.client.get("/")
     assert (lines.status_code, lines.json(), file.status_code, page.status_code) == (429, {"error": "limited"}, 429, 429)
     assert site.client.get("/chat/lines", headers=ELSEWHERE).status_code == 200
+
+
+def test_over_the_limit_her_page_says_so_in_words_in_every_language(chat):
+    """Code review, 4 Dec: a page refused over the limit showed {"error": "limited"}, code she cannot read."""
+    site = Site(chat, limits=WebLimits(reads_per_minute=1))
+    assert site.client.get("/").status_code == 200
+    reply = site.client.get("/")
+    assert (reply.status_code, reply.headers["content-type"]) == (429, "text/plain; charset=utf-8")
+    assert reply.text.splitlines() == [WORDS[language]["wait"] for language in ORDER]
 
 
 def test_an_ipv4_address_written_the_ipv6_way_counts_as_itself(chat):

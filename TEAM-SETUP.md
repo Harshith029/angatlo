@@ -51,7 +51,7 @@ The bot writes its messages in English, and Sarvam translates them. One speaker 
    Use `kn-IN` for Kannada and `hi-IN` for Hindi. It writes `phrases-te-IN.csv` and says how many messages the bot has translated so far.
 2. An empty `sent_now` means the bot has not sent that message in this language yet. To see every message as the bot would send it, run the same line with `--fill` at the end. Sarvam then translates the rest first, within the day's cap: at most about ₹8 for a language, and the line says the exact amount before it starts.
 3. Open the sheet in Excel or Google Sheets. In each row, read `english` and `sent_now`. If `sent_now` is wrong or doesn't sound natural to a home food maker, write better words in `corrected`. Leave `corrected` empty when it reads well.
-   - Follow the `rules` column: keep every number and /command exactly as the English has them, and keep a button to 20 characters.
+   - Follow the `rules` column: keep every number and /command exactly as the English has them, add no other /command, and keep a button to 20 characters.
    - Write in the language's own letters, not in English letters.
    - Don't change the other columns.
    - The rows that start with `page:` are the chat page's own buttons and notices. Correct them the same way. They are part of the page's code, so send the sheet to Claude as well.

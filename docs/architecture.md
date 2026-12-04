@@ -310,7 +310,7 @@ The README's **Commands** table lists every command and what it costs. Three nee
   A test keeps the instructions at the bake-off's version, `bc1b6760dff1`, until then.
 - `python -m angatlo.cli.phrases`: the team's review of the bot's fixed messages in one language (`cli/phrases.py`):
   - `sheet LANGUAGE` writes a CSV for Excel or Google Sheets. Each row is a fixed message: its English, what the bot sends now, where that came from (the team, Sarvam, or not translated yet) and what a correction must keep. The page's own words come last, to read with them. With `--fill`, Sarvam first translates the messages not kept yet, through the spend guard and the day's cap.
-  - `apply FILE` saves the corrected column, all together or not at all. A correction must keep every number and /command of the English, be in the language's own letters, and fit a button (20 characters) when it is one. A row whose English has changed since the sheet was made is refused. The bot sends a correction from its next message on, with no restart.
+  - `apply FILE` saves the corrected column, all together or not at all. A correction must keep every number and /command of the English, each number whole ("120" does not keep "20"), name no other /command, be in the language's own letters, and fit a button (20 characters) when it is one. The bot holds Sarvam's translations to the same number and command rules, and sends the English when one fails them. A row whose English has changed since the sheet was made is refused. The bot sends a correction from its next message on, with no restart.
   - `forget LANGUAGE` drops Sarvam's kept translations into a language, so each is made again: after Sarvam changes its translation model, say. The team's corrections stay, unless `--corrections`.
 
 ### 4.7 Messages and languages
@@ -540,7 +540,7 @@ Idempotency means that doing a thing twice has the same effect as doing it once.
 - **Verify handshake.** `GET /webhook` echoes Meta's challenge only when the verify token matches.
 - **A small public surface.** Only the current channel's routes and `/health` go through the tunnel, and there are no API docs: `/webhook` in WhatsApp mode, or her page, its files and `/chat/*` in web mode (and `/p/{token}`, if built). The helper console and the trace pages stay on 127.0.0.1 ([section 11](#11-network-exposure-the-127001-only-routes)).
 - **The web chat's rules** ([ADR 0004](adr/0004-web-chat-channel.md), `webchat.py`):
-  - Only the listed host names are served (127.0.0.1, localhost, `*.trycloudflare.com` and `ANGATLO_PUBLIC_HOST`), against DNS rebinding.
+  - Only the listed host names are served (127.0.0.1, localhost, `*.trycloudflare.com` and `ANGATLO_PUBLIC_HOST`), against DNS rebinding. A Host header that is not plainly a name, with or without a port, is refused before that check, which reads only a name's start and end (security review, 4 Dec).
   - She is known by a random secret in an HttpOnly, Secure cookie. Only a hash of it is kept.
   - Every POST must come from her own page: the Origin must match the Host, Sec-Fetch-Site must say same-origin when the browser sends it, and uploads carry a header of their own.
   - Photos and voice notes are taken only after she agrees. A file's type comes from its first bytes, and each photo is saved again from its pixels alone.

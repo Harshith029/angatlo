@@ -83,15 +83,15 @@ def by_name(rows) -> dict[str, dict[str, str]]:
     return {row["message"]: row for row in rows}
 
 
-def write(path, rows) -> None:
-    """A sheet as Excel saves one as "CSV UTF-8"."""
+def write(path, rows, delimiter: str = ",") -> None:
+    """A sheet as Excel saves one as "CSV UTF-8": with semicolons where a comma is the decimal mark."""
     with path.open("w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
+        writer = csv.DictWriter(file, fieldnames=COLUMNS, delimiter=delimiter)
         writer.writeheader()
         writer.writerows(rows)
 
 
-def reviewed(db, changes: dict[str, str], edit=None):
+def reviewed(db, changes: dict[str, str], edit=None, delimiter: str = ","):
     """The sheet as a reviewer saves it: each of `changes` in the corrected column; `edit` changes rows more."""
     rows = sheet(db)
     for row in rows:
@@ -99,7 +99,7 @@ def reviewed(db, changes: dict[str, str], edit=None):
     if edit is not None:
         edit(rows)
     path = db.parent / "reviewed.csv"
-    write(path, rows)
+    write(path, rows, delimiter)
     return path
 
 
@@ -183,7 +183,10 @@ def test_a_reviewed_sheet_is_saved_and_the_bot_sends_the_teams_words(db, capsys)
     ("ask_veg", "Is it veg?", "it is not in Kannada letters"),
     ("ask_veg", "?? ???????? ????????", "it has question marks where its letters were: save the sheet as CSV UTF-8"),
     ("btn_new_batch", "ಹೊಸ ಬ್ಯಾಚ್ ಈಗಲೇ ಆರಂಭಿಸಿ", "a button has room for 20 characters, and this has 23"),
-], ids=["lost-command", "kannada-digits", "telugu-letters", "english", "saved-without-utf8", "button-too-long"])
+    ("ask_net_qty", "ಒಂದು ಪ್ಯಾಕ್‌ನಲ್ಲಿ ಎಷ್ಟು ಇದೆ? ಉದಾಹರಣೆಗೆ: 2000 ಗ್ರಾಂ.", "keep these exactly as the English has them: 200"),
+    ("ask_veg", f"{VEG} /delete", "it names a command the English does not: /delete"),
+], ids=["lost-command", "kannada-digits", "telugu-letters", "english", "saved-without-utf8", "button-too-long",
+        "number-changed", "command-added"])
 def test_a_sheet_with_one_bad_correction_saves_nothing_and_names_its_row(db, capsys, name, words, problem):
     path = reviewed(db, {"ask_shelf_days": SHELF_BETTER, name: words})
     assert run("apply", str(path), "--db", str(db)) == 1
@@ -224,6 +227,21 @@ def test_a_row_edited_outside_its_corrected_column_is_refused(db, capsys, edit, 
         assert store.correction(MESSAGES["ask_veg"], KANNADA) is None
     finally:
         database.close()
+
+
+def test_a_sheet_excel_saved_with_semicolons_is_read_as_well(db, capsys):
+    """Code review, 4 Dec: Excel saves "CSV" with semicolons where a comma is the decimal mark, and apply then
+    found no language column. The accuracy run's sheets are read the same way (evaluation.py)."""
+    path = reviewed(db, {"ask_veg": VEG}, delimiter=";")
+    assert run("apply", str(path), "--db", str(db)) == 0
+    assert "Saved 1 correction, in Kannada." in capsys.readouterr().out
+
+
+def test_no_two_fixed_messages_share_their_english():
+    """A correction is kept by its English, so two messages with one English would share it, and a button's
+    20-character check would not see the other row's words (code review, 4 Dec)."""
+    english = [MESSAGES[name] for name in FIXED]
+    assert len(set(english)) == len(english)
 
 
 def test_a_sheet_with_nothing_corrected_saves_nothing(db, capsys):
