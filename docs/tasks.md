@@ -104,11 +104,16 @@
 
 ### Claude builds
 
-- [ ] Accuracy run on the 15 held-out labels, with the prompt frozen: `python -m angatlo.cli.evaluate` writes `docs/eval-report.md`
+- [x] The accuracy run's command. Built 4 Dec: `python -m angatlo.cli.evaluate FOLDER --frozen VERSION` writes `docs/eval-report.md` (TEAM-SETUP.md, section 11). It runs only when:
+  - every held-out label is fully graded;
+  - the prompt is still at the version the bake-off chose.
 - [x] The ₹ per case report. Done 4 Dec: `python -m angatlo.cli.cost_report` wrote `docs/cost-report.md` from the bot's database.
 
 ### Team does
 
+- [ ] Run the accuracy test on the 15 held-out labels, once every grade is settled: `py -3.11 -m angatlo.cli.evaluate C:\angatlo-labels\heldout --frozen bc1b6760dff1` (TEAM-SETUP.md, section 11).
+  - It costs about ₹2 a photo, about ₹90 for 15 labels of 3 photos.
+  - Like the bake-off, it is not counted in the bot's daily cap.
 - [ ] Write up the test findings
 
 ## 10 Dec: judging-ready
@@ -149,8 +154,12 @@ These come from the plan's verification section.
 - [ ] **Contract tests:** each adapter against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test. WhatsApp and Sarvam were done on 29 Nov.
 - [ ] **ONDC:** the frozen envelope passes the dockerised official validator, and the test suite runs the in-house check against it.
 - [ ] **Golden conversation:** the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check) runs on fakes in CI.
-- [ ] **Live smoke test:** `python -m angatlo.cli.smoke` sends real Sarvam, label reader and WhatsApp calls to the test number.
-- [ ] **Accuracy:** `python -m angatlo.cli.evaluate` runs the frozen prompt on the held-out labels and writes `docs/eval-report.md`, with the false-pass rate and per-item agreement.
+- [x] **Live smoke test:** `python -m angatlo.cli.smoke` makes one real call to each paid Sarvam service, through the bot's spend guard: it translates, speaks, hears and reads a test label. Built 4 Dec; its first live run passed all four checks for ₹2.41. One message from a phone checks WhatsApp.
+- [ ] **Accuracy:** `python -m angatlo.cli.evaluate` runs the frozen prompt on the held-out labels and writes `docs/eval-report.md` with:
+  - the false-pass rate and its 95% range;
+  - per-item agreement.
+
+  Built 4 Dec; the team runs it on 9 Dec.
 - [ ] **End to end:** a real phone completes the demo flow, `/trace/{case}` shows each step, and `/helper` resolves the handoff.
 
 ## Decisions still open

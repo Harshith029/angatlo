@@ -165,7 +165,7 @@ def _setups(keys: ReaderKeys) -> dict[str, str]:
 
 
 def _template(folder: Path) -> int:
-    labels, refused = _label_folders(folder)
+    labels, refused = label_folders(folder)
     for name in refused:
         print(f"the folder {name} was left out: {_REFUSED_WHY}")
     if not labels:
@@ -184,18 +184,18 @@ def _template(folder: Path) -> int:
 
 def _run(folder: Path, factories: Mapping[str, ReaderFactory], fresh: bool, setups: Mapping[str, str]) -> int:
     try:
-        products = read_label_sheet(_text(folder / LABELS_FILE))
-        graded = read_grade_sheet(_text(folder / GRADES_FILE))
+        products = read_label_sheet(sheet_text(folder / LABELS_FILE))
+        graded = read_grade_sheet(sheet_text(folder / GRADES_FILE))
     except OSError:
         return _fail(f"{LABELS_FILE} and {GRADES_FILE} are needed in {folder}; run the template command first")
     except csv.Error as error:
         return _fail(f"a sheet in {folder} is not plain CSV ({error}); save it again as CSV")
-    folders, refused = _label_folders(folder)
+    folders, refused = label_folders(folder)
     labels = [label for label in folders if label in products.products]
     _warn(folder, factories)
-    outcomes = [_read_all(name, factory, folder, labels, products.products, graded, fresh, setups.get(name, ""))
+    outcomes = [read_all(name, factory, folder, labels, products.products, graded, fresh, setups.get(name, ""))
                 for name, factory in factories.items()]
-    report = _report(outcomes, labels, graded, _mismatches(folders, refused, products, graded))
+    report = _report(outcomes, labels, graded, mismatches(folders, refused, products, graded))
     (folder / REPORT_FILE).write_text(report, encoding="utf-8")
     print(report)
     return 0
@@ -208,7 +208,7 @@ def _warn(folder: Path, factories: Mapping[str, ReaderFactory]) -> None:
         print(ONEDRIVE_WARNING)
 
 
-def _read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[str],
+def read_all(name: str, factory: ReaderFactory, folder: Path, labels: Sequence[str],
               products: Mapping[str, Product], graded: GradeSheet, fresh: bool, setup: str) -> Outcome:
     path = folder / f"readings-{name}.json"
     from_reply = FROM_REPLY.get(name)
@@ -421,7 +421,7 @@ def _not_scored(graded: GradeSheet, notes: Sequence[str]) -> list[str]:
     return lines
 
 
-def _mismatches(folders: Sequence[str], refused: Sequence[str], products: LabelSheet, graded: GradeSheet) -> list[str]:
+def mismatches(folders: Sequence[str], refused: Sequence[str], products: LabelSheet, graded: GradeSheet) -> list[str]:
     """Everything that keeps a label or a row out of the score, so nothing vanishes silently."""
     in_sheet = set(products.products)
     graded_keys = {*graded.grades, *graded.unsettled, *graded.ungraded}
@@ -443,7 +443,7 @@ _REFUSED_WHY = ("a link, or a name that starts with =, +, - or @ or holds contro
                 "which a spreadsheet could run as a formula")
 
 
-def _label_folders(folder: Path) -> tuple[list[str], list[str]]:
+def label_folders(folder: Path) -> tuple[list[str], list[str]]:
     """The label subfolders in name order, and the ones refused (links, and unsafe names)."""
     labels: list[str] = []
     refused: list[str] = []
@@ -457,7 +457,7 @@ def _label_folders(folder: Path) -> tuple[list[str], list[str]]:
     return labels, refused
 
 
-def _text(path: Path) -> str:
+def sheet_text(path: Path) -> str:
     """A sheet as text: UTF-8 as the template wrote it, or the cp1252 that Excel may save instead."""
     data = path.read_bytes()
     try:

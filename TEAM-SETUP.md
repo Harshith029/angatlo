@@ -81,9 +81,16 @@ Meta restricted the Angatlo WhatsApp business on 2 December, so makers now chat 
 
 1. In `.env`, leave `ANGATLO_CHANNEL` empty, or set it to `web`. The WhatsApp values are not needed.
 2. Check the keys: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.check`. In web mode it checks Sarvam only and says WhatsApp is off.
-3. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
-4. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
-5. Send makers the `https://….trycloudflare.com` address it prints. On this laptop the page is also at http://127.0.0.1:8000 (or 8010).
+3. Before each live session, run the smoke test: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.smoke`. It makes one real call to each Sarvam service the bot uses and prints ok or FAILED for each, with the reason:
+   - translation into Telugu;
+   - speech;
+   - hearing a voice note;
+   - reading a test label.
+
+   It costs about ₹2.40, counted in the day's cap. Fix anything that fails before makers arrive.
+4. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
+5. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
+6. Send makers the `https://….trycloudflare.com` address it prints. On this laptop the page is also at http://127.0.0.1:8000 (or 8010).
 
 What she sees:
 - Angatlo's logo and four big buttons, one per language: ಕನ್ನಡ, తెలుగు, हिन्दी and English. Each starts the chat in that language.
@@ -108,3 +115,25 @@ Good to know:
 - **Her photos** are saved again without their hidden data, such as the phone's name and the GPS position of her kitchen.
 - **Delete my data** removes her case, her chat and her files. Only the goodbye stays on her screen.
 - **Spending.** Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language and then reused, so only the first chat in each language pays for them. A full case costs about ₹10 to ₹15 of Sarvam. Raising `SARVAM_DAILY_RUPEES` for the user-test days is the team leader's decision. If the console's spend keeps rising while nobody is testing, someone else may have the link: close the tunnel and start a new one. Every maker then starts over, but her case stays in the console.
+
+## 11. The accuracy run (9 December)
+This gives the number we publish: how often Angatlo calls a label item fine when the graders found it missing or unclear (the false-pass rate). It runs once, on the 15 held-out labels, after they are graded as in section 5.
+
+1. Check that every item of every held-out label has one grade: `grader_a` and `grader_b` match, or `agreed` is filled in.
+2. In PowerShell, from the `angatlo` folder, run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.evaluate C:\angatlo-labels\heldout --frozen bc1b6760dff1`. Give the folder that holds the held-out label folders. `bc1b6760dff1` is the version of the reader's instructions that the bake-off report of 1 December names. The run must use those instructions, never ones changed after seeing these labels.
+3. Before any photo is sent, it stops and says why if:
+   - a grade is missing;
+   - the graders disagree and `agreed` is empty;
+   - a label folder has no row in the sheets;
+   - the instructions changed since the bake-off.
+
+   Fix the sheet and run it again. Nothing is read until everything is ready.
+4. It reads only with Sarvam's reader, which won the bake-off. It costs about ₹2 a photo, about ₹90 for 15 labels of 3 photos. Like the bake-off, it is not counted in the bot's daily cap. Each reading is saved in the folder, so after a crash or Ctrl+C, running it again reads only the labels not yet read.
+5. It writes `docs/eval-report.md` and prints it:
+   - the false-pass rate and its 95% range;
+   - the false alarms and how often Angatlo and the graders agree;
+   - the same three numbers for each label item;
+   - every false pass;
+   - each label that could not be read.
+
+   Put the report in the submission as it is. With only 15 labels the range is wide, and the report says so.

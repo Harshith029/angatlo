@@ -285,8 +285,26 @@ Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
 
 ### 4.6 Command-line tools
 
-- `python -m angatlo.cli.smoke`: the live smoke test. It sends real Sarvam, label reader and WhatsApp calls to the test number.
-- `python -m angatlo.cli.evaluate`: runs the frozen prompt on the held-out labels, and writes `docs/eval-report.md` with the false-pass rate and per-item agreement.
+- `python -m angatlo.cli.smoke`: the live smoke test, run before each live session. It makes one real call to each paid Sarvam service the bot uses, and says which works and how long it took:
+  - translate an English sentence into Telugu;
+  - speak Telugu, as mp3 for the web chat or Ogg Opus for WhatsApp;
+  - hear that voice back;
+  - read a test label it draws, with the time on it, so Document AI reads it fresh.
+
+  Its calls go through the bot's own spend guard and ledger, so its cost (about ₹2.40) counts toward the day's cap. It never calls WhatsApp: in WhatsApp mode, only one message from a phone proves that Meta delivers the replies. Its first live run, on 4 Dec, passed all four checks for ₹2.41.
+- `python -m angatlo.cli.evaluate FOLDER --frozen VERSION`: the 9 Dec accuracy run (`cli/evaluate.py`). Sarvam's reader reads the held-out labels, which are laid out as for the bake-off. Its instructions stay frozen at `VERSION`, the version the bake-off report names. Before any photo is sent, it refuses to run if:
+  - the instructions changed since the bake-off;
+  - an item has no settled grade;
+  - a label folder has no row in the sheets.
+
+  It writes `docs/eval-report.md` with:
+  - the false-pass rate and its 95% range (Wilson's score interval);
+  - the false alarms and the agreement;
+  - the same three numbers for each label item;
+  - every false pass;
+  - each label that could not be read.
+
+  A test keeps the instructions at the bake-off's version, `bc1b6760dff1`, until then.
 
 ### 4.7 Messages and languages
 
@@ -546,7 +564,7 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 - **Trace page.** `/trace/{case}` shows every step the agent took, from the `audit` table: what came in, the change of state, and the commands.
 - **Cost.** The `Meter` port writes a `usage` row for each paid call, so the cost per case comes from real usage.
 - **Work queues.** The `outbox` and `handoffs` tables show what is pending, what failed, and what waits for a helper.
-- **Smoke test.** `python -m angatlo.cli.smoke` checks the real outside services.
+- **Smoke test.** `python -m angatlo.cli.smoke` makes one real call to each paid Sarvam service, through the spend guard, and says which works.
 - **Accuracy report.** `python -m angatlo.cli.evaluate` writes `docs/eval-report.md`.
 
 ## 11. Network exposure: the 127.0.0.1-only routes
@@ -574,7 +592,7 @@ Each layer has its own kind of test. Fakes stand in for every port, so most test
 | The whole conversation | The golden conversation: the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check), on fakes | In CI |
 | The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete (`tests/test_webchat_*.py`, `tests/test_phrases.py`, `tests/test_console_web.py`) | In CI |
 | The chat page | Headless Edge at phone and laptop size, with a fake microphone: starting in Kannada, a photo turned the right way up without its hidden data, a voice note, typing, the label to print, and delete. Any console error (a refused Content-Security-Policy is one), script error or failed answer fails the test (`tests/test_webchat_page.py`) | On the machine: `pytest -m render` |
-| Real services | The live smoke test, `python -m angatlo.cli.smoke` | On the machine, with real keys |
+| Real Sarvam services | The live smoke test, `python -m angatlo.cli.smoke`: translation, speech, hearing and a label read. Its tests use a stand-in for Sarvam (`tests/test_smoke_cli.py`) | On the machine, with real keys, before each live session |
 | Label reader accuracy | `python -m angatlo.cli.evaluate` on the held-out labels, written to `docs/eval-report.md` | On the machine, on 9 Dec |
 | End to end | A real phone completes the demo flow. `/trace/{case}` shows each step, and `/helper` resolves the handoff. | A real phone |
 
