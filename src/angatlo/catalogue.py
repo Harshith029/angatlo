@@ -38,7 +38,11 @@ FULFILLMENT_ID = "F1"
 DELIVERY = "Delivery"
 TIMING = "timing"
 ALL_TIMINGS = "All"  # one timing for taking orders and for delivery
-PAN_INDIA = (("type", "12"), ("val", COUNTRY), ("unit", "country"))  # serviceability type 12
+SERVICEABILITY = "serviceability"
+ALL_INDIA_TYPE, ALL_INDIA_UNIT = "12", "country"
+PAN_INDIA = (("type", ALL_INDIA_TYPE), ("val", COUNTRY), ("unit", ALL_INDIA_UNIT))  # serviceability type 12
+PIN_CODES_TYPE, PIN_CODES_UNIT = "11", "pincode"  # serviceability type 11, "intercity": a list of PIN codes
+SERVICEABILITY_ENTRIES = 5  # location, category, type, val and unit: the validator wants exactly these
 TIME_TO_SHIP = "@ondc/org/time_to_ship"
 RETURN_WINDOW = "@ondc/org/return_window"
 MIN_PRICE_RUPEES = Decimal("1")
@@ -226,7 +230,7 @@ class OrderTerms:
 
 @dataclass(frozen=True)
 class Shop:
-    """Her shop: one ONDC provider with one location, shipping across India."""
+    """Her shop: one ONDC provider with one location. Where it delivers is the catalogue's area."""
 
     provider_id: str
     name: str
@@ -292,12 +296,34 @@ class CatalogueItem:
 
 
 @dataclass(frozen=True)
+class ServiceArea:
+    """Where her shop delivers: all of India (ONDC serviceability type 12) when pin_codes is None; otherwise
+    ONDC's type 11, her PIN codes written as "522001-522003,522005" (areas.pin_ranges). An empty list is
+    refused, never read as all of India, so a slip can only narrow her listing, never widen it."""
+
+    pin_codes: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.pin_codes is not None and not self.pin_codes.strip():
+            raise ValueError("a delivery area by PIN code needs at least one PIN code")
+
+    def entries(self) -> tuple[tuple[str, str], ...]:
+        if self.pin_codes is None:
+            return PAN_INDIA
+        return (("type", PIN_CODES_TYPE), ("val", self.pin_codes), ("unit", PIN_CODES_UNIT))
+
+
+ALL_INDIA = ServiceArea()
+
+
+@dataclass(frozen=True)
 class Catalogue:
-    """Who publishes, whose shop, and which products: everything build_on_search needs from Angatlo."""
+    """Who publishes, whose shop, which products, and where they go: everything build_on_search needs."""
 
     seller_app: SellerApp
     shop: Shop
     items: tuple[CatalogueItem, ...]
+    area: ServiceArea = ALL_INDIA
 
 
 @dataclass(frozen=True)
@@ -332,7 +358,7 @@ def build_on_search(catalogue: Catalogue, search: SearchRequest, responded_at: d
         "context": _context(catalogue.seller_app, search, stamp),
         "message": {"catalog": {
             "bpp/descriptor": _seller_app_descriptor(catalogue.seller_app),
-            "bpp/providers": [_provider(catalogue.shop, catalogue.items, stamp)],
+            "bpp/providers": [_provider(catalogue.shop, catalogue.items, catalogue.area, stamp)],
         }},
     }
 
@@ -366,7 +392,7 @@ def _seller_app_descriptor(app: SellerApp) -> dict[str, Any]:
     }
 
 
-def _provider(shop: Shop, items: tuple[CatalogueItem, ...], stamp: str) -> dict[str, Any]:
+def _provider(shop: Shop, items: tuple[CatalogueItem, ...], area: ServiceArea, stamp: str) -> dict[str, Any]:
     group_ids = tuple(f"V{number}" for number in range(1, len(items) + 1))
     return {
         "id": shop.provider_id,
@@ -379,7 +405,7 @@ def _provider(shop: Shop, items: tuple[CatalogueItem, ...], stamp: str) -> dict[
         "locations": [_location(shop, stamp)],
         "categories": [_variant_group(group_id, item) for group_id, item in zip(group_ids, items, strict=True)],
         "items": [_item(item, group_id, shop.terms, stamp) for group_id, item in zip(group_ids, items, strict=True)],
-        "tags": [*_serviceability(items), _timing(shop.hours)],
+        "tags": [*_serviceability(items, area), _timing(shop.hours)],
     }
 
 
@@ -406,10 +432,10 @@ def _variant_group(group_id: str, item: CatalogueItem) -> dict[str, Any]:
     }
 
 
-def _serviceability(items: tuple[CatalogueItem, ...]) -> list[dict[str, Any]]:
-    """One construct per item category, as the validator counts them."""
+def _serviceability(items: tuple[CatalogueItem, ...], area: ServiceArea) -> list[dict[str, Any]]:
+    """One construct per item category, as the validator counts them, each with the shop's area."""
     categories = dict.fromkeys(item.category_id for item in items)
-    return [_tag("serviceability", (("location", LOCATION_ID), ("category", category), *PAN_INDIA))
+    return [_tag(SERVICEABILITY, (("location", LOCATION_ID), ("category", category), *area.entries()))
             for category in categories]
 
 
@@ -512,7 +538,8 @@ def _context_issues(context: Mapping[str, Any]) -> Iterator[Issue]:
 
 
 def _provider_issues(path: str, provider: Mapping[str, Any]) -> Iterator[Issue]:
-    shop_issues = (*_location_issues(provider), *_contact_issues(provider), *_timing_issues(provider))
+    shop_issues = (*_location_issues(provider), *_contact_issues(provider), *_timing_issues(provider),
+                   *_serviceability_issues(provider))
     yield from _prefixed(path, shop_issues)
     items = provider.get("items") or []
     if not items:
@@ -542,6 +569,39 @@ def _contact_issues(provider: Mapping[str, Any]) -> Iterator[Issue]:
                         "Give the shop phone as 10 digits, without +91 or spaces.", ONDC_VALIDATOR)
         if not EMAIL_FORMAT.fullmatch(str(contact.get("email") or "")):
             yield Issue(f"fulfillments[{index}].contact.email", "Add the shop's email address.", ONDC_VALIDATOR)
+
+
+def _serviceability_issues(provider: Mapping[str, Any]) -> Iterator[Issue]:
+    """The validator's rules for where a shop delivers (utils/Retail/Search/on_search.ts): one construct for
+    each item category, each naming this shop's location and one of its categories, with an area Angatlo
+    sends: all of India (type 12) or her PIN codes (type 11)."""
+    locations = {str(location.get("id")) for location in provider.get("locations") or []}
+    categories = {str(item.get("category_id")) for item in provider.get("items") or []}
+    found = [(index, tag) for index, tag in enumerate(provider.get("tags") or []) if tag.get("code") == SERVICEABILITY]
+    if len(found) != len(categories):
+        yield Issue("tags", "Give one delivery area for each product category.", ONDC_VALIDATOR)
+    for index, tag in found:
+        values = _tag_values(tag)
+        if (len(tag.get("list") or []) != SERVICEABILITY_ENTRIES or values.get("location") not in locations
+                or values.get("category") not in categories):
+            yield Issue(f"tags[{index}]", "Name the shop's location and the product's category in its delivery "
+                                          "area.", ONDC_VALIDATOR)
+        yield from _prefixed(f"tags[{index}]", _area_issues(values))
+
+
+def _area_issues(values: Mapping[str, str]) -> Iterator[Issue]:
+    kind, value, unit = values.get("type"), values.get("val", ""), values.get("unit")
+    if kind == PIN_CODES_TYPE:
+        codes = re.split(r"[,-]", value)
+        if unit != PIN_CODES_UNIT or not value or not all(PIN_CODE.fullmatch(code) for code in codes):
+            yield Issue("val", "List her PIN codes as 6-digit codes or ranges, such as 522001-522003,522005.",
+                        ONDC_VALIDATOR)
+    elif kind == ALL_INDIA_TYPE:
+        if (value, unit) != (COUNTRY, ALL_INDIA_UNIT):
+            yield Issue("val", "All of India is written as IND, with the unit country.", ONDC_VALIDATOR)
+    else:
+        yield Issue("type", "Angatlo lists a shop for all of India (type 12) or for her PIN codes (type 11).",
+                    ANGATLO_RULES)
 
 
 def _timing_issues(provider: Mapping[str, Any]) -> Iterator[Issue]:

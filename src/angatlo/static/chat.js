@@ -1,0 +1,711 @@
+/* Angatlo's chat page (webchat.py serves it).
+   Her messages go out one at a time, in order, each with an id of its own: one sent again after a dropped
+   connection keeps its id, so the server shows it once. Her chat comes back by asking the server for the lines
+   after the last one shown: every 2 seconds for a minute after she sends something, then every 10, and not
+   at all while the page is hidden. Everything goes onto the page as text, never as markup. */
+(() => {
+  "use strict";
+
+  const PAGE = JSON.parse(document.getElementById("page-data").textContent);
+  const LIMITS = PAGE.limits;
+  const ENGLISH = "en-IN";
+  const QUICK_MS = 2000;
+  const QUICK_FOR_MS = 60000;
+  const SLOW_MS = 10000;
+  const NOTICE_MS = 7000;
+  // A photo's longer side: 3072 keeps a small nutrition table readable (at 2048 it was not, live run, 4 Dec);
+  // 2048, as WhatsApp sends a photo, for one too detailed to fit LIMITS.photo at 3072.
+  const PHOTO_SIDES = [3072, 2048];
+  const PHOTO_QUALITY = 0.85;
+  const NEAR_BOTTOM_PX = 160;
+  const COUNTER_FROM = 100; // the counter shows once she has fewer letters left than this
+  const LANGUAGE_KEY = "angatlo-language";
+  const RELOADED_KEY = "angatlo-reloaded";
+  const SIDES = ["her", "angatlo", "helper"];
+  const MEDIA = /^\/chat\/media\/[A-Za-z0-9_-]+$/;
+  const COMMANDS = { "/start": "start", "/help": "help", "/helper": "helper", "/delete": "delete" };
+  const VOICE_TYPES = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
+
+  const $ = (id) => document.getElementById(id);
+  const view = {
+    chat: $("chat"), log: $("log"), outbox: $("outbox"), welcome: $("welcome"), status: $("status"),
+    notice: $("notice"), tools: $("tools"), recording: $("recording"), stop: $("stop"), write: $("write"),
+    text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"),
+    camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"),
+  };
+  const state = {
+    language: chosenLanguage(),
+    first: undefined, // her chat's first line at the last read: null while it is empty, undefined before a read
+    last: 0, // the last line shown
+    agreed: false, // whether she has agreed to start, which shows her the camera and the mic
+    quickUntil: 0,
+    timer: 0,
+    reading: false,
+    sending: false,
+    outbox: [], // her messages not yet read back from the server, oldest first
+    take: null, // the voice note being recorded
+    noticeTimer: 0,
+    pinned: true, // she is at the end of her chat, so new lines, and a smaller chat area, keep the end in view
+  };
+
+  // ---------- the page's words, in her language ----------
+
+  function word(key, blanks = {}) {
+    const words = PAGE.words[state.language] || PAGE.words[ENGLISH];
+    let text = words[key] || PAGE.words[ENGLISH][key] || "";
+    for (const [name, value] of Object.entries({ limit: LIMITS.text, ...blanks })) {
+      text = text.split(`{${name}}`).join(String(value));
+    }
+    return text;
+  }
+
+  function wordInto(node, key) {
+    node.dataset.word = key; // so it changes with the page's language
+    node.textContent = word(key);
+    return node;
+  }
+
+  function showWords() {
+    document.documentElement.lang = state.language.slice(0, 2);
+    document.querySelectorAll("[data-word]").forEach((node) => { node.textContent = word(node.dataset.word); });
+    document.querySelectorAll("[data-word-label]").forEach((node) => {
+      node.setAttribute("aria-label", word(node.dataset.wordLabel));
+    });
+    document.querySelectorAll("[data-word-alt]").forEach((node) => { node.alt = word(node.dataset.wordAlt); });
+    document.querySelectorAll(".time[data-at]").forEach((stamp) => { stamp.textContent = timeOf(stamp.dataset.at); });
+    document.querySelectorAll("[data-page-language]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.pageLanguage === state.language));
+    });
+    view.text.placeholder = word("type_here");
+    view.text.setAttribute("aria-label", word("type_here"));
+    view.send.setAttribute("aria-label", word("send"));
+    if (state.take) showSecondsLeft();
+  }
+
+  function chosenLanguage() {
+    const kept = remembered(LANGUAGE_KEY);
+    if (PAGE.order.includes(kept)) return kept;
+    const wanted = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
+    for (const tag of wanted) {
+      const found = PAGE.order.find((code) => code.slice(0, 2) === String(tag).slice(0, 2).toLowerCase());
+      if (found) return found;
+    }
+    return ENGLISH;
+  }
+
+  function useLanguage(code) {
+    if (!PAGE.order.includes(code)) return;
+    state.language = code;
+    remember(LANGUAGE_KEY, code);
+    showWords();
+  }
+
+  function remembered(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function remember(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (error) {
+      // a private window keeps nothing: the page still works
+    }
+  }
+
+  // ---------- her chat, read back from the server ----------
+
+  async function read() {
+    if (state.reading || state.sending) return; // a send reads when it is done
+    state.reading = true;
+    clearTimeout(state.timer);
+    let reloading = false;
+    try {
+      for (;;) {
+        const answer = await fetch(`/chat/lines?after=${state.last}`, { cache: "no-store" });
+        if (answer.status === 401) {
+          reloading = reloadOnce();
+          if (!reloading) showOnline(false);
+          return;
+        }
+        if (!answer.ok) throw new Error(`lines: ${answer.status}`);
+        const chat = await answer.json();
+        if (state.first !== undefined && state.first !== null && chat.first !== state.first) {
+          forgetChat(); // her data was deleted, so what the page showed goes too
+          continue;
+        }
+        state.first = chat.first;
+        showLines(chat.lines);
+        showAgreed(chat.agreed);
+        showStep(chat.step);
+        if (!chat.more) break;
+      }
+      showOnline(true);
+      forgetReload();
+    } catch (error) {
+      showOnline(false);
+    } finally {
+      state.reading = false;
+      if (!reloading) {
+        if (nextToSend()) pump(); else wait();
+      }
+    }
+  }
+
+  function wait() {
+    clearTimeout(state.timer);
+    if (document.hidden) return;
+    state.timer = setTimeout(read, Date.now() < state.quickUntil ? QUICK_MS : SLOW_MS);
+  }
+
+  function showLines(lines) {
+    for (const line of lines) {
+      if (line.id <= state.last) continue;
+      const mine = state.outbox.find((item) => item.line === line.id);
+      if (mine) dropFromOutbox(mine); // her own message, now read back
+      view.log.append(drawLine(line));
+      state.last = line.id;
+    }
+    showWelcome();
+    settleChips();
+    if (lines.length && state.pinned) scrollDown();
+  }
+
+  function forgetChat() {
+    view.log.replaceChildren();
+    state.first = undefined;
+    state.last = 0;
+    state.outbox.filter((item) => item.line !== null).forEach(dropFromOutbox); // they were in the deleted chat
+  }
+
+  function showWelcome() {
+    view.welcome.hidden = !(state.first === null && !view.log.children.length && !state.outbox.length);
+  }
+
+  function showAgreed(agreed) {
+    state.agreed = Boolean(agreed);
+    view.tools.hidden = !state.agreed || state.take !== null;
+  }
+
+  function showStep(step) {
+    // the step her case is on, 1 to 4, and 5 once all four are done (agent/progress.py); 0 hides the bar
+    const now = Number.isInteger(step) ? step : 0;
+    view.steps.hidden = now < 1;
+    view.steps.querySelectorAll("[data-step]").forEach((item) => {
+      const number = Number(item.dataset.step);
+      item.classList.toggle("done", number < now);
+      if (number === now) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    });
+  }
+
+  function showOnline(online) {
+    wordInto(view.status, online ? "subtitle" : "offline");
+    view.status.classList.toggle("offline", !online);
+  }
+
+  function reloadOnce() {
+    // her cookie is gone (it lasts 30 days from her last visit): the page brings a new one, once
+    try {
+      if (sessionStorage.getItem(RELOADED_KEY)) return false;
+      sessionStorage.setItem(RELOADED_KEY, "1");
+    } catch (error) {
+      return false;
+    }
+    location.reload();
+    return true;
+  }
+
+  function forgetReload() {
+    try {
+      sessionStorage.removeItem(RELOADED_KEY);
+    } catch (error) {
+      // nothing was kept
+    }
+  }
+
+  // ---------- drawing a line ----------
+
+  function make(tag, className = "", text = null) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== null) node.textContent = text;
+    return node;
+  }
+
+  function drawLine(line) {
+    const side = SIDES.includes(line.side) ? line.side : "angatlo";
+    const node = make("li", `line line-${side}`);
+    node.dataset.side = side;
+    const bubble = node.appendChild(make("div", "bubble"));
+    if (side === "helper") bubble.append(wordInto(make("p", "who"), "helper_name"));
+    if (MEDIA.test(line.file || "")) drawFile(line, side, bubble);
+    if (line.text) bubble.append(drawWords(line.text, side));
+    if (line.buttons && line.buttons.length) bubble.append(drawChips(line.buttons));
+    const time = timeOf(line.at);
+    if (time) {
+      const stamp = node.appendChild(make("p", "time", time));
+      stamp.dataset.at = line.at; // so it changes with the page's language
+    }
+    return node;
+  }
+
+  function drawWords(text, side) {
+    const command = side === "her" ? COMMANDS[text.trim()] : undefined; // a menu choice shows as its name
+    return command ? wordInto(make("p", "words"), command) : make("p", "words", text);
+  }
+
+  function drawFile(line, side, bubble) {
+    const type = line.type || "";
+    if (type.startsWith("image/")) {
+      bubble.append(drawPicture(line.file, true));
+      if (side !== "her") bubble.append(link(line.file, "file-link open-full", "open_full"));
+    } else if (type.startsWith("audio/")) {
+      bubble.append(drawVoice(line.file, "none"));
+    } else if (type === "application/pdf") {
+      const download = link(line.file, "file-link download", "download_pdf");
+      download.removeAttribute("target");
+      download.download = "angatlo-label.pdf";
+      bubble.append(download);
+    }
+  }
+
+  function drawPicture(source, opens) {
+    const frame = make(opens ? "a" : "div", "picture");
+    if (opens) {
+      frame.href = source;
+      frame.target = "_blank";
+      frame.rel = "noopener";
+    }
+    const image = frame.appendChild(make("img"));
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.dataset.wordAlt = "photo_alt";
+    image.alt = word("photo_alt");
+    image.addEventListener("load", () => {
+      if (state.pinned) scrollDown(); // it grew while she was at the end
+    }, { once: true });
+    image.src = source;
+    return frame;
+  }
+
+  function drawVoice(source, preload) {
+    const audio = make("audio");
+    audio.controls = true;
+    audio.preload = preload;
+    audio.dataset.wordLabel = "voice_note";
+    audio.setAttribute("aria-label", word("voice_note"));
+    audio.src = source;
+    return audio;
+  }
+
+  function link(href, className, key) {
+    const anchor = wordInto(make("a", className), key);
+    anchor.href = href;
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
+    return anchor;
+  }
+
+  function drawChips(buttons) {
+    const row = make("div", "chips");
+    for (const choice of buttons) {
+      const chip = row.appendChild(make("button", "chip", choice.title));
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        row.querySelectorAll(".chip").forEach((other) => { other.disabled = true; });
+        chip.classList.add("chosen");
+        send({ kind: "button", button: choice.id, title: choice.title });
+      });
+    }
+    return row;
+  }
+
+  function settleChips() {
+    // a question she has answered, with anything of hers after it, takes no more taps
+    let answered = state.outbox.length > 0;
+    const lines = view.log.children;
+    for (let at = lines.length - 1; at >= 0; at -= 1) {
+      if (lines[at].dataset.side === "her") answered = true;
+      else if (answered) lines[at].querySelectorAll(".chip").forEach((chip) => { chip.disabled = true; });
+    }
+  }
+
+  function timeOf(at) {
+    const when = new Date(at);
+    if (!at || Number.isNaN(when.getTime())) return "";
+    try {
+      return when.toLocaleTimeString(state.language, { hour: "numeric", minute: "2-digit" });
+    } catch (error) {
+      return when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    }
+  }
+
+  // ---------- her messages out, one at a time ----------
+
+  function send(message) {
+    const item = { ...message, id: newId(), status: "waiting", line: null, node: null, preview: "" };
+    item.node = drawOutgoing(item);
+    state.outbox.push(item);
+    view.outbox.append(item.node);
+    showWelcome();
+    settleChips();
+    scrollDown();
+    pump();
+  }
+
+  function drawOutgoing(item) {
+    const node = make("li", "line line-her");
+    node.dataset.side = "her";
+    const bubble = node.appendChild(make("div", "bubble"));
+    if (item.kind === "text") bubble.append(drawWords(item.text, "her"));
+    if (item.kind === "button") bubble.append(make("p", "words", item.title));
+    if (item.kind === "photo") {
+      item.preview = URL.createObjectURL(item.file);
+      bubble.append(drawPicture(item.preview, false));
+    }
+    if (item.kind === "voice") {
+      item.preview = URL.createObjectURL(item.blob);
+      bubble.append(drawVoice(item.preview, "metadata"));
+    }
+    node.append(make("div", "status"));
+    return node;
+  }
+
+  function dropFromOutbox(item) {
+    item.node.remove();
+    if (item.preview) URL.revokeObjectURL(item.preview);
+    state.outbox = state.outbox.filter((other) => other !== item);
+  }
+
+  function nextToSend() {
+    for (const item of state.outbox) {
+      if (item.status === "failed") return null; // the ones after it wait, so her messages stay in order
+      if (item.status === "waiting") return item;
+    }
+    return null;
+  }
+
+  async function pump() {
+    if (state.sending || state.reading) return; // a read sends when it is done
+    const item = nextToSend();
+    if (!item) return;
+    state.sending = true;
+    clearTimeout(state.timer);
+    showStatus(item, "sending");
+    let failure;
+    try {
+      failure = await deliver(item);
+    } catch (error) {
+      failure = { key: "not_sent", again: true }; // no answer: the connection dropped
+    }
+    state.sending = false;
+    state.quickUntil = Date.now() + QUICK_FOR_MS;
+    if (failure) refuse(item, failure);
+    if (nextToSend()) pump(); else read();
+  }
+
+  async function deliver(item) {
+    if (item.kind === "photo" && !item.blob) {
+      try {
+        item.blob = await shrink(item.file);
+      } catch (error) {
+        return { key: "not_photo", again: false };
+      }
+    }
+    if (item.kind === "photo" && item.blob.size > LIMITS.photo) return { key: "photo_too_big", again: false };
+    if (item.kind === "voice" && item.blob.size > LIMITS.voice) return { key: "voice_failed", again: false };
+    const answer = await post(item);
+    if (answer.ok) {
+      item.line = (await answer.json()).line;
+      showStatus(item, "sent");
+      if (item.line <= state.last) dropFromOutbox(item); // read back already
+      return null;
+    }
+    if (answer.status === 401) reloadOnce();
+    const refusal = await answer.json().catch(() => ({}));
+    return failureOf(refusal.error, item.kind);
+  }
+
+  function post(item) {
+    if (item.kind === "text" || item.kind === "button") {
+      const body = item.kind === "text" ? { id: item.id, text: item.text }
+        : { id: item.id, button: item.button, title: item.title };
+      return fetch(`/chat/${item.kind}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+    }
+    return fetch(`/chat/${item.kind}`, {
+      method: "POST",
+      headers: { "Content-Type": item.blob.type || "application/octet-stream", "X-Angatlo-Message": item.id },
+      body: item.blob,
+    });
+  }
+
+  function failureOf(code, kind) {
+    switch (code) {
+      case "busy":
+      case "too_slow": return { key: "not_sent", again: true }; // her network may do better on another try
+      case "limited": return { key: "wait", again: true };
+      case "not_yet": return { key: "agree_first", again: false };
+      case "too_large": return { key: { text: "too_long", photo: "photo_too_big" }[kind] || "voice_failed", again: false };
+      case "not_a_photo": return { key: "not_photo", again: false };
+      case "not_a_voice_note": return { key: "voice_failed", again: false };
+      case "her_uploads":
+      case "full": return { key: "uploads_full", again: false };
+      default: return { key: "not_sent", again: !code }; // no refusal of the server's own: worth another try
+    }
+  }
+
+  function refuse(item, failure) {
+    if (failure.again) {
+      showStatus(item, "failed", failure.key);
+      return;
+    }
+    // the server will never take this one: it stays in her chat with the reason, out of the next one's way
+    state.outbox = state.outbox.filter((other) => other !== item);
+    showStatus(item, "dropped", failure.key);
+    item.node.dataset.side = "dropped";
+    view.log.append(item.node);
+  }
+
+  function showStatus(item, status, key = "") {
+    item.status = status;
+    item.node.classList.toggle("failed", status === "failed");
+    item.node.classList.toggle("dropped", status === "dropped");
+    const note = item.node.querySelector(".status");
+    note.replaceChildren();
+    if (status === "sending") note.append(wordInto(make("span"), "sending"));
+    if (status === "dropped") note.append(wordInto(make("span"), key));
+    if (status === "failed") {
+      const again = note.appendChild(make("button", "again"));
+      again.type = "button";
+      again.append(wordInto(make("span"), key), wordInto(make("span"), "tap_again"));
+      again.addEventListener("click", () => retry(item));
+    }
+  }
+
+  function retry(item) {
+    if (item.status !== "failed") return;
+    showStatus(item, "waiting");
+    pump();
+  }
+
+  function newId() {
+    if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  // ---------- photos: drawn the right way up, at most 3072 pixels, as JPEG ----------
+
+  async function shrink(file) {
+    const picture = await decode(file);
+    try {
+      let blob = null;
+      for (const side of PHOTO_SIDES) {
+        blob = await draw(picture, side);
+        if (blob.size <= LIMITS.photo) break; // else smaller; one still too big is refused before it is sent
+      }
+      return blob;
+    } finally {
+      if (typeof picture.close === "function") picture.close();
+    }
+  }
+
+  async function draw(picture, side) {
+    const width = picture.naturalWidth || picture.width;
+    const height = picture.naturalHeight || picture.height;
+    const scale = Math.min(1, side / Math.max(width, height, 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", PHOTO_QUALITY));
+    canvas.width = 0; // a phone frees the drawing's memory at once
+    canvas.height = 0;
+    if (!blob) throw new Error("the photo could not be drawn");
+    return blob;
+  }
+
+  async function decode(file) {
+    try {
+      return await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch (error) {
+      return new Promise((resolve, reject) => { // older browsers: an image, which they turn the right way up
+        const url = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+        image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not a photo")); };
+        image.src = url;
+      });
+    }
+  }
+
+  // ---------- voice notes: at most LIMITS.record_seconds, in the phone's own format ----------
+
+  async function record() {
+    if (state.take) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      notify("voice_failed");
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      notify(error && (error.name === "NotAllowedError" || error.name === "SecurityError") ? "no_mic" : "voice_failed");
+      return;
+    }
+    const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      notify("voice_failed");
+      return;
+    }
+    const take = {
+      recorder, stream, chunks: [], keep: false, done: false, ticker: 0,
+      endsAt: Date.now() + LIMITS.record_seconds * 1000,
+    };
+    recorder.addEventListener("dataavailable", (event) => { if (event.data && event.data.size) take.chunks.push(event.data); });
+    recorder.addEventListener("stop", () => finishRecording(take));
+    recorder.start();
+    state.take = take;
+    showRecording();
+    take.ticker = setInterval(() => (secondsLeft() > 0 ? showSecondsLeft() : stopRecording(true)), 250);
+  }
+
+  function secondsLeft() {
+    return state.take ? Math.max(0, Math.ceil((state.take.endsAt - Date.now()) / 1000)) : 0;
+  }
+
+  function showSecondsLeft() {
+    view.stop.textContent = word("stop", { seconds: secondsLeft() });
+  }
+
+  function stopRecording(keep) {
+    const take = state.take;
+    if (!take) return;
+    take.keep = keep;
+    clearInterval(take.ticker);
+    if (take.recorder.state === "inactive") finishRecording(take); else take.recorder.stop();
+  }
+
+  function finishRecording(take) {
+    if (take.done) return;
+    take.done = true;
+    take.stream.getTracks().forEach((track) => track.stop()); // the phone's mic light goes off
+    state.take = null;
+    showRecording();
+    if (!take.keep) return;
+    const blob = new Blob(take.chunks, { type: (take.recorder.mimeType || "audio/webm").split(";")[0] });
+    if (!blob.size) {
+      notify("voice_failed");
+      return;
+    }
+    send({ kind: "voice", blob });
+  }
+
+  function showRecording() {
+    const on = state.take !== null;
+    view.recording.hidden = !on;
+    view.write.hidden = on;
+    view.tools.hidden = on || !state.agreed;
+    if (on) showSecondsLeft();
+  }
+
+  // ---------- small things ----------
+
+  function notify(key) {
+    view.notice.textContent = word(key);
+    view.notice.hidden = false;
+    clearTimeout(state.noticeTimer);
+    state.noticeTimer = setTimeout(() => { view.notice.hidden = true; }, NOTICE_MS);
+  }
+
+  function nearBottom() {
+    return view.chat.scrollHeight - view.chat.scrollTop - view.chat.clientHeight < NEAR_BOTTOM_PX;
+  }
+
+  function scrollDown() {
+    view.chat.scrollTop = view.chat.scrollHeight;
+  }
+
+  function showCounter() {
+    const used = view.text.value.length;
+    view.counter.hidden = LIMITS.text - used >= COUNTER_FROM;
+    view.counter.textContent = `${used}/${LIMITS.text}`;
+  }
+
+  function outside(event, box) {
+    const area = box.getBoundingClientRect();
+    return event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom;
+  }
+
+  // ---------- what she taps ----------
+
+  view.write.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const words = view.text.value.trim();
+    if (!words) return;
+    view.text.value = "";
+    showCounter();
+    send({ kind: "text", text: words });
+  });
+  view.text.addEventListener("input", showCounter);
+  view.text.addEventListener("keydown", (event) => {
+    // on a laptop, Enter sends and Shift+Enter starts a new line; on a phone, Enter starts a new line
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !matchMedia("(pointer: fine)").matches) return;
+    event.preventDefault();
+    view.send.click();
+  });
+  document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
+    useLanguage(button.dataset.language);
+    send({ kind: "text", text: button.dataset.first });
+  }));
+  $("camera").addEventListener("click", () => view.camera.click());
+  $("gallery").addEventListener("click", () => view.gallery.click());
+  [view.camera, view.gallery].forEach((input) => input.addEventListener("change", () => {
+    Array.from(input.files || []).forEach((file) => send({ kind: "photo", file }));
+    input.value = ""; // so the same photo can be chosen again
+  }));
+  $("speak").addEventListener("click", record);
+  view.stop.addEventListener("click", () => stopRecording(true));
+  $("cancel").addEventListener("click", () => stopRecording(false));
+  $("menu-open").addEventListener("click", () => view.menu.showModal());
+  $("menu-close").addEventListener("click", () => view.menu.close());
+  view.menu.addEventListener("click", (event) => {
+    if (event.target === view.menu && outside(event, view.menu)) {
+      view.menu.close(); // a tap beside the menu
+      return;
+    }
+    const button = event.target.closest("button");
+    if (button && button.dataset.command) {
+      view.menu.close();
+      send({ kind: "text", text: button.dataset.command });
+    } else if (button && button.dataset.pageLanguage) {
+      useLanguage(button.dataset.pageLanguage);
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      read();
+      return;
+    }
+    clearTimeout(state.timer);
+    stopRecording(false); // a note cut off by another app or the lock screen is not sent half-made
+  });
+  window.addEventListener("online", read);
+  view.chat.addEventListener("scroll", () => { state.pinned = nearBottom(); }, { passive: true });
+  // the camera and mic row, a notice or the phone's keyboard make the chat area smaller
+  if ("ResizeObserver" in window) new ResizeObserver(() => { if (state.pinned) scrollDown(); }).observe(view.chat);
+
+  showWords();
+  showCounter();
+  read();
+})();

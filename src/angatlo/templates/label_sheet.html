@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ view.name }}: print and cut</title>
+{% include "_label_style.html" %}
+<style>
+@page { size: A4; margin: 0; }
+.sheet {
+  position: relative; display: grid; width: {{ width * 2 }}mm; height: {{ height * 2 }}mm; overflow: hidden;
+  grid-template-columns: repeat(2, {{ width }}mm); grid-template-rows: repeat(2, {{ height }}mm);
+}
+.cut { position: absolute; border: 0 dashed #888; }
+.cut.down { left: {{ width }}mm; top: 0; height: {{ height * 2 }}mm; border-left-width: 0.2mm; }
+.cut.across { top: {{ height }}mm; left: 0; width: {{ width * 2 }}mm; border-top-width: 0.2mm; }
+</style>
+</head>
+<body>
+<div class="sheet">
+{% for _ in range(4) %}
+{% include "_label.html" %}
+{% endfor %}
+<span class="cut down"></span>
+<span class="cut across"></span>
+</div>
+</body>
+</html>

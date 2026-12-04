@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}{{ topic }} · Angatlo helper console{% endblock %}
+{% block main %}
+<p><a href="/">← All tasks</a></p>
+<h1>{{ topic }}</h1>
+{% if problems %}
+<div class="problem">{% for problem in problems %}<div>{{ problem }}</div>{% endfor %}</div>
+{% endif %}
+{% if closed_at %}
+<p class="note">This task was closed at {{ closed_at }}.</p>
+{% endif %}
+{% if written %}
+<p class="note">Your message is in her chat.</p>
+{% elif queued %}
+<p class="note">Your message waits in her queue. It reaches her chat once the bot has finished what it is sending her.</p>
+{% endif %}
+{% if out_of_reach %}
+<div class="problem">{{ out_of_reach }}</div>
+{% endif %}
+
+<div class="task">
+  <p>{{ form.task }}
+  {% if form.link %}<a href="{{ form.link }}" target="_blank" rel="noopener noreferrer">Open FoSCoS</a>{% endif %}</p>
+  {% if not closed_at %}
+  <form method="post" action="/handoffs/{{ task.id }}/resolve">
+    <input type="hidden" name="secret" value="{{ secret }}">
+    <input type="hidden" name="case" value="{{ task.case_id }}">
+    <input type="hidden" name="kind" value="{{ task.kind }}">
+    {% for field in form.fields %}
+    <div class="field">
+      <span>{{ field.label }}</span>
+      {% if field.choices %}
+        {% for value, text in field.choices %}
+        <label class="choice"><input type="radio" name="{{ field.name }}" value="{{ value }}"
+          {% if submitted.get(field.name) == value %}checked{% endif %}> {{ text }}</label>
+        {% endfor %}
+      {% elif field.kind == "long_text" %}
+        <textarea name="{{ field.name }}" rows="4" maxlength="{{ field.max_length }}"
+                  aria-label="{{ field.label }}">{{ submitted.get(field.name, '') }}</textarea>
+      {% else %}
+        <input type="text" name="{{ field.name }}" value="{{ submitted.get(field.name, '') }}"
+               maxlength="{{ field.max_length }}" aria-label="{{ field.label }}">
+      {% endif %}
+      {% if field.hint %}<div class="hint">{{ field.hint }}</div>{% endif %}
+    </div>
+    {% endfor %}
+    <p><button type="submit">{% if form.fields %}Save and close the task{% else %}Mark done{% endif %}</button></p>
+  </form>
+  {% endif %}
+</div>
+
+{% if maker %}<p><a href="/handoffs/{{ task.id }}/shop">Her shop profile</a>: her shop as buyers on ONDC see it.</p>{% endif %}
+
+{% if can_write %}
+<h2>Write to her</h2>
+<form method="post" action="/handoffs/{{ task.id }}/write">
+  <input type="hidden" name="secret" value="{{ secret }}">
+  <textarea name="text" rows="3" maxlength="{{ write_limit }}" aria-label="Your message to her">{{ draft }}</textarea>
+  <div class="hint">It goes into her chat as you type it, marked as from the JanAI Café helper. Write in her language.</div>
+  <p><button type="submit">Send to her chat</button></p>
+</form>
+{% endif %}
+{% if chat_lines %}
+<h2>Her chat</h2>
+<p class="muted">Her last {{ chat_lines|length }} lines, oldest first.</p>
+<table>
+  {% for line in chat_lines %}<tr><td class="muted">{{ line.at }}</td><th>{{ line.who }}</th><td>{{ line.what }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>Her case</h2>
+<table>
+  <tr><th>She chats on</th><td>{{ contact }}</td></tr>
+  <tr><th>Her case is at</th><td>{{ stage }}</td></tr>
+  <tr><th>Her language</th><td>{{ language }}</td></tr>
+  {% for name, value in detail %}<tr><th>{{ name|replace("_", " ") }}</th><td>{{ value }}</td></tr>{% endfor %}
+</table>
+
+<h2>What she has confirmed</h2>
+{% if facts %}
+<table>
+  <tr><th>Fact</th><th>Value</th><th>From</th></tr>
+  {% for name, value, source in facts %}<tr><td>{{ name|replace("_", " ") }}</td><td>{{ value }}</td><td>{{ source }}</td></tr>{% endfor %}
+</table>
+{% else %}
+<p class="muted">Nothing yet.</p>
+{% endif %}
+
+<h2>Latest steps</h2>
+<p><a href="/trace/{{ task.case_id }}">Every step of her case, how long it took, and what it cost</a></p>
+{% if timeline %}
+<table>
+  {% for at, kind, name in timeline %}<tr><td class="muted">{{ at }}</td><td>{{ kind }}</td><td>{{ name }}</td></tr>{% endfor %}
+</table>
+{% else %}
+<p class="muted">No steps recorded.</p>
+{% endif %}
+{% endblock %}

@@ -5,14 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "angatlo"
 version = "0.1.0"
-description = "WhatsApp voice agent that helps home food makers fix their labels and get listed online (Tech4Bharat 2026, statement 6.3)"
+description = "Voice agent, on a web chat or WhatsApp, that helps home food makers fix their labels and get listed online (Tech4Bharat 2026, statement 6.3)"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
+    "opentelemetry-api<1.46",  # 1.46.0 (4 Dec 2026) broke FastAPI 0.165: its get_logger call failed every request
     "httpx>=0.27",
+    "jinja2>=3.1",  # her chat page, the helper console, her label and the printed guide; auto-escaped
     "uvicorn>=0.29",
     "python-multipart>=0.0.9",
     "pillow>=13.0",  # 13.0 fixed 62 advisories, among them a heap overflow in the JPEG decoder (GHSA-8g5g-8vmr-9782)
+    "playwright>=1.65,<2",  # draws her label with the Edge already on the laptop (ADR 0003); no browser download
+    "segno>=1.6.6,<2",  # the QR codes on her chat page and the printed guide (qr.py); pure Python, no dependencies
 ]
 
 [project.optional-dependencies]
@@ -21,11 +25,17 @@ dev = ["pytest>=8", "pytest-cov>=5"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+angatlo = ["templates/*.html", "label_assets/*.md", "label_assets/*.png", "label_assets/fonts/*", "india_post/*.csv",
+           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md", "static/*.css", "static/*.js"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
 # Live tests need the local ONDC validator (tools/ondc_validator/README.md); run them with -m ondc_live.
-addopts = "-q -m 'not ondc_live'"
+# Render tests start the Microsoft Edge installed on the machine; run them with -m render.
+addopts = "-q -m 'not ondc_live and not render'"
 markers = [
     "ondc_live: posts fixtures to a locally running ONDC log-validation-utility (opt-in)",
+    "render: draws labels with the Microsoft Edge installed on the machine (opt-in)",
 ]

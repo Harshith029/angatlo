@@ -6,12 +6,14 @@ submission (G3). Every approval key is a content hash, so any later change asks 
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
-from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
-from angatlo.agent.events import Button, Command, OpenHandoff, RenderLabel, Say, ValidateListing
+from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, product_of
+from angatlo.agent.events import Button, Command, OpenHandoff, RecordBatch, RenderLabel, Say, ValidateListing
 from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
 from angatlo.agent.policy import Policy
@@ -24,6 +26,7 @@ from angatlo.agent.questions import (
     Question,
 )
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
+from angatlo.channels import freshness
 from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
 from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
@@ -31,6 +34,9 @@ from angatlo.rules.allergens import detect_allergen_groups
 from angatlo.rules.label_rules import check_label
 
 FSSAI_DIGITS = 14
+CHECKED_NUMBER = "fssai_checked"  # the FSSAI number a helper checked on FoSCoS: fssai_verified holds for it only
+VERIFY_FSSAI = "verify_fssai"
+NOT_DIGITS = re.compile(r"\D")
 GAP = (Status.MISSING, Status.UNCLEAR)
 
 
@@ -73,9 +79,31 @@ def allergen_groups(case: Case) -> frozenset[str]:
     return detect_allergen_groups(merge(case).ingredients)
 
 
-def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = ()) -> StepResult:
+def printed_answer(case: Case, question: Question) -> str | None:
+    """The answer her label already shows, for her yes instead of her typing it: her FSSAI number, when the reader
+    read all 14 digits and only the logo is missing (live run, 4 Dec). None once she has given it herself."""
+    if question.id != "q_fssai" or case.fact("fssai_number") is not None:
+        return None
+    number = NOT_DIGITS.sub("", merge(case).fssai_number)
+    return number if len(number) == FSSAI_DIGITS else None
+
+
+def printed_say(number: str) -> Say:
+    """"Your label shows FSSAI number ... Is that your number?", answered as a read-back: Yes saves it as hers."""
+    return Say("fssai_on_label", MappingProxyType({"number": number}),
+               (Button("RB:yes", "btn_yes"), Button("RB:no", "btn_change")))
+
+
+def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = (),
+        offer_printed: bool = True) -> StepResult:
+    """Ask her a question; one her label already answers is offered for her yes (printed_answer), unless she has
+    just said that answer is not hers (`offer_printed` False)."""
     asked = replace(case, stage=Stage.ASKING, pending=question_id, proposed=None, misreads=0)
-    return StepResult(asked, (*before, question_say(asked, QUESTIONS[question_id], policy)))
+    question = QUESTIONS[question_id]
+    printed = printed_answer(asked, question) if offer_printed else None
+    if printed is not None:
+        return StepResult(replace(asked, proposed=printed), (*before, printed_say(printed)))
+    return StepResult(asked, (*before, question_say(asked, question, policy)))
 
 
 def handoff(case: Case, kind: str, detail: dict[str, str], before: tuple[Command, ...] = ()) -> StepResult:
@@ -111,9 +139,20 @@ def _gaps(findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
     return tuple(f for f in findings if f.status in GAP)
 
 
+def _with_a_helper(case: Case, questions: tuple[str, ...]) -> bool:
+    """She chose a helper for one of these questions (such as "I have one" for a lab report), and the helper's
+    task is still open. A choice that opens a task leaves no answer, so without this check another task's
+    close would ask her the same question again."""
+    return any(choice.handoff in case.open_handoffs
+               for question_id in questions for choice in QUESTIONS[question_id].choices if choice.handoff)
+
+
 def _next_label_question(case: Case, findings: tuple[Finding, ...]) -> str | None:
     for finding in _gaps(findings):
-        for question_id in LABEL_QUESTIONS.get(finding.key, ()):
+        questions = LABEL_QUESTIONS.get(finding.key, ())
+        if _with_a_helper(case, questions):
+            continue  # a helper is working on this part of her label
+        for question_id in questions:
             if case.fact(QUESTIONS[question_id].field) is None:
                 return question_id
     return None
@@ -134,12 +173,20 @@ def _unreadable_gaps(case: Case, findings: tuple[Finding, ...]) -> tuple[Finding
 
 
 def _open_fssai_check(case: Case, merged: LabelReading) -> tuple[Case, tuple[Command, ...]]:
-    """A café helper checks every FSSAI number on FoSCoS before the label is printed."""
-    kind = "verify_fssai"
-    if len(merged.fssai_number) != FSSAI_DIGITS or kind in case.open_handoffs | case.done_handoffs:
+    """A café helper checks every FSSAI number on FoSCoS before the label is printed. What FoSCoS said holds only
+    for the number checked (CHECKED_NUMBER): a number she gives after it is checked again (live run, 4 Dec)."""
+    kind = VERIFY_FSSAI
+    number = NOT_DIGITS.sub("", merged.fssai_number)
+    if len(number) != FSSAI_DIGITS:
+        return case, ()
+    checked = case.fact(CHECKED_NUMBER)
+    if kind in case.done_handoffs and checked is not None and checked != number:
+        stale = without_facts(case, ("fssai_verified", CHECKED_NUMBER))
+        case = replace(stale, done_handoffs=stale.done_handoffs - {kind})
+    if kind in case.open_handoffs | case.done_handoffs:
         return case, ()
     opened = replace(case, open_handoffs=case.open_handoffs | {kind})
-    return opened, (OpenHandoff(kind, MappingProxyType({"number": merged.fssai_number})),)
+    return opened, (OpenHandoff(kind, MappingProxyType({"number": number})),)
 
 
 def _render(case: Case, merged: LabelReading, product: Product, full_hash: str,
@@ -158,7 +205,8 @@ def advance(case: Case, policy: Policy) -> StepResult:
     unreadable = _unreadable_gaps(case, findings)
     if unreadable and case.retakes < policy.max_retakes:
         items = ", ".join(f.label for f in unreadable)
-        retake = replace(case, stage=Stage.PHOTOS, pending=None, retakes=case.retakes + 1)
+        retake = replace(case, stage=Stage.PHOTOS, pending=None, retakes=case.retakes + 1,
+                         photo_ids=())  # only her new photos are read, then laid over this reading
         return StepResult(retake, (Say("retake_parts", MappingProxyType({"items": items})),))
     case, opened = _open_fssai_check(case, merged)
     question = _next_label_question(case, findings)
@@ -203,23 +251,25 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
         return None
     params = {"unit_cost": money(sheet.unit_cost), "commission": str(policy.commission_pct),
               "floor": money(sheet.floor_price), "price": money(price)}
+    message = "price_review"
+    if policy.courier_per_unit > 0:  # name a courier cost only when the lowest safe price counts one
+        message, params = "price_review_courier", {**params, "courier": money(policy.courier_per_unit)}
     buttons = (Button(f"G2:{price_key(case)}", "btn_use_price"), Button("CHANGE:price", "btn_change"))
     review = replace(case, stage=Stage.PRICE_REVIEW, pending=None)
-    return StepResult(review, (Say("price_review", MappingProxyType(params), buttons),))
+    return StepResult(review, (Say(message, MappingProxyType(params), buttons),))
 
 
 def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
     sales = int(to_decimal(case.fact("annual_sales")) or 0)
     tier = fssai_tier(annual_turnover_rupees=sales)
     if tier.tier == FssaiTier.LICENCE and "fssai_licence" not in case.done_handoffs:
-        note = Say("fssai_licence_needed", MappingProxyType({"reason": tier.reason}))
-        return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (note,))
+        return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (Say("fssai_licence_needed"),))
     gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
                     gst_registered=case.fact("gst_registered") == "yes")
     radius = "india" if gst.route == GstRoute.REGISTERED else "state"
     if case.fact("radius") == radius:
         return case, ()
-    return with_fact(case, "radius", radius, Source.ANGATLO), (Say("radius_result", MappingProxyType({"reason": gst.reason})),)
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(f"radius_{gst.code.value}"),)
 
 
 def _after_label(case: Case, policy: Policy) -> StepResult:
@@ -248,11 +298,44 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
                       (Say("submitted", MappingProxyType({"reference": case.submission_ref})),))
 
 
+# ---------- her batch ----------
+
+def batch_of(case: Case) -> RecordBatch | None:
+    """Her batch as her label prints it, with the packing date and shelf life she gave; None until all three are
+    known. Dates printed on her own pack are kept as printed and never parsed, so they give none."""
+    batch = merge(case).batch.strip()
+    days = case.fact("shelf_life_days") or ""
+    try:
+        packed = date.fromisoformat(case.fact("packing_date") or "")
+    except ValueError:
+        return None
+    if not batch or not days.isdigit() or int(days) < 1:
+        return None
+    return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
+
+
+def freshness_say(case: Case) -> tuple[Say, ...]:
+    """Until when she may sell her batch herself, and until when online orders of it must reach buyers
+    (channels.py). Nothing while her batch or its dates are not known."""
+    kept = batch_of(case)
+    if kept is None:
+        return ()
+    try:
+        dates = freshness(date.fromisoformat(kept.packed_on), kept.shelf_life_days)
+    except ValueError:
+        return ()
+    return (Say("freshness", MappingProxyType({"batch": kept.batch, "use_by": day_month_year(dates.use_by),
+                                               "online_by": day_month_year(dates.online_by)})),)
+
+
 def summary_counts(case: Case) -> dict[str, str]:
-    """Counts for the first summary, before she has said what the product is."""
+    """Counts for the first summary, before she has said what the product is. A part the reader could not
+    read counts as not clear, never as missing: it may well be on her label, and the next message asks her
+    for a clearer photo of it."""
     product = product_of(case) or Product(name="", category="other")
     findings = check_label(merge(case), product)
-    missing = sum(f.status == Status.MISSING for f in findings)
-    unclear = sum(f.status == Status.UNCLEAR for f in findings)
+    unread = {f.key for f in _unreadable_gaps(case, findings)}
+    missing = sum(f.status == Status.MISSING and f.key not in unread for f in findings)
+    unclear = sum(f.status == Status.UNCLEAR or f.key in unread for f in findings)
     return {"total": str(len(findings)), "fine": str(len(findings) - missing - unclear),
             "missing": str(missing), "unclear": str(unclear)}

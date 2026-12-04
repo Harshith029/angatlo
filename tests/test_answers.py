@@ -40,6 +40,21 @@ def test_no_number_is_not_an_amount():
 
 
 @pytest.mark.parametrize("text, expected", [
+    ("120", "120"), ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
+    ("1 year", "365"), ("1.5 years", "547"), ("2 weeks", "14"), ("6 నెలలు", "180"), ("6 महीने", "180"),
+])
+def test_a_shelf_life_in_weeks_months_or_years_is_counted_in_days(text, expected):
+    """Live test, 1 Dec: "12 months" was read back as "12" and, confirmed, would have been saved as 12 days.
+    A week counts 7 days, a month 30 and a year 365; the read-back shows her the days."""
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", ["1 year 6 months", "about six months", "40 years", "0 days"])
+def test_a_shelf_life_that_is_mixed_unclear_or_impossible_is_asked_again(text):
+    assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
     ("1/12/2026", "2026-12-01"), ("01-12-2026", "2026-12-01"), ("1.12.26", "2026-12-01"),
     ("2026-12-01", "2026-12-01"), ("today", "2026-12-03"), ("packed it aaj", "2026-12-03"),
     ("yesterday", "2026-12-02"),
@@ -64,6 +79,56 @@ def test_no_words_choose_no(text):
 
 def test_no_inside_another_word_is_not_a_no():
     assert parse("q_gst_registered", "I know it") is None
+
+
+@pytest.mark.parametrize("text", [
+    "yes", "Yes, that is correct.", "correct", "That's right", "ok", "Haan ji, sahi hai", "ಹೌದು", "ಸರಿ", "అవును",
+    "Yes, the number is correct, thank you.", "YES!", "ok fine", "it is correct", "Correct number", "all correct",
+    "Correct, thank you.",
+])
+def test_a_plain_yes_to_a_read_back_confirms_it(text):
+    """Live run, 4 Dec: a spoken "Yes, that is correct." to "I understood: 10015022003936. Is that correct?" was
+    not understood."""
+    assert PARSER.confirmation(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "no", "No, that's wrong.", "not correct", "galat hai", "ಇಲ್ಲ", "no, ok", "nahi ji", "yes no", "No, wrong.",
+    "that's not right",
+])
+def test_a_plain_no_to_a_read_back_asks_again(text):
+    """A no, a wrong or a yes with a no: being asked again costs her one answer, a wrong yes costs her label."""
+    assert PARSER.confirmation(text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "", "   ", "hmm", "thank you", "no problem", "yes but the last digit is 7", "no, it is 10015022003937",
+    "Sambar Podi",
+])
+def test_anything_more_than_a_plain_yes_or_no_is_read_as_her_answer(text):
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "correct it", "Correct this.", "please correct it", "Please correct.", "correct the price", "Ok, correct that",
+])
+def test_correct_as_a_request_to_change_is_a_no(text):
+    """Review, 4 Dec: "correct it" counted as a yes, because "correct" is a yes word and "it" a filler word. So the
+    value she asked to change would have gone onto her label. Now she is asked again."""
+    assert PARSER.confirmation(text) is False
+
+
+@pytest.mark.parametrize("text", ["is it correct?", "Is that right", "is it fine", "Correct?", "Right?"])
+def test_a_question_back_is_neither_a_yes_nor_a_no(text):
+    """She asks instead of answering, so the read-back comes again for her answer."""
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("text", ["not wrong", "It's not incorrect.", "galat nahi hai", "ತಪ್ಪು ಇಲ್ಲ", "tappu ledu"])
+def test_not_wrong_is_neither_a_yes_nor_a_no(text):
+    """ "Not wrong", or "ತಪ್ಪು ಇಲ್ಲ" (no mistake), most likely means yes. Read as a no, it asked her the question
+    again each time she said it. Now the read-back comes again, and after three tries a helper takes over."""
+    assert PARSER.confirmation(text) is None
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -168,4 +233,28 @@ def test_dont_delete_is_not_a_delete_request():
     ("I want a helper", Intent.HUMAN), ("20123456789012", Intent.ANSWER),
 ])
 def test_intent(text, intent):
+    assert PARSER.intent(text) == intent
+
+
+@pytest.mark.parametrize("text", ["help", "Help!", "HELP?", "/help", "help me please", "help pls", "/help please"])
+def test_help_or_the_help_command_asks_for_the_guide(text):
+    assert PARSER.intent(text) == Intent.HELP
+
+
+@pytest.mark.parametrize("text", [
+    "Sri Lakshmi Self Help Group, 4-12 Temple Street, Guntur 522002",  # many home food makers sell as an SHG
+    "Self Help Group",
+    "helpline 9876543210",
+    "Help Foods",  # review, 2 Dec: a shop name that starts with "help" is her answer, not a call for the guide
+    "Help Group Pickles",
+])
+def test_help_inside_her_answer_stays_her_answer(text):
+    assert PARSER.intent(text) == Intent.ANSWER
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("/start", Intent.START), ("/delete", Intent.DELETE), ("/helper", Intent.HUMAN),
+    ("madad", Intent.HUMAN), ("sahayam", Intent.HUMAN), ("ಸಹಾಯ", Intent.HUMAN),  # her words for help reach a helper
+])
+def test_the_whatsapp_commands_and_her_own_words_for_help(text, intent):
     assert PARSER.intent(text) == intent

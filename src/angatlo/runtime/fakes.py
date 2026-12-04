@@ -34,6 +34,11 @@ class FakeMessenger:
         self.outbox: list[tuple[str, str, str, tuple[str, ...]]] = []  # (to, kind, text or mime, button ids)
         self.fail_sends_with: Exception | None = None
         self.media: dict[str, Media] = {}  # files she "sent", for tests that need real bytes (a real photo check)
+        self.sent_media: list[tuple[str, Media]] = []  # files sent to her, bytes and all
+        self.unreachable: set[str] = set()  # makers on the channel that is off, as WhatsApp's are in web mode
+
+    def reaches(self, maker_id: str) -> bool:
+        return maker_id not in self.unreachable
 
     def _record(self, to: str, kind: str, content: str, buttons: tuple[str, ...] = ()) -> str:
         if self.fail_sends_with is not None:
@@ -48,7 +53,9 @@ class FakeMessenger:
         return self._record(to, "buttons", body, tuple(b.id for b in buttons))
 
     def send_media(self, to: str, media: Media, caption: str = "") -> str:
-        return self._record(to, "media", media.mime_type)
+        sent = self._record(to, "media", media.mime_type)
+        self.sent_media.append((to, media))
+        return sent
 
     def fetch_media(self, media_id: str) -> Media:
         return self.media.get(media_id) or Media(media_id, "application/octet-stream", media_id.encode())
@@ -91,6 +98,25 @@ class IdentityTranslator:
         return text
 
 
+class RecordingTranslator:
+    """Gives the text back unchanged, unless a test scripted its English; records every call, so a test can
+    show what was sent to translation and when."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._english: dict[str, str] = {}
+        self.calls: list[tuple[str, str, str]] = []  # (text, source, target)
+
+    def will_translate(self, text: str, english: str) -> None:
+        with self._lock:
+            self._english[text] = english
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        with self._lock:
+            self.calls.append((text, source, target))
+            return self._english.get(text, text) if target.startswith("en") else text
+
+
 class FakePhotoQuality:
     def __init__(self) -> None:
         self._problems: dict[str, str] = {}
@@ -126,11 +152,14 @@ class FakeRenderer:
         self.rendered = 0
         self.fail_with: Exception | None = None
 
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
+    def render(self, maker_id: str, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
         if self.fail_with is not None:
             raise self.fail_with
         self.rendered += 1
         return Media(f"png-{self.rendered}", "image/png"), Media(f"pdf-{self.rendered}", "application/pdf")
+
+    def load(self, maker_id: str, media_id: str) -> Media:
+        return Media(media_id, "image/png" if media_id.startswith("png-") else "application/pdf")
 
 
 class FakeListingChecker:
@@ -152,8 +181,11 @@ class FakeSubmitter:
 
     def __init__(self) -> None:
         self._references: dict[str, str] = {}
+        self.fail_with: Exception | None = None
 
-    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str:
+    def submit(self, maker_id: str, idempotency_key: str, listing: Mapping[str, str]) -> str:
+        if self.fail_with is not None:
+            raise self.fail_with
         return self._references.setdefault(idempotency_key, f"SANDBOX-{len(self._references) + 1}")
 
 
@@ -253,23 +285,42 @@ class RecordingMeter:
         return self._totals[(service, unit)]
 
 
+class RecordingBatches:
+    """Her batch log, as a list: (maker, case, batch, packed on, shelf life days, label hash), one entry a batch."""
+
+    def __init__(self) -> None:
+        self.kept: list[tuple[str, str, str, str, int, str]] = []
+        self._guard = threading.Lock()
+
+    def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
+               label_hash: str) -> None:
+        entry = (maker_id, case_id, batch, packed_on, shelf_life_days, label_hash)
+        with self._guard:  # labelled again: the same entry, in its place, with the latest
+            if any((kept[0], kept[2]) == (maker_id, batch) for kept in self.kept):
+                self.kept = [entry if (kept[0], kept[2]) == (maker_id, batch) else kept for kept in self.kept]
+            else:
+                self.kept = [*self.kept, entry]
+
+
 class FakeWorld:
     """Every fake wired into a Runtime, with handles for tests to script and inspect."""
 
     def __init__(self, clock: Callable[[], datetime], checker: ListingChecker | None = None,
                  policy: Policy = DEFAULT_POLICY, photo_quality: PhotoQuality | None = None) -> None:
         self.messenger, self.stt, self.tts = FakeMessenger(), FakeSpeechToText(), FakeTextToSpeech()
+        self.translator = RecordingTranslator()
         self.photo_quality, self.reader, self.renderer = FakePhotoQuality(), ScriptedLabelReader(), FakeRenderer()
         self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
         self.store, self.inbox, self.handoffs = InMemoryCaseStore(), InMemoryInbox(), RecordingHandoffs()
         self.timers, self.audit, self.meter = ManualTimers(), RecordingAudit(), RecordingMeter()
+        self.batches = RecordingBatches()
         case_ids = itertools.count(1)
         services = Services(
-            messenger=self.messenger, stt=self.stt, tts=self.tts, translator=IdentityTranslator(),
+            messenger=self.messenger, stt=self.stt, tts=self.tts, translator=self.translator,
             photo_quality=photo_quality or self.photo_quality, reader=self.reader, parser=RuleAnswerParser(),
             renderer=self.renderer,
             checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,
-            handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter,
+            handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter, batches=self.batches,
         )
         self.runtime = Runtime(services, clock=clock, policy=policy, new_case_id=lambda: f"case-{next(case_ids)}")
 

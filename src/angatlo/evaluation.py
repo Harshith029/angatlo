@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from angatlo.models import Finding, Product, Status
 from angatlo.rules.items import ITEM_KEYS, ITEMS
 
+WILSON_Z = 1.96  # a 95% range
 GRADES = ("fine", "missing", "unclear")
 CATEGORIES = ("pickle", "papad", "snack", "spice", "spice_mix", "curry_powder", "herb", "sprinkler_masala", "millet",
               "flour", "other")  # as in models.Product
@@ -146,6 +148,18 @@ def read_grade_sheet(text: str) -> GradeSheet:
             else:
                 ungraded.append(key)
     return GradeSheet(grades, tuple(unsettled), tuple(ungraded), tuple(problems))
+
+
+def wilson_range(hits: int, total: int, z: float = WILSON_Z) -> tuple[float, float] | None:
+    """The 95% range of a rate of `hits` in `total` (Wilson's score interval). Unlike rate plus or minus twice
+    its error, it stays between 0 and 1 and is honest for few items: 0 of 30 still gives up to 11%. None
+    when there is nothing to count."""
+    if total <= 0:
+        return None
+    rate, spread = hits / total, z * z / total
+    centre = (rate + spread / 2) / (1 + spread)
+    half = z * math.sqrt(rate * (1 - rate) / total + spread / (4 * total)) / (1 + spread)
+    return max(0.0, centre - half), min(1.0, centre + half)
 
 
 def compare(findings: Mapping[str, Sequence[Finding]], grades: Mapping[Key, str]) -> Score:

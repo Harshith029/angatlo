@@ -9,9 +9,10 @@ Start it from the project folder with `py -3.11 -m angatlo.app`, then open the t
 - What it spends on Sarvam is capped each day (runtime/spend.py, SARVAM_DAILY_RUPEES).
 - Logs go to the console and, as JSON lines, to %LOCALAPPDATA%\\Angatlo\\logs\\angatlo.log: ids and error
   types only, never what she said, and no request URLs (Meta's media links carry signatures).
-- Not built yet: the label image, seller profiles and the ONDC submission. Each stand-in below fails
-  in a way the decision core already handles, by handing her case to a café helper, so she is never
-  sent anything fake.
+- Her corrected label is drawn by the Microsoft Edge on this laptop (adapters/render.py, ADR 0003) and
+  kept with her case (runtime/labels.py). Until the official FSSAI logo is bundled, labels are drafts.
+- Her approved listing goes to Angatlo's test seller app on this laptop (runtime/sandbox.py), never to
+  ONDC, and she is told plainly that it is a test listing.
 """
 from __future__ import annotations
 
@@ -23,75 +24,81 @@ import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import httpx
 import uvicorn
+from fastapi import FastAPI
 
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS, RetiredKeys, SarvamLabelReader, SarvamReaderConfig
-from angatlo.adapters.photo_check import PhotoCheck
+from angatlo.adapters.photo_check import PhotoCheck, resave
+from angatlo.adapters.render import EdgeLabelDrawer
 from angatlo.adapters.sarvam import SarvamClient
+from angatlo.adapters.webchat import WebChat
 from angatlo.adapters.whatsapp import WhatsAppClient
+from angatlo.console import Console, ConsoleServer, create_console
 from angatlo.intake import KeyedWorker
-from angatlo.models import LabelReading, Product
+from angatlo.label_template import logo_bundled
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
-from angatlo.runtime.listing import NO_PROFILE
-from angatlo.runtime.ports import Media, PermanentError, ServiceError
+from angatlo.runtime.labels import LabelMaker
+from angatlo.runtime.listing import InHouseListingChecker
+from angatlo.runtime.ports import Messenger, ServiceError
+from angatlo.runtime.sandbox import SandboxSubmitter
+from angatlo.runtime.shops import TEST_SEARCH
+from angatlo.runtime.phrases import KeptPhrases
 from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
     SqliteAudit,
+    SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteInbox,
     SqliteIntake,
+    SqliteLabels,
     SqliteMeter,
+    SqlitePhrases,
     SqliteRetiredKeys,
+    SqliteShops,
     SqliteSpend,
+    SqliteSubmissions,
     default_path,
     utc_now,
 )
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
+from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
 LOG_BYTES, LOG_BACKUPS = 5_000_000, 3
 QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Meta's media URLs carry signatures
-_STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
-
-
-class NotYetRenderer:
-    """The label image is not built yet. Rendering fails, and the core hands her case to a café helper."""
-
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]:
-        raise PermanentError("the label image is not built yet")
-
-
-class NoProfilesYet:
-    """Seller profiles are not stored yet, so each listing check answers as InHouseListingChecker does for
-    a shop no café helper has onboarded, and the core hands it to a helper."""
-
-    def check(self, maker_id: str, listing: Mapping[str, str]) -> tuple[str, ...]:
-        return (NO_PROFILE,)
-
-
-class NotYetSubmitter:
-    """Sending listings to an ONDC seller app is not built yet. Submitting fails, and a helper takes over."""
-
-    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str:
-        raise PermanentError("submitting to an ONDC seller app is not built yet")
+DRIVER_CLOSED = "Connection closed while reading from the driver"  # Playwright's words when its driver has gone
+# Record fields that are not ours to log; uvicorn adds a coloured copy of each message as color_message.
+_STANDARD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
 
 
 @dataclass(frozen=True)
 class Bot:
     runtime: Runtime
+    messenger: Messenger  # the channel in use; its reaches() decides whose timers and leftovers run
     journal: SqliteIntake
     timers: SqliteTimers
     guard: SpendGuard
+    handoffs: SqliteHandoffs
+    cases: SqliteCaseStore
+    audit: SqliteAudit
+    meter: SqliteMeter
+    batches: SqliteBatches
+    shops: SqliteShops
+    checker: InHouseListingChecker
+    submitter: SandboxSubmitter
+    drawer: EdgeLabelDrawer
+    renderer: LabelMaker
     closers: tuple[Callable[[], None], ...]
 
     def close(self) -> None:
@@ -102,24 +109,75 @@ class Bot:
 def build(settings: Settings, database: Database, http: httpx.Client | None = None,
           clock: Callable[[], datetime] = utc_now) -> Bot:
     """The runtime on the real adapters and the SQLite stores. `http` replaces every outside connection
-    (the tests' stand-in for Meta and Sarvam); without it each client opens its own."""
-    whatsapp = WhatsAppClient(settings.whatsapp(), http=http)
-    sarvam = SarvamClient(settings.sarvam(), http=http)
+    (the tests' stand-in for Meta and Sarvam); without it each client opens its own. The channel in
+    settings picks the messenger: the web chat, or WhatsApp."""
+    messenger, channel_closers = _messenger(settings, database, http, clock)
+    sarvam_config = settings.sarvam()
+    sarvam = SarvamClient(sarvam_config, http=http)
     reader = SarvamLabelReader(SarvamReaderConfig(settings.sarvam_api_key), http=http,
                                retired=RetiredKeys(SqliteRetiredKeys(database)))
     guard = SpendGuard(SqliteSpend(database, clock=clock), settings.sarvam_daily_rupees, clock=clock)
     voice = GuardedVoice(sarvam, guard)
+    # fixed messages are translated and spoken once per language and voice, then kept (runtime/phrases.py)
+    phrases = KeptPhrases(voice, voice, SqlitePhrases(database, clock), voice=sarvam_config.voice_id)
     timers = SqliteTimers(database, clock=lambda: clock().timestamp())
+    cases, handoffs, audit = SqliteCaseStore(database, clock), SqliteHandoffs(database, clock), SqliteAudit(database, clock)
+    meter, batches = SqliteMeter(database, clock), SqliteBatches(database, clock)
+    shops = SqliteShops(database, clock)
+    checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock)  # her shop as a café helper saved it
+    submitter = SandboxSubmitter(shops.get, SqliteSubmissions(database, clock), TEST_SEARCH, clock)
+    drawer = EdgeLabelDrawer()  # Edge starts with the first label, or when the server starts it early
+    renderer = LabelMaker(drawer, SqliteLabels(database, clock))
     services = Services(
-        messenger=whatsapp, stt=voice, tts=voice, translator=voice, photo_quality=PhotoCheck(),
+        messenger=messenger, stt=voice, tts=phrases, translator=phrases, photo_quality=PhotoCheck(),
         reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
-        renderer=NotYetRenderer(), checker=NoProfilesYet(), submitter=NotYetSubmitter(),
-        store=SqliteCaseStore(database, clock), inbox=SqliteInbox(database, clock),
-        handoffs=SqliteHandoffs(database, clock), timers=timers, audit=SqliteAudit(database, clock),
-        meter=SqliteMeter(database, clock),
+        renderer=renderer, checker=checker, submitter=submitter,
+        store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
+        meter=meter, batches=batches,
     )
-    return Bot(Runtime(services, clock=clock), SqliteIntake(database, clock), timers, guard,
-               (whatsapp.close, sarvam.close, reader.close))
+    return Bot(runtime=Runtime(services, clock=clock), messenger=messenger, journal=SqliteIntake(database, clock),
+               timers=timers,
+               guard=guard, handoffs=handoffs, cases=cases, audit=audit, meter=meter, batches=batches, shops=shops,
+               checker=checker,
+               submitter=submitter, drawer=drawer, renderer=renderer,
+               closers=(*channel_closers, sarvam.close, reader.close, drawer.close))
+
+
+def _messenger(settings: Settings, database: Database, http: httpx.Client | None,
+               clock: Callable[[], datetime]) -> tuple[Messenger, tuple[Callable[[], None], ...]]:
+    """The channel in settings, and what to close with it. Only one runs at a time: in web mode no WhatsApp
+    client exists, so nothing can reach Meta."""
+    if settings.channel == "whatsapp":
+        whatsapp = WhatsAppClient(settings.whatsapp(), http=http)
+        return whatsapp, (whatsapp.close,)
+    return WebChat(database, clock), ()
+
+
+def console_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> ConsoleServer:
+    """The helper console on its own local listener."""
+    return ConsoleServer(console_app(bot, settings, queue), settings.console_port)
+
+
+def console_app(bot: Bot, settings: Settings, queue: KeyedWorker) -> FastAPI:
+    """The helper console's pages, reading the bot's stores and closing tasks through her own queue. In web
+    mode they also show each web maker's chat, and write to her there."""
+    chat = bot.messenger if isinstance(bot.messenger, WebChat) else None
+    console = Console(handoffs=bot.handoffs, cases=bot.cases, audit=bot.audit, meter=bot.meter, read_jobs=ATTEMPTS,
+                      batches=bot.batches, intake=bot.journal, timers=bot.timers,
+                      guard=bot.guard, runtime=bot.runtime, queue=queue, daily_rupees=settings.sarvam_daily_rupees,
+                      shops=bot.shops, checker=bot.checker, clock=utc_now, chat=chat)
+    return create_console(console, settings.console_port)
+
+
+def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
+    """What the chat's routes need, in web mode: her chat, whether she has agreed to start, the photo re-save,
+    the step her case is on, and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None
+    in WhatsApp mode."""
+    if not isinstance(bot.messenger, WebChat):
+        return None
+    hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
+    return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave,
+                        step=partial(progress_of, bot.cases), hosts=hosts)
 
 
 class JsonLines(logging.Formatter):
@@ -142,6 +200,22 @@ class Plain(logging.Formatter):
         return f"{when} {record.levelname} {record.name}: {record.getMessage()}" + (f" ({extras})" if extras else "")
 
 
+class DriverStopped(logging.Filter):
+    """Ctrl+C reaches Playwright's driver (a process of the label drawer's own) as well as the bot, and the driver
+    stops first. asyncio then logs "Future exception was never retrieved ... Connection closed while reading from
+    the driver" as an ERROR at every stop (live run, 4 Dec), though nothing failed: it is logged as INFO. A label
+    that cannot be drawn is still logged by the drawer itself (adapters/render.py)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.ERROR and DRIVER_CLOSED in record.getMessage():
+            record.levelno, record.levelname = logging.INFO, logging.getLevelName(logging.INFO)
+            record.msg, record.args, record.exc_info = "Playwright's driver stopped with the bot", (), None
+        return True
+
+
+DRIVER_STOPPED = DriverStopped()
+
+
 def configure_logging(folder: Path) -> Path:
     """Log to the console and to a rotating JSON-lines file in `folder`; the file's path."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -155,6 +229,7 @@ def configure_logging(folder: Path) -> Path:
     root.setLevel(logging.INFO)
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger("asyncio").addFilter(DRIVER_STOPPED)  # the same filter once, however often this runs
     return path
 
 
@@ -218,10 +293,14 @@ def _serve(settings: Settings, path: Path) -> int:
         return 2
     bot = build(settings, database)
     worker = KeyedWorker()
-    scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer)
-    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, background=(scheduler,))
-    LOG.info("Angatlo is starting", extra={"address": f"http://{HOST}:{settings.port}", "database": str(path),
-                                           "log": str(log_file)})
+    scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer, reaches=bot.messenger.reaches)
+    app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, reaches=bot.messenger.reaches,
+                     background=(scheduler, console_for(bot, settings, worker)), web=web_chat_for(bot, settings))
+    bot.drawer.start()  # Edge starts in the background; the log says whether it did
+    LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{HOST}:{settings.port}",
+                                           "helper_console": f"http://{HOST}:{settings.console_port}",
+                                           "database": str(path), "log": str(log_file),
+                                           "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})
     try:
         uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False)
     finally:

@@ -1,9 +1,35 @@
-"""Admitting and running incoming messages: the per-maker rate limit and the per-maker worker queues."""
+"""Admitting and running incoming messages: the per-maker rate limit, the budgets per network address and the
+per-maker worker queues."""
+import asyncio
 import threading
 
-from angatlo.intake import KeyedWorker, RateLimit, RecentIds
+import pytest
+
+from angatlo.intake import Budget, KeyedWorker, RateLimit, RecentIds, SlowBody, read_capped
 
 WAIT = 5.0  # seconds; generous so a slow CI machine never fails these, while a real hang still ends
+
+
+class TwoParts:
+    """A request whose body comes in two parts, with a pause between them."""
+
+    def __init__(self, pause: float) -> None:
+        self.headers: dict[str, str] = {}
+        self._pause = pause
+
+    async def stream(self):
+        yield b"first part, "
+        await asyncio.sleep(self._pause)
+        yield b"second part"
+
+
+def test_a_body_that_has_not_all_come_by_its_deadline_is_refused():
+    with pytest.raises(SlowBody):
+        asyncio.run(read_capped(TwoParts(pause=WAIT), limit=1000, seconds=0.05))
+
+
+def test_a_body_that_comes_in_time_is_read_whole():
+    assert asyncio.run(read_capped(TwoParts(pause=0), limit=1000, seconds=WAIT)) == b"first part, second part"
 
 
 class Clock:
@@ -57,6 +83,46 @@ def test_refunding_her_only_message_leaves_no_empty_entry_to_trip_the_cleanup(mo
     limit.refund("a")
     limit.allow("b")
     assert limit.allow("c")  # the cleanup of idle makers runs here and must not crash
+
+
+def test_uploads_stop_at_the_byte_budget_until_the_window_slides():
+    clock = Clock()
+    budget = Budget(limit=100, window=3600, clock=clock)
+    assert budget.take("a", 60) and budget.take("a", 40)
+    assert not budget.take("a", 1)  # this hour's 100 bytes are used
+    assert budget.take("b", 100)  # another address has its own budget
+    clock.now = 3599.9
+    assert not budget.take("a", 1)
+    clock.now = 3600.0
+    assert budget.take("a", 100)
+
+
+def test_a_file_bigger_than_what_is_left_takes_nothing():
+    budget = Budget(limit=100, window=60, clock=Clock())
+    assert budget.take("a", 30)
+    assert not budget.take("a", 71) and not budget.take("a", 1000)
+    assert budget.take("a", 70)  # the refused ones used up nothing
+
+
+def test_an_amount_given_back_can_be_taken_again():
+    """A message refused by a later check, or one the bot did not take, gives back what it took."""
+    budget = Budget(limit=100, window=60, clock=Clock())
+    assert budget.take("a", 60) and budget.take("a", 40)
+    budget.give_back("a", 60)
+    assert budget.take("a", 60) and not budget.take("a", 1)
+    budget.give_back("b", 10)  # nothing was taken there: nothing changes
+    assert budget.take("b", 100)
+
+
+def test_idle_addresses_are_forgotten_once_many_are_tracked(monkeypatch):
+    monkeypatch.setattr("angatlo.intake.MAX_TRACKED_MAKERS", 2)
+    clock = Clock()
+    budget = Budget(limit=10, window=60, clock=clock)
+    budget.take("a", 10)
+    budget.take("b", 10)
+    clock.now = 120.0
+    budget.take("c", 10)  # three tracked: a and b have been idle for a whole window
+    assert budget.take("a", 10)
 
 
 def test_recent_ids_remember_the_newest_and_forget_the_oldest():

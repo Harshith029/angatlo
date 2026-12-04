@@ -2,7 +2,8 @@
 Messenger port.
 
 Shapes follow Meta's Cloud API reference (Graph v26.0):
-- the webhook carries entry[].changes[].value.messages[]; statuses[] are delivery receipts, ignored;
+- the webhook carries entry[].changes[].value.messages[]; statuses[] are delivery receipts, read only for
+  a reply that failed, and only for Meta's reason (failed_deliveries);
 - a maker is `from` (her wa_id, all digits), or `from_user_id` when she uses a WhatsApp username and
   shares no number (a business-scoped user id like "IN.1349..."); replies go to `to` or `recipient`;
 - sends go to POST /{phone-number-id}/messages; media is uploaded to POST /{phone-number-id}/media
@@ -24,8 +25,8 @@ from typing import Any
 
 import httpx
 
-from angatlo.adapters.http import Sleep, base_type, call, json_body
-from angatlo.runtime.ports import Inbound, InboundKind, Media, OutgoingButton, PermanentError
+from angatlo.adapters.http import Sleep, base_type, call, json_body, one_line
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, OutgoingButton, PermanentError
 
 SERVICE = "WhatsApp"
 GRAPH = "https://graph.facebook.com"
@@ -44,6 +45,7 @@ MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024  # WhatsApp's own limit for audio; photos 
 MEDIA_HOSTS = (".fbsbx.com", ".whatsapp.net")  # where Meta serves media; downloads carry our token
 _MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 IGNORED_TYPES = frozenset({"reaction", "system"})  # not something she said to us
+MAX_REASON = 300  # Meta's reason for a failed delivery, as much of it as a log line needs
 # What we can send, by MIME type: the WhatsApp message type and the file name it travels under.
 SENDABLE = {
     "audio/ogg": ("audio", "voice.ogg"),
@@ -79,24 +81,47 @@ def valid_signature(body: bytes, header: str | None, app_secret: str) -> bool:
     return hmac.compare_digest(header.removeprefix("sha256=").encode(), expected.encode())
 
 
+@dataclass(frozen=True)
+class DeliveryFailure:
+    """A reply Meta took but could not deliver: Meta's error code and its words for why. Her number and the
+    message stay out, so it can be logged."""
+    code: int
+    title: str
+    details: str = ""
+
+
 def parse_webhook(payload: object, phone_number_id: str = "") -> tuple[Inbound, ...]:
     """The makers' messages in one webhook call; delivery receipts and other events give none. Given
     our phone number ID, messages sent to any other number of the same business account are left out."""
+    found = (_inbound(message) for value in _values(payload, phone_number_id)
+             for message in _objects(value.get("messages")))
+    return tuple(inbound for inbound in found if inbound is not None)
+
+
+def failed_deliveries(payload: object, phone_number_id: str = "") -> tuple[DeliveryFailure, ...]:
+    """Replies Meta could not deliver, from the delivery receipts in one webhook call. A failed send is
+    otherwise silent: Meta took it, and it never reaches her."""
+    failed = (receipt for value in _values(payload, phone_number_id) for receipt in _objects(value.get("statuses"))
+              if receipt.get("status") == "failed")
+    return tuple(_failure(error) for receipt in failed for error in _objects(receipt.get("errors")) or [{}])
+
+
+def _values(payload: object, phone_number_id: str) -> list[dict[str, Any]]:
+    """The `value` of each messages change in one webhook call, for our number alone when it is given."""
     if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
-        return ()
-    found: list[Inbound] = []
-    for entry in _objects(payload.get("entry")):
-        for change in _objects(entry.get("changes")):
-            if change.get("field") != "messages":
-                continue
-            value = _part(change, "value")
-            if phone_number_id and _text(_part(value, "metadata").get("phone_number_id")) != phone_number_id:
-                continue
-            for message in _objects(value.get("messages")):
-                inbound = _inbound(message)
-                if inbound is not None:
-                    found.append(inbound)
-    return tuple(found)
+        return []
+    changes = (change for entry in _objects(payload.get("entry")) for change in _objects(entry.get("changes"))
+               if change.get("field") == "messages")
+    values = (_part(change, "value") for change in changes)
+    return [value for value in values
+            if not phone_number_id or _text(_part(value, "metadata").get("phone_number_id")) == phone_number_id]
+
+
+def _failure(error: dict[str, Any]) -> DeliveryFailure:
+    code = error.get("code")
+    return DeliveryFailure(code if isinstance(code, int) and not isinstance(code, bool) else 0,
+                           one_line(error.get("title"), MAX_REASON),
+                           one_line(_part(error, "error_data").get("details"), MAX_REASON))
 
 
 def _inbound(message: dict[str, Any]) -> Inbound | None:
@@ -155,6 +180,10 @@ class WhatsAppClient:
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
+
+    def reaches(self, maker_id: str) -> bool:
+        """Every maker who wrote on WhatsApp, by her number or her username's id; never a web chat maker."""
+        return bool(maker_id.strip()) and not maker_id.startswith(WEB_MAKER)
 
     def send_text(self, to: str, text: str) -> str:
         address = _recipient(to)

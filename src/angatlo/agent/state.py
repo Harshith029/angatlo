@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
 
@@ -68,6 +69,7 @@ class Case:
     validated_key: str | None = None
     validator_retries: int = 0
     submission_ref: str | None = None
+    quiet_until: datetime | None = None  # until then, another message that does not move her case on goes unanswered
     version: int = 0
 
     def fact(self, name: str) -> str | None:

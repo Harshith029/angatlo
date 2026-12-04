@@ -10,11 +10,18 @@ Shapes follow docs.sarvam.ai (checked 29 Nov 2026):
   Only completed gives a reading: partially_completed means some photos failed, and their fields would
   look missing rather than unread.
 - GET /doc-ai/v1/job/{id}/results: `result` holds the fields, and `annotations` mirrors it with a
-  confidence at every leaf. A field read with a confidence under 0.6, in any of its parts, counts as
-  unreadable, so a shaky reading cannot pass.
+  confidence at every leaf. A field read with too little confidence counts as unreadable, so a shaky
+  reading cannot pass (doubtful_fields): a text or number field with any part under 0.6, and a list with
+  an entry under 0.6 that is not a copy of a sure entry of the list (copies are left out). A part seen
+  to be empty has nothing to misread.
+
+`read_reply` gives those two as Sarvam sent them, and `reading_from_sarvam` makes the reading from
+them. The bake-off keeps the reply, so a new confidence rule is scored without paying for a new read.
+The bot keeps nothing (no reading cache): it only calls `read`.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import io
 import json
@@ -35,6 +42,8 @@ from angatlo.adapters.http import Sleep, base_type, call, json_body
 from angatlo.adapters.label_reader import (
     FIELDS,
     INSTRUCTIONS,
+    MAX_ENTRIES,
+    MAX_TEXT,
     REPLY_LIMIT,
     ReadingError,
     check_photos,
@@ -55,9 +64,16 @@ ENDED = FINISHED | {"partially_completed", "failed", "rejected", "cancelled"}
 MAX_NESTING = 8  # levels of an annotation searched for confidences; the schema nests at most 4
 FIRST_PAUSE, PAUSE_GROWTH, LONGEST_PAUSE = 1.0, 1.5, 5.0  # seconds between status checks
 SCHEMA_VERSION = "angatlo-label-1"  # in the idempotency key: a changed schema must be a new job
+MIN_CONFIDENCE = 0.6  # a part read less surely than this is unsure
+REPEAT_LIKENESS = 0.9  # an unsure list entry this alike to a sure one (difflib's ratio) is a copy of it
+LISTS = frozenset(field.name for field in FIELDS if field.kind in ("texts", "additives"))
 _JOB_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_FIELD_NAME = re.compile(r"[a-z_]+")  # "fssai_number", or the start of "additives[0].ins"
+_ANNOTATION_KEY = re.compile(r"([a-z_]+)(?:\[(\d{1,4})\])?(?:\.([a-z_]+))?")  # "batch", "additives[0].ins"
+_NUMBERS = re.compile(r"\d+")
 _STATUS_WORD = re.compile(r"[a-z_]{1,32}")
+
+Rated = list[tuple[float, object]]  # each confidence, with the part of the result it rates
+_UNKNOWN = object()  # no part of the result lines up with a note, so nothing shows it is empty: it counts
 _FIXED_TIME = (2026, 1, 1, 0, 0, 0)  # ZIP entries carry no real time, so the same photos make the same bytes
 
 
@@ -66,7 +82,7 @@ class SarvamReaderConfig:
     api_key: str = field(repr=False)
     language: str = "en-IN"  # a label's required details are in English or Hindi (Reg 4(5))
     mode: str = "basic"
-    min_confidence: float = 0.6
+    min_confidence: float = MIN_CONFIDENCE
     deadline_seconds: float = 120.0
 
 
@@ -131,15 +147,23 @@ class SarvamLabelReader:
             self._http.close()
 
     def read(self, photos: Sequence[Media]) -> LabelReading:
+        return reading_from_sarvam(self.read_reply(photos), self._config.min_confidence)
+
+    def read_reply(self, photos: Sequence[Media]) -> dict[str, Any]:
+        """Sarvam's reply to her photos as it was sent: the fields (`result`) and their confidences
+        (`annotations`), and nothing else of the job. A reply that holds no reading is tried once more."""
         check_photos(photos, ACCEPTED)
         pages = zip_pages(photos)
         for attempt in range(1, ATTEMPTS + 1):
             key = self._key(pages, attempt)
             found = self._finished_job(self._submit(pages, key), key)
+            reply = {"result": found.get("result"), "annotations": found.get("annotations")}
             try:
-                return reading_from_reply(found.get("result"), doubtful=self._doubtful(found.get("annotations")))
+                reading_from_reply(reply["result"])  # only to check that it holds a reading at all
             except ReadingError as error:
                 LOG.warning("unusable label reading", extra={"error": type(error).__name__, "attempt": attempt})
+                continue
+            return reply
         raise PermanentError(f"{SERVICE}: no usable reading after {ATTEMPTS} tries")
 
     def _key(self, pages: bytes, attempt: int) -> str:
@@ -183,25 +207,6 @@ class SarvamLabelReader:
             self._sleep(pause)
             pause = min(pause * PAUSE_GROWTH, LONGEST_PAUSE)
 
-    def _doubtful(self, annotations: object) -> set[str]:
-        """The fields Sarvam read with less confidence than we accept.
-
-        A key may name a field ("fssai_number") or a part of one ("additives[0].ins"). A list or an
-        object field carries a confidence for each of its parts, and the lowest one counts. A confidence
-        may come as a number or as text. If no field has a confidence the check cannot run, and that is
-        logged as a warning, so a change on Sarvam's side shows in the bake-off instead of passing quietly.
-        """
-        names, rated = {item.name for item in FIELDS}, {}
-        for key, note in annotations.items() if isinstance(annotations, Mapping) else ():
-            field_name = _FIELD_NAME.match(str(key))
-            confidence = _lowest_confidence(note)
-            if field_name and field_name.group(0) in names and confidence is not None:
-                name = field_name.group(0)
-                rated[name] = min(confidence, rated.get(name, 1.0))  # a field is as sure as its least sure part
-        if not rated:
-            LOG.warning("Sarvam sent no confidence for any field, so the confidence check did not run")
-        return {name for name, confidence in rated.items() if confidence < self._config.min_confidence}
-
     def _call(self, method: str, path: str, **request: Any) -> httpx.Response:
         options = {"timeout": TIMEOUT, "headers": self._auth, "max_bytes": REPLY_LIMIT} | request
         return call(self._http, method, f"{DOC_AI}{path}", service=SERVICE, sleep=self._sleep, **options)
@@ -214,26 +219,155 @@ def sarvam_schema() -> str:
 
 def request_setup(config: SarvamReaderConfig) -> str:
     """What a reading was asked with, without the key. A saved reading made with other settings is
-    read again in the bake-off."""
+    read again in the bake-off. The confidence rule is not part of it: the rule is applied after the
+    read, to the reply the bake-off keeps, so a new rule needs no new read."""
     schema = hashlib.sha256(sarvam_schema().encode()).hexdigest()[:12]
-    return f"{config.language} {config.mode} min-confidence {config.min_confidence} schema {schema}"
+    return f"{config.language} {config.mode} schema {schema}"
 
 
-def _lowest_confidence(note: object, depth: int = 0) -> float | None:
-    """The lowest confidence in a field's annotation: its own, or its parts' when the field is a list
-    or an object, such as the additives. Sources are skipped: their numbers are places on the page."""
+def reading_from_sarvam(reply: Mapping[str, Any], min_confidence: float = MIN_CONFIDENCE) -> LabelReading:
+    """The reading in a Sarvam reply (`result` and `annotations`, as `read_reply` gives them): its fields,
+    less those read with too little confidence, which count as unreadable, and less the unsure copies of
+    list entries that were read surely elsewhere. ReadingError if it holds no reading."""
+    if not isinstance(reply, Mapping):
+        raise ReadingError("the reply is not a JSON object")
+    result = reply.get("result")
+    doubtful, copies = _judge(reply.get("annotations"), result, min_confidence)
+    return reading_from_reply(_without(result, copies), doubtful=doubtful)
+
+
+def doubtful_fields(annotations: object, result: object = None, min_confidence: float = MIN_CONFIDENCE) -> set[str]:
+    """The fields Sarvam read with less confidence than we accept, by the kind of field.
+
+    A key may name a field ("fssai_number"), or an entry or a part of one ("additives[0].ins"), and a list
+    or an object field may carry a confidence for each part. A confidence may come as a number or as text.
+    - A part seen to be empty has nothing to misread, so its confidence (Sarvam gives such parts 0) does not
+      count. A note that lines up with no part of the result counts.
+    - A text or number field is doubtful if any part is under min_confidence: digits must be exact.
+    - A list entry under it is a copy, and left out of the reading, when a sure entry of the same list
+      repeats it with the same numbers (Sarvam copies a list once for each photo it is on), so everything
+      kept in a list was read surely. Any other unsure entry makes the whole list doubtful, and so does a
+      list rated as a whole under min_confidence.
+    If no field has a confidence the check cannot run, and that is logged as a warning, so a change on
+    Sarvam's side shows in the bake-off instead of passing quietly.
+    """
+    return _judge(annotations, result, min_confidence)[0]
+
+
+def _judge(annotations: object, result: object, min_confidence: float) -> tuple[set[str], dict[str, set[int]]]:
+    """The doubtful fields, and in each list the unsure entries that are copies of sure ones."""
+    fields = _rated_fields(annotations, result)
+    if not any(parts for entries in fields.values() for parts in entries.values()):
+        LOG.warning("Sarvam sent no confidence for any field, so the confidence check did not run")
+    values = result if isinstance(result, Mapping) else {}
+    doubtful: set[str] = set()
+    copies: dict[str, set[int]] = {}
+    for name, entries in fields.items():
+        verdict = _verdict(name, entries, values.get(name), min_confidence)
+        if verdict is None:
+            doubtful.add(name)
+        elif verdict:
+            copies[name] = verdict
+    return doubtful, copies
+
+
+def _without(result: object, copies: Mapping[str, set[int]]) -> object:
+    """The result less the unsure copies of list entries; the sure entry each one copies stays."""
+    if not copies or not isinstance(result, Mapping):
+        return result
+    trimmed = {name: [entry for index, entry in enumerate(result[name]) if index not in indexes]
+               for name, indexes in copies.items() if isinstance(result.get(name), list)}
+    return {**result, **trimmed}
+
+
+def _rated_fields(annotations: object, result: object) -> dict[str, dict[int | None, Rated]]:
+    """Each field's rated parts: by entry for a list (the entry's index), or for the field as a whole (None)."""
+    names = {field.name for field in FIELDS}
+    values = result if isinstance(result, Mapping) else {}
+    found: dict[str, dict[int | None, Rated]] = {}
+    for key, note in annotations.items() if isinstance(annotations, Mapping) else ():
+        match = _ANNOTATION_KEY.match(str(key))
+        if not match or match.group(1) not in names:
+            continue
+        name, index, part = match.group(1), match.group(2), match.group(3)
+        value, entries = values.get(name), found.setdefault(name, {})
+        if index is not None:  # one entry, or one part of one: "additives[0].ins"
+            entry = _entry(value, int(index))
+            rated = _rated(note, entry.get(part) if part and isinstance(entry, Mapping) else entry)
+            entries.setdefault(int(index), []).extend(rated)
+        elif isinstance(note, list):  # one note for each entry, in the list's order
+            for number, child in enumerate(note):
+                entries.setdefault(number, []).extend(_rated(child, _entry(value, number)))
+        else:
+            entries.setdefault(None, []).extend(_rated(note, value))
+    return found
+
+
+def _rated(note: object, value: object, depth: int = 0) -> Rated:
+    """Each confidence in a note, with the part of the result it rates. Sources are places on the page."""
     if depth > MAX_NESTING:
+        return []
+    if isinstance(note, list):
+        return [pair for number, child in enumerate(note) for pair in _rated(child, _entry(value, number), depth + 1)]
+    if not isinstance(note, Mapping):
+        return []
+    own = _confidence(note.get("confidence"))
+    rated: Rated = [(own, value)] if own is not None else []
+    return rated + [pair for key, child in note.items() if key not in ("confidence", "sources")
+                    for pair in _rated(child, value.get(key) if isinstance(value, Mapping) else _UNKNOWN, depth + 1)]
+
+
+def _verdict(name: str, entries: Mapping[int | None, Rated], value: object, min_confidence: float) -> set[int] | None:
+    """None if the field is doubtful; otherwise the unsure list entries that copy a sure one (doubtful_fields)."""
+    whole = _lowest(entries.get(None, []))
+    if whole is not None and whole < min_confidence:
         return None
-    if isinstance(note, Mapping):
-        found = [_confidence(note.get("confidence"))]
-        found += [_lowest_confidence(value, depth + 1) for key, value in note.items()
-                  if key not in ("confidence", "sources")]
-    elif isinstance(note, list):
-        found = [_lowest_confidence(item, depth + 1) for item in note]
-    else:
-        return None
-    numbers = [number for number in found if number is not None]
-    return min(numbers) if numbers else None
+    lows = {index: low for index, parts in entries.items() if index is not None and (low := _lowest(parts)) is not None}
+    unsure = {index for index, low in lows.items() if low < min_confidence}
+    if not unsure:
+        return set()
+    if name not in LISTS or len(unsure) > MAX_ENTRIES:
+        return None  # a text or number field, or more unsure entries than a reading keeps
+    sure = list(dict.fromkeys(_entry_text(_entry(value, index)) for index, low in lows.items() if low >= min_confidence))
+    copies = all(_repeated(_entry_text(_entry(value, index)), sure[:MAX_ENTRIES]) for index in unsure)
+    return unsure if copies else None
+
+
+def _lowest(parts: Rated) -> float | None:
+    """The lowest confidence among the parts that hold something."""
+    held = [confidence for confidence, value in parts if not _empty(value)]
+    return min(held) if held else None
+
+
+def _empty(value: object, depth: int = 0) -> bool:
+    """Whether a part is seen to hold nothing: no text, or only empty parts. An unknown part is not empty."""
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, Mapping | list) and depth < MAX_NESTING:
+        return all(_empty(part, depth + 1) for part in (value.values() if isinstance(value, Mapping) else value))
+    return value is None
+
+
+def _entry(value: object, index: int) -> object:
+    return value[index] if isinstance(value, list) and index < len(value) else _UNKNOWN
+
+
+def _entry_text(entry: object) -> str:
+    """A list entry as plain lower-case words, to tell a copy of an entry from a different entry."""
+    if entry is _UNKNOWN:
+        return ""  # nothing to compare: an unsure entry like this is never taken for a copy
+    parts = entry.values() if isinstance(entry, Mapping) else (entry,)
+    return " ".join(re.findall(r"\w+", " ".join(str(part)[:MAX_TEXT] for part in parts if part).lower()))
+
+
+def _repeated(text: str, sure: list[str]) -> bool:
+    """Whether a sure entry is a copy of this one: the same numbers (an INS number, a percentage) and the
+    words alike, give or take a letter or two."""
+    if not text:
+        return False
+    numbers = _NUMBERS.findall(text)
+    alike = [entry for entry in sure if _NUMBERS.findall(entry) == numbers]
+    return text in alike or bool(difflib.get_close_matches(text, alike, n=1, cutoff=REPEAT_LIKENESS))
 
 
 def zip_pages(photos: Sequence[Media]) -> bytes:

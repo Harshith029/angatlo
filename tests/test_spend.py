@@ -1,10 +1,15 @@
-"""The spend guard: each paid Sarvam call is priced and charged before it is made, and refused past the day's cap."""
+"""The spend guard: each paid Sarvam call is priced and charged before it is made, and refused past the day's cap.
+A call Sarvam itself would refuse is never charged."""
 import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import httpx
 import pytest
+from mock_http import Recorder
+from test_sarvam import ogg
 
+from angatlo.adapters.sarvam import MAX_SPEAK_CHARACTERS, MAX_TRANSLATE_CHARACTERS, SarvamClient, SarvamConfig
 from angatlo.runtime.ports import Media, PermanentError, Transcript
 from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard, start_of_indian_day
 from angatlo.runtime.sqlite_store import Database, SqliteSpend
@@ -38,6 +43,13 @@ class FakeSarvam:
         self.calls.append("translate")
         return text
 
+    # Sarvam's own limits, which the guard asks about first: this stand-in takes everything
+    def check_audio(self, audio: Media) -> None: ...
+
+    def check_speech(self, text: str, language: str) -> None: ...
+
+    def check_translation(self, text: str, source: str, target: str) -> None: ...
+
 
 class FakeReader:
     def __init__(self) -> None:
@@ -68,6 +80,34 @@ def test_each_call_is_charged_at_sarvams_price_before_it_is_made(database):
     voice.speak("x" * 301, "te-IN")  # Rs 3 per 1,000 characters, rounded up: 91 paise
     GuardedReader(FakeReader(), guard, jobs_per_read=2).read([PHOTO] * 3)  # Rs 1 a page, two jobs at most
     assert guard.spent_today() == 25 + 60 + 91 + 600
+
+
+def sarvam_on(recorder: Recorder) -> SarvamClient:
+    return SarvamClient(SarvamConfig(api_key="test-key"), http=recorder.client(), sleep=lambda seconds: None)
+
+
+@pytest.mark.parametrize("call", [
+    lambda voice: voice.translate("ಅ" * 4096, "kn-IN", "en-IN"),  # her longest WhatsApp message: was Rs 8.20
+    lambda voice: voice.translate("   ", "en-IN", "kn-IN"),
+    lambda voice: voice.translate("Hello", "en-IN", "fr-FR"),
+    lambda voice: voice.speak("x" * (MAX_SPEAK_CHARACTERS + 1), "kn-IN"),
+    lambda voice: voice.speak("Hello", "xx-IN"),
+    lambda voice: voice.transcribe(Media("v1", "audio/ogg", b"")),
+    lambda voice: voice.transcribe(Media("v1", "audio/ogg", ogg(45))),
+], ids=["translate-too-long", "translate-nothing", "translate-unknown-language", "speak-too-long",
+        "speak-unknown-language", "transcribe-nothing", "transcribe-over-30-s"])
+def test_a_call_sarvam_would_refuse_is_never_charged(database, call):
+    """Sarvam's client refuses these before any request. The guard used to charge them first."""
+    guard, recorder = guard_for(database, "25"), Recorder(httpx.Response(200, json={}))
+    with pytest.raises(PermanentError):
+        call(GuardedVoice(sarvam_on(recorder), guard))
+    assert guard.spent_today() == 0 and recorder.requests == []
+
+
+def test_a_call_at_sarvams_limit_is_charged_and_made(database):
+    guard, recorder = guard_for(database, "25"), Recorder(httpx.Response(200, json={"translated_text": "ನಮಸ್ಕಾರ"}))
+    GuardedVoice(sarvam_on(recorder), guard).translate("x" * MAX_TRANSLATE_CHARACTERS, "en-IN", "kn-IN")
+    assert guard.spent_today() == 200 and len(recorder.requests) == 1
 
 
 def test_a_translation_into_the_same_language_costs_nothing(database):

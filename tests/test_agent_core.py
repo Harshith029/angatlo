@@ -1,9 +1,14 @@
 """Conversation scenarios for the pure decision core: one event in, new case and commands out."""
-from datetime import datetime
+import re
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
+from conftest import GOOD_LABEL
 
 from angatlo.agent.core import step
+from angatlo.agent.draft import merge
 from angatlo.agent.events import (
     ButtonIn,
     HelperResolved,
@@ -14,6 +19,7 @@ from angatlo.agent.events import (
     Purge,
     ReadFailed,
     ReadLabel,
+    RecordBatch,
     Rendered,
     RenderFailed,
     RenderLabel,
@@ -29,10 +35,11 @@ from angatlo.agent.events import (
     ValidateListing,
     ValidatorDown,
 )
-from angatlo.agent.messages import MAX_BUTTONS, MAX_TITLE, MESSAGES
+from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Case, Stage
+from angatlo.agent.state import Case, Stage, without_facts
 from angatlo.models import LabelReading
+from angatlo.rules.items import ITEM_KEYS
 
 NOW = datetime(2026, 12, 3, 10, 0)
 SAMBAR = LabelReading(food_name_front="Sambar Podi",
@@ -92,11 +99,33 @@ def confirmed(case, value):
     return run(case, answer(value), ButtonIn("RB:yes"))
 
 
-def test_first_message_asks_for_consent_with_two_buttons():
+def test_first_message_gets_the_guide_then_the_consent_question_with_two_buttons():
+    """WhatsApp no longer tells a bot that a chat was opened (Meta removed that event in March 2026), so the
+    guide answers her first message, whatever it is."""
     case, commands = run(start(), TextIn(text="hi"))
     assert case.stage == Stage.CONSENT
-    assert said(commands) == ["welcome_consent"]
+    assert said(commands) == ["guide", "welcome_consent"]
     assert last_buttons(commands) == [f"G0:yes:{DEFAULT_POLICY.consent_version}", "G0:no"]
+
+
+def test_help_sends_the_guide_then_her_current_question_and_keeps_her_place():
+    case = read_and_categorised()
+    again, commands = run(case, TextIn(text="help", intent=Intent.HELP))
+    assert said(commands) == ["guide", "ask_fssai"]
+    assert (again.pending, again.facts, again.misreads) == (case.pending, case.facts, case.misreads)
+
+
+def test_help_as_her_first_message_sends_the_guide_once():
+    case, commands = run(start(), TextIn(text="help", intent=Intent.HELP))
+    assert case.stage == Stage.CONSENT
+    assert said(commands) == ["guide", "welcome_consent"]
+
+
+def test_start_repeats_her_current_step_and_is_never_taken_as_her_answer():
+    case = read_and_categorised()
+    again, commands = run(case, TextIn(text="/start", answer="/start", intent=Intent.START))
+    assert said(commands) == ["ask_fssai"]
+    assert (again.pending, again.proposed, again.misreads) == (case.pending, None, case.misreads)
 
 
 def test_saying_no_to_consent_closes_the_case():
@@ -126,6 +155,143 @@ def test_reading_gives_a_summary_then_asks_the_product_type():
     assert case.pending == "q_category"
 
 
+@pytest.mark.parametrize("kind, expected", [
+    ("resolve:additives", "the additives on your label"), ("resolve:address", "your name and address on your label"),
+    ("verify_fssai", "checking your FSSAI number"), ("resolve:something_new", "your case"),
+])
+def test_a_helper_task_names_what_the_helper_works_on(kind, expected):
+    """Live test, 1 Dec: a helper task for her additives told her only "a helper will help with your case"."""
+    assert topic(kind) == expected
+
+
+def test_every_label_item_has_a_name_for_its_helper_task():
+    assert set(ITEM_TOPICS) == set(ITEM_KEYS)
+
+
+def waiting_for_fssai():
+    return replace(read_and_categorised(), stage=Stage.WAITING, pending=None, open_handoffs=frozenset({"verify_fssai"}))
+
+
+def told_over(case, timed_events):
+    """What she is told when each event comes the given number of seconds after NOW."""
+    told = []
+    for seconds, event in timed_events:
+        result = step(case, event, NOW + timedelta(seconds=seconds))
+        case, told = result.case, told + said(result.commands)
+    return told
+
+
+def test_a_burst_of_photos_while_a_helper_works_gets_one_reply():
+    """Live test, 1 Dec: ten photos sent while her FSSAI number was being checked got ten copies of
+    "A helper is still working on checking your FSSAI number"."""
+    assert told_over(waiting_for_fssai(), [(2 * n, PhotoIn(f"p{n}")) for n in range(10)]) == ["waiting"]
+
+
+def test_a_message_after_a_pause_is_answered_again():
+    pause = DEFAULT_POLICY.burst_seconds + 1
+    assert told_over(waiting_for_fssai(), [(0, TextIn(text="hi")), (pause, TextIn(text="any news?"))]) == [
+        "waiting", "waiting"]
+
+
+def test_stickers_before_any_photo_get_one_request_for_photos():
+    """Live test, 1 Dec: four stickers, which reach the bot as empty texts, got four copies of "Please send
+    clear photos of your label"."""
+    assert told_over(consented(), [(n, TextIn(text="")) for n in range(4)]) == ["ask_photos"]
+
+
+def test_a_question_she_has_not_answered_is_always_asked_again():
+    """The quiet is for messages that only say where her case stands, never for a question she must answer."""
+    first = step(read_and_categorised(), TextIn(text="hmm"), NOW)
+    second = step(first.case, TextIn(text="hmm"), NOW + timedelta(seconds=1))
+    assert said(first.commands) and said(second.commands)
+
+
+def asked_for_batch():
+    return replace(read_and_categorised(), stage=Stage.ASKING, pending="q_batch", proposed=None)
+
+
+def test_she_is_told_the_batch_number_made_for_her():
+    """Live test, 1 Dec: "New batch" moved on to the next question without saying the number it made."""
+    _, commands = run(asked_for_batch(), ButtonIn("A:q_batch:new"))
+    told = next(c for c in commands if isinstance(c, Say) and c.message == "batch_made")
+    assert told.params["batch"] == "SP-261203-1"
+
+
+def test_a_batch_made_after_midnight_in_india_carries_indias_date():
+    """At 1:30 am in India on 4 Dec it is still 3 Dec in UTC, the bot's clock."""
+    result = step(asked_for_batch(), ButtonIn("A:q_batch:new"), datetime(2026, 12, 3, 20, 0, tzinfo=UTC))
+    assert result.case.fact("batch") == "SP-261204-1"
+
+
+def test_a_typed_answer_is_not_read_back_as_heard():
+    """Live test, 1 Dec: typed answers came back as "I heard: ...". The read-back fits typed and spoken alike."""
+    assert "heard" not in MESSAGES["readback"]
+
+
+def test_she_is_not_asked_about_additives_her_ingredients_already_named():
+    """Live test, 1 Dec: she listed "acidity regulator INS 260" and "preservative INS 211" in her ingredients,
+    then was asked "Do you add any preservative, colour or other additive?" all the same."""
+    unread = replace(SAMBAR, ingredients=(), additives=(), unreadable=("ingredients", "additives"))
+    case = replace(read_and_categorised(), reading=unread, retakes=DEFAULT_POLICY.max_retakes,
+                   stage=Stage.ASKING, pending="q_ingredients", proposed=None)
+    case, commands = run(case, answer("Coriander, chilli, acidity regulator INS 330, preservative INS 211"),
+                         ButtonIn("RB:yes"))
+    assert case.pending != "q_additives" and "ask_additives" not in said(commands)
+
+
+def test_the_storage_line_is_quoted_without_a_stray_full_stop():
+    """Live test, 1 Dec: "Keep the lid closed.'. Is that right?"."""
+    text = MESSAGES["ask_storage"].format(storage=DEFAULT_POLICY.default_storage)
+    assert ".'." not in text and text.endswith("Is that right?")
+
+
+def test_the_storage_line_she_is_offered_fits_a_pouch_as_well_as_a_jar():
+    """Live run, 4 Dec: her papad pouch was offered "Keep the lid closed", and a pouch has no lid."""
+    storage = DEFAULT_POLICY.default_storage.lower()
+    assert "lid" not in storage and "pack" in storage and storage.startswith("store in a cool, dry place")
+
+
+def summary_of(reading):
+    _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(reading))
+    return next(c.params for c in commands if isinstance(c, Say) and c.message == "summary")
+
+
+def test_the_summary_counts_a_part_the_reader_could_not_read_as_not_clear():
+    """Live test, 1 Dec: the summary said "Not clear: 1", then asked for clearer photos of three parts it
+    had counted as missing. A part the reader could not read may well be on her label."""
+    before = summary_of(SAMBAR)
+    after = summary_of(replace(SAMBAR, ingredients=(), unreadable=("ingredients",)))
+    assert int(after["unclear"]) == int(before["unclear"]) + 1
+    assert (after["missing"], after["total"]) == (before["missing"], before["total"])
+
+
+def test_a_shelf_life_is_read_back_with_its_unit():
+    """She may have said months; the read-back shows the days that will be printed, so she can change them."""
+    case = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_shelf_days", proposed=None)
+    _, commands = run(case, answer("360"))
+    readback = next(c for c in commands if isinstance(c, Say) and c.message == "readback")
+    assert readback.params["value"] == "360 days"
+
+
+@pytest.mark.parametrize("question_id, typed, shown", [
+    ("q_storage_text", "Store in a cool, dry place. Close the pack after opening.",
+     "Store in a cool, dry place. Close the pack after opening"),
+    ("q_mrp", "82", "₹82"),
+    ("q_mrp", "82.", "₹82"),
+    ("q_mrp", "1250.50", "₹1,250.50"),
+    ("q_annual_sales", "300000", "₹3,00,000"),
+    ("q_annual_sales", "12345678", "₹1,23,45,678"),
+])
+def test_a_read_back_shows_her_answer_with_one_full_stop_and_rupees_as_rupees(question_id, typed, shown):
+    """Live run, 4 Dec: "...Close the pack after opening.. Is that correct?", and "I understood: 82." for her MRP.
+    Rupees are grouped as on her price tags (₹3,00,000, review of 4 Dec). What is saved is still her answer as
+    she gave it."""
+    asked = replace(read_and_categorised(), stage=Stage.ASKING, pending=question_id, proposed=None)
+    case, commands = run(asked, answer(typed))
+    readback = next(c for c in commands if isinstance(c, Say) and c.message == "readback")
+    assert (readback.params["value"], case.proposed) == (shown, typed)
+
+
 def test_answers_are_read_back_before_they_count():
     case, commands = run(read_and_categorised(), answer("20123456789012"))
     assert said(commands) == ["readback"]
@@ -138,6 +304,89 @@ def test_change_on_a_read_back_asks_again():
     case, commands = run(read_and_categorised(), answer("2012345"), ButtonIn("RB:no"))
     assert case.pending == "q_fssai"
     assert said(commands)[-1] == "ask_fssai"
+
+
+def test_a_plain_yes_or_no_to_a_read_back_counts_as_its_button():
+    """Live run, 4 Dec: she said "Yes, that is correct." to "I understood: 10015022003936. Is that correct?", was
+    told "Sorry, I did not catch that" and asked for the number again. Only the Correct button worked."""
+    case, _ = run(read_and_categorised(), answer("20123456789012"), TextIn(text="Yes, that is correct.", confirms=True))
+    assert case.facts["fssai_number"].value == "20123456789012"
+    case, commands = run(read_and_categorised(), answer("20123456789012"), TextIn(text="No", confirms=False))
+    assert (case.pending, case.proposed, said(commands)[-1]) == ("q_fssai", None, "ask_fssai")
+
+
+def test_a_yes_or_no_to_a_read_back_is_never_saved_as_her_answer():
+    """The parser reads a reply against the question, so a "yes" to her food name's read-back was a new food name
+    ("yes"), and a "no" to her additives' read-back chose "no additives"."""
+    naming = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_food_name", proposed=None)
+    case, _ = run(naming, answer("Sambar Podi"), TextIn(text="yes", answer="yes", confirms=True))
+    assert case.facts["food_name"].value == "Sambar Podi"
+    adding = replace(read_and_categorised(), stage=Stage.ASKING, pending="q_additives", proposed=None)
+    case, commands = run(adding, answer("citric acid"), TextIn(text="no", answer="none", confirms=False))
+    assert ("additives" in case.facts, case.pending, said(commands)[-1]) == (False, "q_additives", "ask_additives")
+
+
+def test_a_yes_with_nothing_to_confirm_is_not_understood():
+    _, commands = run(read_and_categorised(), TextIn(text="yes", confirms=True))
+    assert said(commands) == ["not_understood", "ask_fssai"]
+
+
+def test_a_reply_not_understood_at_a_read_back_repeats_the_read_back():
+    """Live run, 4 Dec: after "Sorry, I did not catch that" she was asked for her FSSAI number again, while the
+    number she had given still waited for her yes."""
+    case, commands = run(read_and_categorised(), answer("20123456789012"), TextIn(text="hmm"))
+    assert (said(commands)[-2:], case.proposed) == (["not_understood", "readback"], "20123456789012")
+
+
+# Her label as the reader read it in the live run of 4 Dec: all 14 digits of her FSSAI number, but no FSSAI logo.
+LABELLED = replace(SAMBAR, fssai_number="10015022003936")
+CHECKED_LABEL_NUMBER = HelperResolved("verify_fssai", {"fssai_checked": "10015022003936", "fssai_verified": "yes"})
+
+
+def labelled():
+    return run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(LABELLED),
+               ButtonIn("A:q_category:spice_mix"))
+
+
+def test_the_fssai_number_her_label_shows_is_offered_for_her_yes_not_asked_for_again():
+    """Live run, 4 Dec: the reader read all 14 digits of her FSSAI number and only the logo was missing, yet she
+    was asked to type the number."""
+    case, commands = labelled()
+    offer = [c for c in commands if isinstance(c, Say)][-1]
+    assert (offer.message, dict(offer.params), case.proposed) == (
+        "fssai_on_label", {"number": "10015022003936"}, "10015022003936")
+    assert [b.id for b in offer.buttons] == ["RB:yes", "RB:no"]
+    case, _ = run(case, TextIn(text="Yes", confirms=True))
+    assert case.facts["fssai_number"].value == "10015022003936" and merge(case).fssai_logo
+
+
+def test_no_to_the_number_on_her_label_asks_her_for_it_and_does_not_offer_it_again():
+    case, commands = run(labelled()[0], ButtonIn("RB:no"))
+    assert (case.pending, case.proposed, said(commands)[-1]) == ("q_fssai", None, "ask_fssai")
+    case, commands = run(case, answer("2012345"), ButtonIn("RB:no"))
+    assert said(commands)[-1] == "ask_fssai"
+
+
+def test_a_reply_not_understood_at_her_labels_number_offers_it_again():
+    case, commands = run(labelled()[0], TextIn(text="hmm"))
+    assert said(commands) == ["not_understood", "fssai_on_label"] and case.proposed == "10015022003936"
+
+
+def test_a_number_she_gives_after_another_was_checked_is_checked_before_her_label():
+    """Live run, 4 Dec: a helper checked one number on FoSCoS, and a number she gave after it would have gone onto
+    her label unchecked."""
+    case, _ = run(labelled()[0], ButtonIn("RB:no"), answer("20123456789012"), ButtonIn("RB:yes"))
+    case, commands = run(case, CHECKED_LABEL_NUMBER, answer("9876543211"), ButtonIn("RB:yes"))
+    opened = [(c.kind, dict(c.detail)) for c in commands if isinstance(c, OpenHandoff)]
+    assert opened == [("verify_fssai", {"number": "20123456789012"})]
+    assert "fssai_verified" not in case.facts and "verify_fssai" in case.open_handoffs
+
+
+def test_the_number_she_confirmed_is_checked_once():
+    case, _ = run(labelled()[0], ButtonIn("RB:yes"))
+    case, commands = run(case, CHECKED_LABEL_NUMBER, answer("9876543211"), ButtonIn("RB:yes"))
+    assert not [c for c in commands if isinstance(c, OpenHandoff) and c.kind == "verify_fssai"]
+    assert case.facts["fssai_verified"].value == "yes"
 
 
 def test_three_misheard_answers_hand_over_to_a_helper():
@@ -174,6 +423,24 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     assert any(isinstance(c, RenderLabel) for c in commands)
 
 
+def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_closes():
+    """Live run, 4 Dec: she said she has a lab report, so a helper took over the nutrition values. When the FSSAI
+    check closed first, she was asked about the lab report again."""
+    no_nutrition = replace(GOOD_LABEL, nutrition_text="", nutrients=())
+    case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(no_nutrition),
+                         ButtonIn("A:q_category:pickle"))
+    assert (case.pending, case.open_handoffs) == ("q_nutrition", frozenset({"verify_fssai"}))
+    case, commands = run(case, ButtonIn("A:q_nutrition:have"))
+    assert case.open_handoffs == frozenset({"verify_fssai", "nutrition_report"})
+
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    assert (case.stage, case.pending, said(commands)) == (Stage.WAITING, None, ["waiting"])
+
+    values = "Per 100 g: Energy=250 kcal; Protein=2.5 g; Carbohydrate=10 g; Total sugars=1 g; Total fat=22 g"
+    case, commands = run(case, HelperResolved("nutrition_report", {"nutrition": values}))
+    assert case.stage == Stage.RENDERING and any(isinstance(c, RenderLabel) for c in commands)
+
+
 def _rendered():
     case, _ = _through_label_questions()
     case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
@@ -202,6 +469,20 @@ def _approved_label():
     return run(case, ButtonIn(last_buttons(commands)[0]))
 
 
+def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_life_she_gave():
+    case, commands = _rendered()
+    _, commands = run(case, ButtonIn(last_buttons(commands)[0]))
+    assert [c for c in commands if isinstance(c, RecordBatch)] == [
+        RecordBatch("SP-261203-1", "2026-12-01", 120, case.label_hash or "")]
+
+
+def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
+    """Dates printed on her own pack are kept as printed, never parsed, so they give no dates to keep."""
+    case, commands = _rendered()
+    _, commands = run(without_facts(case, ("packing_date",)), ButtonIn(last_buttons(commands)[0]))
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+
+
 def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     case, _ = _approved_label()
     case, _ = confirmed(case, "80")
@@ -210,7 +491,8 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     assert case.pending == "q_selling_price"
 
 
-def test_full_spice_journey_ends_submitted_in_test_mode():
+def _listing_being_saved():
+    """The spice journey from her approved label to her test listing being saved."""
     case, _ = _approved_label()
     case, _ = confirmed(case, "40")
     case, commands = confirmed(case, "85")
@@ -226,9 +508,86 @@ def test_full_spice_journey_ends_submitted_in_test_mode():
     assert case.stage == Stage.SUBMIT_REVIEW
     case, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert any(isinstance(c, SubmitListing) for c in commands)
-    case, commands = run(case, Submitted("SANDBOX-1"))
+    return case
+
+
+def test_full_spice_journey_ends_submitted_in_test_mode():
+    case, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
     assert case.stage == Stage.SUBMITTED
-    assert said(commands)[-1] == "submitted"
+    assert said(commands) == ["submitted", "freshness"]
+
+
+def test_once_her_listing_is_saved_she_is_told_until_when_her_batch_may_be_sold_herself_and_online():
+    """Packed on 1 Dec 2026 with 120 days' shelf life, so her label's use-by date is 31 Mar 2027. Online, FSSAI wants
+    30% of the shelf life (36 days) or 45 days still left when it reaches the buyer: 36 days before is 23 Feb."""
+    _, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
+    [told] = [c for c in commands if isinstance(c, Say) and c.message == "freshness"]
+    assert dict(told.params) == {"batch": "SP-261203-1", "use_by": "31/03/2027", "online_by": "23/02/2027"}
+
+
+def test_without_the_packing_date_she_gave_she_is_told_only_that_her_listing_is_saved():
+    _, commands = run(without_facts(_listing_being_saved(), ("packing_date",)), Submitted("SANDBOX-1"))
+    assert said(commands) == ["submitted"]
+
+
+def run_with(policy, case, *events):
+    commands = []
+    for event in events:
+        result = step(case, event, NOW, policy)
+        case = result.case
+        commands.extend(result.commands)
+    _assert_whatsapp_limits(commands)
+    return case, commands
+
+
+def _where_to_sell(sales, other_states, registered):
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, sales)
+    return run(case, ButtonIn(f"A:q_other_states:{other_states}"), ButtonIn(f"A:q_gst_registered:{registered}"))
+
+
+@pytest.mark.parametrize("sales, other_states, registered, message", [
+    ("300000", "yes", "yes", "radius_registered"),
+    ("300000", "yes", "no", "radius_other_states"),
+    ("5000000", "no", "no", "radius_over_threshold"),
+    ("300000", "no", "no", "radius_pan_enrolment"),
+])
+def test_she_is_told_in_her_own_words_where_her_listing_can_reach(sales, other_states, registered, message):
+    _, commands = _where_to_sell(sales, other_states, registered)
+    assert message in said(commands)
+
+
+def test_she_is_told_in_her_own_words_that_she_needs_an_fssai_licence():
+    case, commands = _where_to_sell("20000000", "no", "no")
+    assert "fssai_licence_needed" in said(commands)
+    assert "fssai_licence" in case.open_handoffs
+
+
+THIRD_PERSON = re.compile(r"\b(she|her|hers|herself)\b", re.IGNORECASE)
+
+
+def test_no_message_to_her_speaks_of_her_as_she():
+    """Live test, 2 Dec: she was told "Until then, listings stay in her state", a reason written for helpers
+    and sent to her through a "{reason}" message."""
+    texts = [*MESSAGES.values(), *HANDOFF_TOPICS.values(), *ITEM_TOPICS.values()]
+    assert [text for text in texts if THIRD_PERSON.search(text)] == []
+    assert [name for name, text in MESSAGES.items() if "{reason}" in text] == []
+
+
+@pytest.mark.parametrize("courier, message", [(Decimal("0"), "price_review"), (Decimal("15"), "price_review_courier")])
+def test_the_price_message_names_a_courier_cost_only_when_one_is_counted(courier, message):
+    """Live test, 2 Dec: it said "after the app's commission and courier" though no courier cost was counted."""
+    policy = replace(DEFAULT_POLICY, courier_per_unit=courier)
+    case, _ = _approved_label()
+    case, _ = run_with(policy, case, answer("40"), ButtonIn("RB:yes"), answer("85"))
+    case, commands = run_with(policy, case, ButtonIn("RB:yes"))
+    [review] = [c for c in commands if isinstance(c, Say) and c.message.startswith("price_review")]
+    assert review.message == message
+    assert ("courier" in review.params) == (courier > 0)
+    assert "courier" not in MESSAGES["price_review"]
 
 
 def test_known_listing_error_re_asks_the_matching_question():
@@ -282,10 +641,22 @@ def test_failed_render_hands_over_to_a_helper():
     assert any(isinstance(c, OpenHandoff) and c.kind == "render_failed" for c in commands)
 
 
-def test_a_closed_case_only_says_it_is_closed():
-    case, commands = run(Case(case_id="c1", maker_id="m1", stage=Stage.CLOSED), TextIn(text="hello"))
-    assert case.stage == Stage.CLOSED
-    assert said(commands) == ["closed"]
+def test_a_maker_who_said_no_at_the_start_can_start_again():
+    """It told her "Send 'hi' to start a new one", and 'hi' only repeated that."""
+    closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    case, commands = run(closed, TextIn(text="hi"))
+    assert case.stage == Stage.CONSENT
+    assert said(commands) == ["guide", "welcome_consent"]
+    case, _ = run(case, ButtonIn(f"G0:yes:{DEFAULT_POLICY.consent_version}"))
+    assert case.stage == Stage.PHOTOS
+
+
+def test_she_can_delete_her_data_after_saying_no_at_the_start():
+    closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
+    case, commands = run(closed, TextIn(text="delete", intent=Intent.DELETE))
+    assert said(commands) == ["confirm_delete"]
+    _, commands = run(case, ButtonIn("DEL:yes"))
+    assert Purge() in commands
 
 
 def test_failed_submission_goes_to_a_helper():
@@ -322,3 +693,38 @@ def test_a_timer_from_an_earlier_stage_is_dropped_without_a_word(timer):
 def test_a_timer_on_a_closed_case_is_dropped_without_a_word():
     closed, _ = run(start(), TextIn(text="hi"), ButtonIn("G0:no"))
     assert run(closed, TimerFired("photos_settled")) == (closed, [])
+
+
+def test_the_label_summary_reads_right_for_any_count():
+    text = MESSAGES["summary"].format(total="15", fine="14", missing="1", unclear="0")
+    assert "1 are" not in text and "Missing: 1" in text and "Fine: 14" in text
+
+
+def test_she_hears_the_label_is_being_read_before_the_reading_starts():
+    """The reading takes up to a minute, and the runtime carries out commands in order."""
+    _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"))
+    told = next(i for i, command in enumerate(commands) if isinstance(command, Say) and command.message == "reading")
+    read = next(i for i, command in enumerate(commands) if isinstance(command, ReadLabel))
+    assert told < read
+
+
+def test_a_retake_reads_only_her_new_photos_and_keeps_what_was_read_before():
+    blurred = replace(SAMBAR, net_quantity="", unreadable=("net_qty",))
+    case, commands = run(consented(), PhotoIn("p1"), PhotoIn("p2"), TimerFired("photos_settled"), LabelRead(blurred),
+                         ButtonIn("A:q_category:spice_mix"))
+    assert case.stage == Stage.PHOTOS and case.photo_ids == () and said(commands)[-1] == "retake_parts"
+    case, commands = run(case, PhotoIn("p3"), TimerFired("photos_settled"))
+    assert ReadLabel(("p3",)) in commands  # not p1 and p2 again
+    case, _ = run(case, LabelRead(LabelReading(net_quantity="Net Wt. 200 g")))
+    assert (case.reading.net_quantity, case.reading.food_name_front) == ("Net Wt. 200 g", "Sambar Podi")
+    assert case.reading.unreadable == ()
+
+
+def test_a_word_sent_along_with_her_photos_gets_no_reminder():
+    case, commands = run(consented(), PhotoIn("p1"), TextIn(text="sent"))
+    assert "ask_photos" not in said(commands[1:]) and case.photo_ids == ("p1",)
+
+
+def test_a_word_before_any_photo_gets_the_reminder():
+    _, commands = run(consented(), TextIn(text="what now"))
+    assert said(commands) == ["ask_photos"]

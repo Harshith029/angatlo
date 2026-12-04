@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Cases · Angatlo helper console{% endblock %}
+{% block main %}
+<h1>Cases</h1>
+<p class="muted">The latest {{ limit }} cases, newest first. Open one to see every step, how long her label and her
+  listing took, and what her case cost.</p>
+{% if cases %}
+<table>
+  <tr><th>Case</th><th>Who</th><th>Her case is at</th><th>Her language</th><th>Cost, at most</th></tr>
+  {% for case in cases %}<tr><td><a href="/trace/{{ case.id }}">{{ case.id }}</a></td><td>{{ case.maker }}</td><td>{{ case.stage }}</td><td>{{ case.language }}</td><td>{{ case.cost }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">No cases yet.</p>
+{% endif %}
+{% endblock %}

@@ -28,9 +28,26 @@ NO_WORDS = frozenset({"no", "nope", "nahi", "nahin", "na", "ledu", "kadu", "vadd
 NEGATIONS = NO_WORDS | {"not", "never", "dont", "don't", "doesnt", "doesn't", "isnt", "isn't"}
 NEGATION_WINDOW = 2  # a negation this many words before a keyword cancels it ("no lab report")
 MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself, not a yes or no
+# Her reply to "Is that correct?" is a plain yes or no only when each of its words is one of these, as in "Yes,
+# that is correct." A reply with more in it, such as a corrected number, is read as her answer instead.
+CONFIRM_WORDS = YES_WORDS | {"sahi", "theek", "thik", "fine", "exactly", "sure", "true", "ಸರಿ", "सही", "ठीक"}
+WRONG_WORDS = frozenset({"wrong", "incorrect", "galat", "tappu", "गलत", "ತಪ್ಪು", "తప్పు"})
+FILLER_WORDS = frozenset({"that", "that's", "thats", "this", "it", "it's", "its", "is", "all", "the", "very", "good",
+                          "absolutely", "bilkul", "number", "date", "price", "name", "address", "same", "thank",
+                          "thanks", "you", "please", "sir", "madam", "ma'am", "andi", "hai", "है", "ಇದೆ", "అండి"})
+READBACK_WORDS = CONFIRM_WORDS | WRONG_WORDS | NEGATIONS | FILLER_WORDS
+CORRECT_OBJECTS = frozenset({"it", "this", "that", "the", "all", "please"})  # "correct it" asks for a change
+TOKEN_PUNCTUATION = ".,!?;:'\"()"  # taken off each word's ends
+WORD_BREAKS = tuple(".,!?;:")  # these keep two words apart: "not wrong" goes together, "no, wrong" does not
 
 DELETE_WORDS = ("delete", "erase", "mitao", "mita do", "hatao", "తొలగించు", "తొలగించండి", "हटाओ", "मिटाओ", "ಅಳಿಸಿ")
 HUMAN_WORDS = ("helper", "human", "real person", "madad", "sahayam", "సహాయం", "मदद", "ಸಹಾಯ")
+# A request for the guide or a command opens a short message ("help", "help me please", "/start"). Anywhere
+# else "help" is part of her answer: many home food makers sell as a "Self Help Group".
+HELP_WORDS = frozenset({"help", "/help"})
+HELP_POLITE = frozenset({"me", "please", "pls", "plz"})  # "help me please" asks for the guide; "Help Foods" is a name
+START_COMMAND = "/start"
+MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
@@ -45,6 +62,16 @@ YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|gms?|grams?|g|ml|millilit(?:re|er)s?|"
                       r"ltrs?|lit(?:re|er)s?|l)\b")
+SHELF_LIFE_FIELD = "shelf_life_days"
+DAYS_PER_UNIT = MappingProxyType({
+    365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
+    30: ("month", "months", "mahina", "mahine", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
+    7: ("week", "weeks", "hafta", "hafte", "हफ्ता", "हफ्ते", "వారం", "వారాలు", "ವಾರ"),
+    1: ("day", "days", "din", "दिन", "రోజు", "రోజులు", "ದಿನ"),
+})
+MAX_SHELF_DAYS = 3650  # ten years is a mishearing for food from a home kitchen
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+GLUED_UNIT = re.compile(r"(\d)(?=[^\d\s.,])")  # "12months" is read as "12 months"
 FSSAI_DIGITS = 14
 INDIA_CODE = "91"
 MOBILE_FIRST_DIGITS = "6789"
@@ -78,7 +105,14 @@ def normalise(text: str) -> str:
 
 
 def _tokens(clean: str) -> list[str]:
-    return [token.strip(".,!?;:'\"()") for token in clean.split()]
+    return [token.strip(TOKEN_PUNCTUATION) for token in clean.split()]
+
+
+def _joined(clean: str) -> list[tuple[str, str]]:
+    """Each two neighbouring words with no punctuation between them: "not wrong" is a pair, "no, wrong" is not."""
+    words = clean.split()
+    return [(first.strip(TOKEN_PUNCTUATION), second.strip(TOKEN_PUNCTUATION)) for first, second in zip(words, words[1:])
+            if not first.endswith(WORD_BREAKS) and not second.startswith(WORD_BREAKS)]
 
 
 def _negated(tokens: list[str], index: int) -> bool:
@@ -108,6 +142,19 @@ def _amount(clean: str) -> str | None:
     if value <= 0:
         return None
     return str(int(value)) if value == value.to_integral_value() else str(value)
+
+
+def _days(clean: str) -> str | None:
+    """A shelf life in days. A week counts 7, a month 30 and a year 365, and the read-back shows her the
+    days. Two kinds of unit ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
+    spaced = GLUED_UNIT.sub(r"\1 ", DIGIT_COMMA.sub("", clean))
+    words = set(_tokens(spaced))
+    units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
+    found = NUMBER.search(spaced)
+    if len(units) > 1 or found is None:
+        return None
+    days = int(Decimal(found.group(0)) * (units[0] if units else 1))
+    return str(days) if 1 <= days <= MAX_SHELF_DAYS else None
 
 
 def _date(clean: str, today: date) -> str | None:
@@ -179,7 +226,7 @@ class RuleAnswerParser:
         if chosen is not None or question.kind == Kind.CHOICE:
             return chosen
         if question.kind == Kind.NUMBER:
-            return _amount(clean)
+            return _days(clean) if question.field == SHELF_LIFE_FIELD else _amount(clean)
         if question.kind == Kind.DATE:
             return _date(clean, today)
         return self._text(clean, text.strip(), question.field)
@@ -190,7 +237,35 @@ class RuleAnswerParser:
             return Intent.DELETE
         if any(_says(clean, word) for word in HUMAN_WORDS):
             return Intent.HUMAN
+        tokens = _tokens(clean)
+        if not tokens or len(tokens) > MAX_COMMAND_WORDS:
+            return Intent.ANSWER
+        if tokens[0] == START_COMMAND:
+            return Intent.START
+        if tokens[0] in HELP_WORDS and set(tokens[1:]) <= HELP_POLITE:
+            return Intent.HELP
         return Intent.ANSWER
+
+    def confirmation(self, text: str) -> bool | None:
+        """Her reply to a read-back ("I understood: ... Is that correct?"): True for a plain yes, False for a
+        plain no, None for anything else. Any no, negation or "wrong" makes it a no, "no, ok" too, and so does
+        "correct it": being asked again costs her one answer, while a wrong yes puts a wrong value on her label.
+        A question back ("Is it correct?") and "not wrong" are neither, so the read-back comes again."""
+        clean = normalise(text)
+        tokens = [token for token in _tokens(clean) if token]
+        if not tokens or any(token not in READBACK_WORDS for token in tokens):
+            return None
+        if "?" in clean or tokens[0] == "is":  # she asks back: "Is that right?"
+            return None
+        pairs = _joined(clean)
+        if any({first, second} & NEGATIONS and {first, second} & WRONG_WORDS for first, second in pairs):
+            return None  # "not wrong", "ತಪ್ಪು ಇಲ್ಲ" (no mistake): most likely a yes, so never a no
+        if any((first == "correct" and second in CORRECT_OBJECTS) or (first, second) == ("please", "correct")
+               for first, second in pairs):
+            return False  # "correct it", "please correct": she asks for a change
+        if any(token in NEGATIONS or token in WRONG_WORDS for token in tokens):
+            return False
+        return True if any(token in CONFIRM_WORDS for token in tokens) else None
 
     @staticmethod
     def _choice(clean: str, question: Question) -> str | None:

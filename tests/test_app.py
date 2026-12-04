@@ -3,6 +3,7 @@ stand-in that follows their documented shapes. No network."""
 import json
 import logging
 import sys
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -12,34 +13,40 @@ import pytest
 from fastapi.testclient import TestClient
 from label_photos import label_photo
 from test_label_reader import SAMBAR_REPLY
+from test_shops import SAVED
 from test_whatsapp import MAKER, signed, webhook
 
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Stage
+from angatlo.agent.progress import NOT_STARTED
+from angatlo.agent.state import Case, Stage
 from angatlo.app import (
     AlreadyRunning,
     Bot,
+    DriverStopped,
     InstanceLock,
     JsonLines,
-    NoProfilesYet,
-    NotYetRenderer,
-    NotYetSubmitter,
+    Plain,
     build,
     main,
 )
-from angatlo.models import LabelReading
-from angatlo.runtime.ports import Inbound, InboundKind, PermanentError
+from angatlo.adapters.render import EdgeLabelDrawer
+from angatlo.adapters.webchat import WebChat
+from angatlo.adapters.whatsapp import WhatsAppClient
+from angatlo.runtime.labels import LabelMaker
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, PermanentError
+from angatlo.runtime.shops import SAMPLE_LISTING
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
-from angatlo.runtime.timers import TimerScheduler
+from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import Settings
 
-SETTINGS = Settings(whatsapp_token="test-token", phone_number_id="1234567890", app_secret="app-secret",
-                    verify_token="verify-me", sarvam_api_key="test-key")
-ENV = {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890", "WHATSAPP_APP_SECRET": "s",
-       "WHATSAPP_VERIFY_TOKEN": "v", "SARVAM_API_KEY": "k"}
+SETTINGS = Settings(channel="whatsapp", whatsapp_token="test-token", phone_number_id="1234567890",
+                    app_secret="app-secret", verify_token="verify-me", sarvam_api_key="test-key")
+ENV = {"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1234567890",
+       "WHATSAPP_APP_SECRET": "s", "WHATSAPP_VERIFY_TOKEN": "v", "SARVAM_API_KEY": "k"}
 PHOTO = label_photo()
 CONSENT = f"G0:yes:{DEFAULT_POLICY.consent_version}"
+WEB_SAVITRI = f"{WEB_MAKER}0123456789abcdef01234567"
 
 
 class Clock:
@@ -158,7 +165,7 @@ def test_a_maker_goes_from_hi_to_her_label_summary_on_every_real_part(live):
     assert live.wait(7.5) == 0  # she may still be sending photos
     assert live.wait(0.5) == 1
     assert live.case().stage == Stage.ASKING
-    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+    assert live.said()[:5] == ["guide", "welcome_consent", "ask_photos", "reading", "summary"]
     assert [request.url.path.rsplit("/", 1)[-1] for request in live.outside.to("api.sarvam.ai")] == [
         "extract", "status", "results"]
     assert live.bot.guard.spent_today() == 200  # one page, charged for the two jobs a read may take
@@ -172,7 +179,7 @@ def test_a_restart_before_the_photos_are_read_keeps_her_case_and_her_timer(live)
     live.restart()
     assert live.wait(8) == 1
     assert live.case().stage == Stage.ASKING
-    assert live.said()[:4] == ["welcome_consent", "ask_photos", "reading", "summary"]
+    assert live.said()[:5] == ["guide", "welcome_consent", "ask_photos", "reading", "summary"]
 
 
 def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
@@ -182,7 +189,7 @@ def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
     live.restart()
     with TestClient(live.app):  # the server starts
         pass
-    assert live.said() == ["welcome_consent"]
+    assert live.said() == ["guide", "welcome_consent"]
     assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]
 
 
@@ -201,12 +208,54 @@ def test_past_the_daily_cap_her_photos_go_to_a_helper_and_no_ai_is_called(tmp_pa
         live.close()
 
 
-def test_the_steps_not_built_yet_hand_over_to_a_helper_instead_of_faking_it():
-    with pytest.raises(PermanentError):
-        NotYetRenderer().render(LabelReading(), None, "abc")
-    with pytest.raises(PermanentError):
-        NotYetSubmitter().submit("key", {})
-    assert NoProfilesYet().check(MAKER, {}) == ("seller_profile",)
+def test_the_bot_draws_labels_with_edge_and_stops_edge_with_itself(tmp_path):
+    """Step 4: the stand-in that refused every label is gone. Building the bot starts no Edge."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
+        try:
+            assert isinstance(bot.renderer, LabelMaker) and isinstance(bot.drawer, EdgeLabelDrawer)
+            assert bot.drawer.close in bot.closers
+            with pytest.raises(PermanentError, match="no such label"):
+                bot.renderer.load(MAKER, "label-unknown.png")
+        finally:
+            bot.close()
+    finally:
+        database.close()
+
+
+def test_the_bot_keeps_each_approved_listing_in_the_test_seller_app(tmp_path):
+    """Step 3: the stand-in that refused every submission is gone, and nothing goes to ONDC."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())), clock=Clock())
+        try:
+            with pytest.raises(PermanentError, match="shop profile"):
+                bot.submitter.submit(MAKER, "key", SAMPLE_LISTING)
+            bot.cases.save(Case("c1", MAKER), 0)  # her shop and her test listings are kept only with her case
+            bot.shops.save(MAKER, "c1", SAVED)
+            assert bot.submitter.submit(MAKER, "key", SAMPLE_LISTING) == "TEST-20261203-1"
+            assert bot.submitter.submit(MAKER, "key", SAMPLE_LISTING) == "TEST-20261203-1"  # a retry
+        finally:
+            bot.close()
+    finally:
+        database.close()
+
+
+def test_the_bot_checks_listings_against_the_shop_profiles_helpers_saved(tmp_path):
+    """Step 2: the stand-in that answered "no shop profile" for every maker is gone."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        bot = build(SETTINGS, database, http=httpx.Client(transport=httpx.MockTransport(Outside())))
+        try:
+            assert bot.checker.check(MAKER, {}) == ("seller_profile",)
+            bot.cases.save(Case("c1", MAKER), 0)  # a profile is saved only for her case
+            bot.shops.save(MAKER, "c1", SAVED)
+            assert bot.checker.check(MAKER, {}) == ("name",)  # her shop is on file, so her own facts are checked
+        finally:
+            bot.close()
+    finally:
+        database.close()
 
 
 def test_log_lines_are_json_with_ids_and_error_types_never_message_text():
@@ -222,10 +271,31 @@ def test_log_lines_are_json_with_ids_and_error_types_never_message_text():
     assert "20123456789012" not in json.dumps(line)
 
 
+def asyncio_error(message: str) -> logging.LogRecord:
+    return logging.makeLogRecord({"name": "asyncio", "levelno": logging.ERROR, "levelname": "ERROR", "msg": message})
+
+
+def test_playwrights_driver_stopping_with_the_bot_is_not_logged_as_an_error():
+    """Live run, 4 Dec: Ctrl+C reaches Playwright's driver too, which stops first, so every stop of the bot logged
+    "Future exception was never retrieved" as an ERROR, though nothing had failed."""
+    record = asyncio_error("Future exception was never retrieved\nfuture: <Future finished exception="
+                           "Exception('Connection closed while reading from the driver')>")
+    assert DriverStopped().filter(record)
+    assert (record.levelname, record.getMessage()) == ("INFO", "Playwright's driver stopped with the bot")
+
+
+def test_any_other_asyncio_error_stays_an_error():
+    record = asyncio_error("Task exception was never retrieved")
+    assert DriverStopped().filter(record) and (record.levelname, record.levelno) == ("ERROR", logging.ERROR)
+
+
 def test_the_bot_will_not_start_without_its_settings(capsys):
-    assert main(env={"WHATSAPP_TOKEN": "t"}) == 2
+    assert main(env={"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t"}) == 2
     error = capsys.readouterr().err
     assert "WHATSAPP_APP_SECRET" in error and "Angatlo cannot start" in error
+    assert main(env={}) == 2  # the web chat needs only Sarvam's key, and says so
+    error = capsys.readouterr().err
+    assert "SARVAM_API_KEY" in error and "WHATSAPP" not in error
 
 
 def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkeypatch, tmp_path, capsys):
@@ -238,20 +308,135 @@ def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkey
             pass
 
     monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    consoles: list = []
+
+    class Console:
+        """Stands in for the console's real listener, which would take a real port on this laptop."""
+
+        def __init__(self, app, port):
+            self.port, self.events = port, []
+            consoles.append(self)
+
+        def start(self):
+            self.events.append("started")
+
+        def stop(self):
+            self.events.append("stopped")
+
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Console)
     root = logging.getLogger()
     saved = (root.handlers[:], root.level)
     try:
-        assert main(env=ENV | {"ANGATLO_PORT": "8100"}) == 0
+        assert main(env=ENV | {"ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8101"}) == 0
     finally:
         for handler in root.handlers:
             handler.close()
         root.handlers[:], root.level = saved
     assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8100, False)
+    [console] = consoles
+    assert (console.port, console.events) == (8101, ["started", "stopped"])  # with the bot, never through the tunnel
     log = (tmp_path / "Angatlo" / "logs" / "angatlo.log").read_text(encoding="utf-8").splitlines()
     assert json.loads(log[0])["message"] == "Angatlo is starting"
     assert "Angatlo is starting" in capsys.readouterr().err
     assert (tmp_path / "Angatlo" / "angatlo.db").exists()
     InstanceLock(tmp_path / "Angatlo" / "angatlo.lock").close()  # the stopped bot let go of its lock
+
+
+def test_the_bot_chats_on_the_web_unless_whatsapp_is_chosen(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    web, whatsapp = build(Settings(sarvam_api_key="k"), database), build(SETTINGS, database)
+    try:
+        assert isinstance(web.messenger, WebChat) and web.messenger.reaches(WEB_SAVITRI)
+        assert isinstance(whatsapp.messenger, WhatsAppClient) and whatsapp.messenger.reaches(MAKER)
+    finally:
+        web.close()
+        whatsapp.close()
+        database.close()
+
+
+def test_in_web_mode_the_bot_serves_the_chat_at_its_own_names_only(monkeypatch, tmp_path):
+    """The chat's page and routes start with the bot, for this laptop, the tunnel's names and
+    ANGATLO_PUBLIC_HOST; a stranger's name pointed at this laptop gets nothing."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    answers: dict = {}
+
+    def run(app, **options):
+        with TestClient(app, base_url="http://127.0.0.1:8100") as laptop:
+            page = laptop.get("/")
+            cookie = page.headers["set-cookie"].split(";")[0]  # Secure: a browser sends it back to 127.0.0.1
+            chat = laptop.get("/chat/lines", headers={"Cookie": cookie})
+            answers.update(page=page.status_code, chat=(chat.status_code, chat.json()),
+                           public=laptop.get("/", headers={"Host": "chat.example.org"}).status_code,
+                           tunnel=laptop.get("/", headers={"Host": "quiet-river.trycloudflare.com"}).status_code,
+                           stranger=laptop.get("/", headers={"Host": "rebound.example"}).status_code)
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env={"SARVAM_API_KEY": "k", "ANGATLO_PORT": "8100", "ANGATLO_CONSOLE_PORT": "8101",
+                         "ANGATLO_PUBLIC_HOST": "chat.example.org"}) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    assert answers == {"page": 200, "chat": (200, {"first": None, "more": False, "agreed": False, "lines": [],
+                                                   "step": NOT_STARTED}),
+                       "public": 200, "tunnel": 200, "stranger": 400}
+
+
+def test_in_web_mode_whatsapps_waiting_timers_and_messages_are_kept_not_run(monkeypatch, tmp_path):
+    """Meta locked the WhatsApp business on 2 Dec with the live run's timers and messages still kept. The web
+    chat neither runs them, which would spend on replies no one gets, nor drops them: switching back runs them."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    path = tmp_path / "Angatlo" / "angatlo.db"
+    path.parent.mkdir()
+    database = Database(path)
+    for maker in (MAKER, WEB_SAVITRI):
+        SqliteTimers(database, clock=lambda: 0.0).schedule(maker, "photos_settled", 8)  # long overdue
+    SqliteIntake(database).add(Inbound("wamid.LEFT", MAKER, InboundKind.TEXT, text="hi"))
+    SqliteIntake(database).add(Inbound("web-LEFT", WEB_SAVITRI, InboundKind.TEXT, text="hi"))
+    database.close()
+
+    def run(app, **options):
+        with TestClient(app):  # her leftover message runs at the start; the timers, within half a second
+            probe = Database(path)
+            deadline = time.monotonic() + 10
+            while any(t.maker_id == WEB_SAVITRI for t in SqliteTimers(probe).due()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            probe.close()
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env={"SARVAM_API_KEY": "k"}) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    database = Database(path)
+    try:
+        assert [timer.maker_id for timer in SqliteTimers(database).due()] == [MAKER]
+        assert [inbound.message_id for inbound in SqliteIntake(database).unfinished()] == ["wamid.LEFT"]
+        assert WebChat(database).lines(WEB_SAVITRI).lines  # hers ran: the guide is in her chat
+    finally:
+        database.close()
+
+
+class Quiet:
+    """Stands in for the helper console's listener, which would take a real port on this laptop."""
+
+    def __init__(self, app, port):
+        self.port = port
+
+    def start(self):
+        return None
+
+    def stop(self):
+        return None
 
 
 def test_only_one_bot_can_hold_the_lock_at_a_time(tmp_path):
@@ -275,3 +460,12 @@ def test_a_second_bot_on_this_laptop_refuses_to_start(monkeypatch, tmp_path, cap
         holder.close()
     assert started == [] and "already running" in capsys.readouterr().err
     assert not (tmp_path / "Angatlo" / "angatlo.db").exists()  # it stopped before touching the database
+
+
+def test_log_lines_leave_out_uvicorns_coloured_copy_of_the_message():
+    record = logging.makeLogRecord({"name": "uvicorn.error", "levelno": logging.INFO, "levelname": "INFO",
+                                    "msg": "Started server process [%d]", "args": (7,),
+                                    "color_message": "Started server process [%d]"})
+    for formatter in (Plain(), JsonLines()):
+        line = formatter.format(record)
+        assert "color_message" not in line and "Started server process [7]" in line

@@ -37,6 +37,9 @@ class ConflictError(Exception):
     """The case changed after it was loaded, so this save would overwrite newer work."""
 
 
+WEB_MAKER = "web:"  # how a web chat maker's id starts (adapters/webchat.py); every other id is WhatsApp's
+
+
 class InboundKind(str, Enum):
     TEXT = "text"
     AUDIO = "audio"
@@ -46,8 +49,8 @@ class InboundKind(str, Enum):
 
 @dataclass(frozen=True)
 class Inbound:
-    message_id: str  # WhatsApp's message id; the inbox drops repeats
-    maker_id: str = field(repr=False)  # wa_id, or user_id for makers who use a WhatsApp username
+    message_id: str  # the channel's id for her message; the inbox drops repeats
+    maker_id: str = field(repr=False)  # wa_id, a WhatsApp username's user_id, or WEB_MAKER and a hash
     kind: InboundKind
     text: str = field(default="", repr=False)
     media_id: str = ""
@@ -75,6 +78,9 @@ class OutgoingButton:
 
 
 class Messenger(Protocol):
+    """One channel to the makers: WhatsApp, or the web chat. One runs at a time (settings.CHANNELS)."""
+
+    def reaches(self, maker_id: str) -> bool: ...  # whether this channel can write to her at all
     def send_text(self, to: str, text: str) -> str: ...
     def send_buttons(self, to: str, body: str, buttons: Sequence[OutgoingButton]) -> str: ...
     def send_media(self, to: str, media: Media, caption: str = "") -> str: ...
@@ -86,7 +92,8 @@ class SpeechToText(Protocol):
 
 
 class TextToSpeech(Protocol):
-    def speak(self, text: str, language: str) -> Media: ...  # audio/ogg, Opus, mono: a WhatsApp voice note
+    # audio/ogg (Opus, mono) for a WhatsApp voice note; audio/mpeg in web mode, and on WhatsApp if Opus ever fails
+    def speak(self, text: str, language: str) -> Media: ...
 
 
 class Translator(Protocol):
@@ -104,10 +111,17 @@ class LabelReader(Protocol):
 class AnswerParser(Protocol):
     def parse(self, text: str, question: Question | None, today: date) -> str | None: ...
     def intent(self, text: str) -> Intent: ...
+    def confirmation(self, text: str) -> bool | None: ...  # her plain yes or no to "Is that correct?"
 
 
 class LabelRenderer(Protocol):
-    def render(self, reading: LabelReading, product: Product, label_hash: str) -> tuple[Media, Media]: ...
+    def render(self, maker_id: str, reading: LabelReading, product: Product,
+               label_hash: str) -> tuple[Media, Media]: ...  # her label as a PNG and a PDF, by id
+    def load(self, maker_id: str, media_id: str) -> Media: ...  # a rendered file's bytes, to send her
+
+
+class LabelDrawer(Protocol):
+    def draw(self, label_page: str, sheet_page: str) -> tuple[bytes, bytes]: ...  # PNG of the label, PDF of the sheet
 
 
 class ListingChecker(Protocol):
@@ -115,7 +129,7 @@ class ListingChecker(Protocol):
 
 
 class ListingSubmitter(Protocol):
-    def submit(self, idempotency_key: str, listing: Mapping[str, str]) -> str: ...  # the seller app's reference
+    def submit(self, maker_id: str, idempotency_key: str, listing: Mapping[str, str]) -> str: ...  # its reference
 
 
 class CaseStore(Protocol):
@@ -145,3 +159,10 @@ class AuditLog(Protocol):
 
 class Meter(Protocol):
     def record(self, case_id: str, service: str, unit: str, quantity: float) -> None: ...
+
+
+class BatchLog(Protocol):
+    """Each batch she labelled, kept while she has a case here: deleting her case deletes her batches."""
+
+    def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
+               label_hash: str) -> None: ...  # a batch she labels again keeps one entry, with the latest

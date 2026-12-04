@@ -8,8 +8,9 @@ Gates G0 to G3 accept only a button tap whose id matches the current content has
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, listing_facts
@@ -39,21 +40,29 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.hashing import short
-from angatlo.agent.messages import topic
+from angatlo.agent.india_time import india_date
+from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
+    CHECKED_NUMBER,
+    VERIFY_FSSAI,
     StepResult,
     advance,
     allergen_groups,
     ask,
+    batch_of,
     consent_say,
+    freshness_say,
     handoff,
     label_review,
     price_key,
+    printed_answer,
+    printed_say,
     question_say,
     submit_key,
     summary_counts,
 )
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
+from angatlo.agent.readings import combine_readings
 from angatlo.agent.questions import QUESTIONS, Choice, Kind, Question
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 
@@ -61,11 +70,16 @@ PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
 TIMER_STAGES = MappingProxyType({PHOTOS_SETTLED: Stage.PHOTOS, VALIDATE_RETRY: Stage.VALIDATING})  # where each is wanted
 BATCH_CODES = MappingProxyType({"spice_mix": "SP", "pickle": "PK", "snack": "SN"})
+READBACK_UNITS = MappingProxyType({
+    "shelf_life_days": "{} days",  # she may have said months: show the days
+    "mrp": "₹{}", "unit_cost": "₹{}", "selling_price": "₹{}", "annual_sales": "₹{}",
+})
+FIRST_CONTACT = (Stage.NEW, Stage.CLOSED)  # she has not agreed to start, or said no: she gets the guide first
 
 # Validator error fields -> the facts to ask for again.
 LISTING_ERROR_FACTS = (
     ("nutritional_info", ("nutrition",)),
-    ("brand_owner_FSSAI_license_no", ("fssai_number", "fssai_verified")),
+    ("brand_owner_FSSAI_license_no", ("fssai_number", "fssai_verified", CHECKED_NUMBER)),
     ("month_year_of_manufacture_packing_import", ("packing_date",)),
     ("net_quantity", ("net_quantity",)),
     ("contact_details_consumer_care", ("consumer_care",)),
@@ -83,25 +97,43 @@ def _say(message: str, **params: str) -> Say:
 
 # ---------- resending the current prompt (stale buttons, spoken "yes" at a gate) ----------
 
+def _first_contact(case: Case, policy: Policy) -> StepResult:
+    """How Angatlo works, then the consent question. For her first message, and for her first since she said
+    no at the start: a case closed that way holds nothing of hers, so it just asks again."""
+    return StepResult(replace(case, stage=Stage.CONSENT), (_say(GUIDE), consent_say(policy)))
+
+
 def resend(case: Case, policy: Policy) -> StepResult:
-    if case.stage in (Stage.NEW, Stage.CONSENT):
-        return StepResult(replace(case, stage=Stage.CONSENT), (consent_say(policy),))
+    if case.stage in FIRST_CONTACT:
+        return _first_contact(case, policy)
+    if case.stage == Stage.CONSENT:
+        return StepResult(case, (consent_say(policy),))
     if case.stage == Stage.ASKING and case.pending:
         if case.proposed is not None:
-            return StepResult(case, (_readback(QUESTIONS[case.pending], case.proposed),))
+            return StepResult(case, (_waiting_readback(case, QUESTIONS[case.pending], case.proposed),))
         return StepResult(case, (question_say(case, QUESTIONS[case.pending], policy),))
     if case.stage == Stage.LABEL_REVIEW:
         return label_review(case)
     if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW):
         return advance(case, policy)
     fixed = {Stage.PHOTOS: "ask_photos", Stage.READING: "reading", Stage.RENDERING: "rendering",
-             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting", Stage.CLOSED: "closed"}
+             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting"}
     if case.stage in fixed:
         return StepResult(case, (_say(fixed[case.stage]),))
     if case.stage == Stage.SUBMITTED:
         return StepResult(case, (_say("submitted", reference=case.submission_ref or ""),))
     first = sorted(case.open_handoffs)[0] if case.open_handoffs else "maker_asked"
     return StepResult(case, (_say("waiting", topic=topic(first)),))
+
+
+def _reprompt(case: Case, now: datetime, policy: Policy) -> StepResult:
+    """Her current prompt again, for a message that does not move her case on. A burst of them (photos
+    sent while a helper works, stickers) is answered once: a message that comes before the quiet window
+    ends goes unanswered and keeps the window open."""
+    quiet = replace(case, quiet_until=now + timedelta(seconds=policy.burst_seconds))
+    if case.quiet_until is not None and now < case.quiet_until:
+        return StepResult(quiet, ())
+    return resend(quiet, policy)
 
 
 # ---------- requests that work in any stage ----------
@@ -132,8 +164,13 @@ def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
         return _helper_resolved(case, event, policy)
     if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
         return StepResult(case, ())  # set in an earlier stage and she has moved on: nothing to say
-    if case.stage == Stage.CLOSED:
-        return None
+    if isinstance(event, TextIn) and event.intent == Intent.HELP:
+        again = resend(case, policy)
+        if case.stage in FIRST_CONTACT:  # the guide goes out with the consent question anyway
+            return again
+        return StepResult(again.case, (_say(GUIDE), *again.commands))
+    if isinstance(event, TextIn) and event.intent == Intent.START:
+        return resend(case, policy)
     if isinstance(event, TextIn) and event.intent == Intent.DELETE:
         buttons = (Button("DEL:yes", "btn_delete"), Button("DEL:no", "btn_keep"))
         return StepResult(case, (Say("confirm_delete", buttons=buttons),))
@@ -151,7 +188,7 @@ def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
 # ---------- stage handlers ----------
 
 def _new(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    return StepResult(replace(case, stage=Stage.CONSENT), (consent_say(policy),))
+    return _first_contact(case, policy)  # whatever she sent: a photo before she agrees is not kept
 
 
 def _consent(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -160,7 +197,7 @@ def _consent(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
         return StepResult(agreed, (_say("ask_photos"),))
     if isinstance(event, ButtonIn) and event.button_id == "G0:no":
         return StepResult(replace(case, stage=Stage.CLOSED), (_say("goodbye"),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -171,13 +208,16 @@ def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
         return StepResult(added, (StartTimer(PHOTOS_SETTLED, policy.photo_debounce_seconds),))
     if isinstance(event, TimerFired) and event.name == PHOTOS_SETTLED and case.photo_ids:
         reading = replace(case, stage=Stage.READING, read_failures=0)
-        return StepResult(reading, (ReadLabel(case.photo_ids), _say("reading")))
-    return resend(case, policy)
+        return StepResult(reading, (_say("reading"), ReadLabel(case.photo_ids)))  # she hears it before the wait
+    if isinstance(event, TextIn) and case.photo_ids:  # a word sent with her photos: they are read in a moment
+        return StepResult(case, ())
+    return _reprompt(case, now, policy)
 
 
 def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     if isinstance(event, LabelRead):
-        read = replace(case, reading=event.reading)
+        read = replace(case, reading=event.reading if case.reading is None else
+                       combine_readings(case.reading, event.reading))  # a retake's photos settle only their parts
         planned = advance(read, policy)
         return StepResult(planned.case, (Say("summary", MappingProxyType(summary_counts(read))), *planned.commands))
     if isinstance(event, ReadFailed):
@@ -185,24 +225,41 @@ def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
         if failures < policy.max_read_failures:
             return StepResult(replace(case, read_failures=failures), (ReadLabel(case.photo_ids),))
         return handoff(replace(case, read_failures=failures), "unreadable_label", {"photos": str(len(case.photo_ids))})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _readback(question: Question, value: str) -> Say:
-    shown = value
+    shown = value.rstrip().removesuffix(".")  # "I understood: {value}." adds its own full stop
     if question.kind == Kind.DATE:
-        try:
+        with suppress(ValueError):  # a value that is not an ISO date is shown as she gave it
             shown = date.fromisoformat(value).strftime("%d/%m/%Y")
-        except ValueError:
-            shown = value
+    elif question.field in READBACK_UNITS:
+        shown = READBACK_UNITS[question.field].format(_indian_grouping(shown))
     buttons = (Button("RB:yes", "btn_correct"), Button("RB:no", "btn_change"))
     return Say("readback", MappingProxyType({"value": shown}), buttons)
+
+
+def _waiting_readback(case: Case, question: Question, value: str) -> Say:
+    """The read-back still waiting for her yes, again: her label's own FSSAI number is offered as her label shows
+    it (planner.printed_answer), any other answer as she gave it."""
+    return printed_say(value) if value == printed_answer(case, question) else _readback(question, value)
+
+
+def _indian_grouping(number: str) -> str:
+    """12345678.5 as 1,23,45,678.5, as prices are written in India, so she can check it at a glance. Anything that
+    is not a plain number stays as it is."""
+    whole, dot, fraction = number.partition(".")
+    if len(whole) <= 3 or not (whole.isascii() and whole.isdigit()):
+        return number
+    head, tail = whole[:-3], whole[-3:]
+    pairs = [head[max(0, end - 2):end] for end in range(len(head), 0, -2)]
+    return ",".join([*reversed(pairs), tail]) + dot + fraction
 
 
 def _choice_value(case: Case, question: Question, choice: Choice, now: datetime, policy: Policy) -> tuple[str, Source]:
     if question.id == "q_batch" and choice.value == "new":
         code = BATCH_CODES.get(case.fact("category") or "", "AN")
-        return f"{code}-{now:%y%m%d}-1", Source.ANGATLO
+        return f"{code}-{india_date(now):%y%m%d}-1", Source.ANGATLO  # the day it was made, in India
     if question.id == "q_storage" and choice.value == "yes":
         return policy.default_storage, Source.ANGATLO
     if question.id == "q_allergens" and choice.value == "yes":
@@ -216,7 +273,10 @@ def _chose(case: Case, question: Question, choice: Choice, now: datetime, policy
     if choice.follow_up:
         return ask(case, choice.follow_up, policy)
     value, source = _choice_value(case, question, choice, now, policy)
-    return advance(with_fact(case, question.field, value, source), policy)
+    moved = advance(with_fact(case, question.field, value, source), policy)
+    if question.id == "q_batch" and choice.value == "new":  # she keeps the number for her own records
+        return StepResult(moved.case, (_say("batch_made", batch=value), *moved.commands))
+    return moved
 
 
 def _answered(case: Case, question: Question, value: str, now: datetime, policy: Policy) -> StepResult:
@@ -234,18 +294,33 @@ def _misread(case: Case, question: Question, policy: Policy) -> StepResult:
     misreads = case.misreads + 1
     if misreads >= policy.max_misreads:
         return handoff(replace(case, misreads=misreads), "couldnt_understand", {"question": question.id})
-    return StepResult(replace(case, misreads=misreads),
-                      (_say("not_understood"), question_say(case, question, policy)))
+    # The prompt she did not answer, again: "Is that correct?" while her answer waits for her yes (as resend does).
+    again = (question_say(case, question, policy) if case.proposed is None
+             else _waiting_readback(case, question, case.proposed))
+    return StepResult(replace(case, misreads=misreads), (_say("not_understood"), again))
+
+
+def _readback_reply(case: Case, event: Event) -> bool | None:
+    """Her reply to "Is that correct?": True for Correct, False for Change, None for anything else. A plain yes or
+    no, typed or spoken, counts as its button, and comes before her words are read as an answer: a "yes" to her
+    food name's read-back would otherwise become her food name (live run, 4 Dec)."""
+    if isinstance(event, ButtonIn) and event.button_id in ("RB:yes", "RB:no"):
+        return event.button_id == "RB:yes"
+    if isinstance(event, TextIn) and case.proposed is not None:
+        return event.confirms
+    return None
 
 
 def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     question = QUESTIONS[case.pending] if case.pending else None
     if question is None:
         return advance(case, policy)
-    if isinstance(event, ButtonIn) and event.button_id == "RB:yes" and case.proposed is not None:
-        return advance(with_fact(case, question.field, case.proposed, Source.MAKER), policy)
-    if isinstance(event, ButtonIn) and event.button_id == "RB:no":
-        return ask(case, question.id, policy)
+    reply = _readback_reply(case, event)
+    if reply and case.proposed is not None:  # her yes answers the read-back, so nothing waits for one any more
+        confirmed = replace(case, proposed=None)
+        return advance(with_fact(confirmed, question.field, case.proposed, Source.MAKER), policy)
+    if reply is False:  # never the answer she just said no to, even when her label shows it
+        return ask(case, question.id, policy, offer_printed=False)
     if isinstance(event, ButtonIn) and event.button_id.startswith(f"A:{question.id}:"):
         choice = question.choice(event.button_id.split(":", 2)[2])
         return _chose(case, question, choice, now, policy) if choice else resend(case, policy)
@@ -253,7 +328,7 @@ def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
         return _answered(case, question, event.answer, now, policy)
     if isinstance(event, TextIn):
         return _misread(case, question, policy)
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -263,16 +338,18 @@ def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepR
         return StepResult(review.case, (SendLabel(event.png_id, event.pdf_id), *review.commands))
     if isinstance(event, RenderFailed):
         return handoff(case, "render_failed", {"reason": event.reason})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     expected = f"G1:{short(case.label_hash or '')}"
     if isinstance(event, ButtonIn) and event.button_id == expected:
-        return advance(replace(case, approvals=case.approvals | {expected}), policy)
+        planned = advance(replace(case, approvals=case.approvals | {expected}), policy)
+        batch = batch_of(case)  # the label she approved is the one this batch is packed under: keep it in her log
+        return StepResult(planned.case, (batch, *planned.commands) if batch else planned.commands)
     if isinstance(event, ButtonIn) and event.button_id == "CHANGE:label":
         return handoff(case, "label_change", {"label_hash": case.label_hash or ""})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _price_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -281,7 +358,7 @@ def _price_review(case: Case, event: Event, now: datetime, policy: Policy) -> St
         return advance(replace(case, approvals=case.approvals | {expected}), policy)
     if isinstance(event, ButtonIn) and event.button_id == "CHANGE:price":
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy)
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _listing_errors(case: Case, errors: tuple[str, ...], policy: Policy) -> StepResult:
@@ -291,7 +368,7 @@ def _listing_errors(case: Case, errors: tuple[str, ...], policy: Policy) -> Step
         return handoff(case, "listing_error", {"errors": "; ".join(errors)})
     cleared = without_facts(case, names)
     if "fssai_verified" in names:
-        cleared = replace(cleared, done_handoffs=cleared.done_handoffs - {"verify_fssai"})
+        cleared = replace(cleared, done_handoffs=cleared.done_handoffs - {VERIFY_FSSAI})
     planned = advance(cleared, policy)
     problem = names[0].replace("_", " ")
     return StepResult(planned.case, (_say("listing_needs_fix", problem=problem), *planned.commands))
@@ -310,7 +387,7 @@ def _validating(case: Case, event: Event, now: datetime, policy: Policy) -> Step
                           (StartTimer(VALIDATE_RETRY, policy.validator_retry_seconds), _say("validator_down")))
     if isinstance(event, TimerFired) and event.name == VALIDATE_RETRY:
         return StepResult(case, (ValidateListing(MappingProxyType(listing_facts(case))),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _submit_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
@@ -320,20 +397,20 @@ def _submit_review(case: Case, event: Event, now: datetime, policy: Policy) -> S
         return StepResult(approved, (SubmitListing(key, MappingProxyType(listing_facts(case))), _say("submitting")))
     if isinstance(event, ButtonIn) and event.button_id == "LATER":
         return StepResult(case, (_say("later_ok"),))
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _submitting(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    if isinstance(event, Submitted):
+    if isinstance(event, Submitted):  # then until when her batch may be sold, by her and online
         done = replace(case, submission_ref=event.reference, stage=Stage.SUBMITTED)
-        return StepResult(done, (_say("submitted", reference=event.reference),))
+        return StepResult(done, (_say("submitted", reference=event.reference), *freshness_say(done)))
     if isinstance(event, SubmitFailed):
         return handoff(case, "listing_error", {"errors": event.reason})
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 def _resend_only(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
-    return resend(case, policy)
+    return _reprompt(case, now, policy)
 
 
 HANDLERS: MappingProxyType[Stage, Handler] = MappingProxyType({
@@ -341,7 +418,7 @@ HANDLERS: MappingProxyType[Stage, Handler] = MappingProxyType({
     Stage.ASKING: _asking, Stage.WAITING: _resend_only, Stage.RENDERING: _rendering,
     Stage.LABEL_REVIEW: _label_review, Stage.PRICE_REVIEW: _price_review, Stage.VALIDATING: _validating,
     Stage.SUBMIT_REVIEW: _submit_review, Stage.SUBMITTING: _submitting, Stage.SUBMITTED: _resend_only,
-    Stage.CLOSED: _resend_only,
+    Stage.CLOSED: _new,
 })
 
 

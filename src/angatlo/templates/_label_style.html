@@ -1,0 +1,64 @@
+<style>
+{% for family, file_name in fonts.items() %}
+@font-face {
+  font-family: "{{ family }}";
+  src: url("{{ origin }}/assets/fonts/{{ file_name }}") format("truetype");
+  font-weight: 100 900;
+  font-display: block;
+}
+{% endfor %}
+:root {
+  --text: {{ text_mm }}mm;
+  --declaration: {{ declaration_mm }}mm;
+  --veg-square: {{ veg.square_mm }}mm;
+  --veg-circle: {{ veg.circle_mm }}mm;
+  --veg-triangle: {{ veg.triangle_mm }}mm;
+  --green: #1a7f37;
+  --brown: #6b3a12;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+.label {
+  width: {{ width }}mm; height: {{ height }}mm; padding: 5mm; overflow: hidden;
+  display: flex; flex-direction: column; gap: 0.35mm;
+  font-family: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Kannada", sans-serif;
+  font-size: var(--text); line-height: 1.15; color: #111; background: #fff;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+.label p { margin: 0; }
+.label .declaration { font-size: var(--declaration); }
+.label header { display: flex; align-items: flex-start; justify-content: space-between; gap: 3mm; }
+.label h1 { margin: 0; font-size: 6mm; line-height: 1.1; font-weight: 700; }
+.label hr { width: 100%; margin: 0.5mm 0; border: 0; border-top: 0.3mm solid #444; }
+.label .allergens { font-weight: 700; }
+.mark {
+  flex: none; display: grid; place-items: center;
+  width: var(--veg-square); height: var(--veg-square); border: 0.6mm solid; background: #fff;
+}
+.mark.veg { border-color: var(--green); }
+.mark.veg .shape { width: var(--veg-circle); height: var(--veg-circle); border-radius: 50%; background: var(--green); }
+.mark.non-veg { border-color: var(--brown); }
+.mark.non-veg .shape {
+  width: 0; height: 0;
+  border-left: calc(var(--veg-triangle) / 2) solid transparent;
+  border-right: calc(var(--veg-triangle) / 2) solid transparent;
+  border-bottom: calc(var(--veg-triangle) * 0.866) solid var(--brown);
+}
+.nutrition { width: 100%; border-collapse: collapse; line-height: 1.05; }
+.nutrition caption { text-align: left; font-weight: 700; padding-bottom: 0.2mm; }
+.nutrition th, .nutrition td { padding: 0.1mm 0.8mm; border-bottom: 0.2mm solid #999; font-weight: 400; }
+.nutrition th { text-align: left; }
+.nutrition th[scope="col"] { text-align: right; font-weight: 700; white-space: nowrap; }
+.nutrition td { text-align: right; white-space: nowrap; }
+.fssai { display: flex; align-items: center; gap: 2mm; }
+.fssai img { height: 8mm; }
+.logo-box {
+  display: inline-grid; place-items: center; width: 20mm; height: 8mm;
+  border: 0.4mm dashed #c00; color: #c00;
+}
+.label footer {
+  margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5mm 2mm;
+  font-size: 2.4mm; color: #555;
+}
+.label .draft { color: #c00; font-weight: 700; }
+</style>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-label="Angatlo">
+  <title>Angatlo</title>
+  <rect width="640" height="640" fill="#155e3b"/>
+  <circle cx="320" cy="320" r="248" fill="#1c6e46"/>
+  <g transform="translate(0 -8)">
+    <rect x="216" y="132" width="208" height="70" rx="18" fill="#c8361f"/>
+    <rect x="216" y="182" width="208" height="20" rx="8" fill="#a12814"/>
+    <rect x="238" y="198" width="164" height="32" rx="8" fill="#efe2bf"/>
+    <path d="M226 226H414C450 226 474 252 474 288V472C474 510 446 536 408 536H232C194 536 166 510 166 472V288C166 252 190 226 226 226Z" fill="#fbf3df"/>
+    <rect x="190" y="250" width="22" height="58" rx="11" fill="#ffffff" opacity="0.75"/>
+    <rect x="166" y="318" width="308" height="146" fill="#f4a51c"/>
+    <path d="M258 392L299 433L384 346" fill="none" stroke="#155e3b" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

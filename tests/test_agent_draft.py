@@ -1,8 +1,11 @@
+from dataclasses import replace
 from types import MappingProxyType
 
-from angatlo.agent.draft import contains_line, listing_facts, merge, product_of
+import pytest
+
+from angatlo.agent.draft import contains_line, listing_facts, merge, product_of, quantity_only
 from angatlo.agent.state import Case, Fact, Source
-from angatlo.models import LabelReading, Product, Status
+from angatlo.models import Additive, LabelReading, Product, Status
 from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
 from angatlo.rules.label_rules import check_label
 
@@ -21,6 +24,66 @@ FACTS = {
 def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
     return Case(case_id="c1", maker_id="m1", reading=reading,
                 facts=MappingProxyType({k: Fact(v, Source.MAKER) for k, v in facts.items()}))
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("Acidity regulator INS 260 and preservative INS 211",
+     (Additive("Acidity regulator", "", "260"), Additive("Preservative", "", "211"))),
+    ("preservative (sodium benzoate, INS 211)", (Additive("Preservative", "sodium benzoate", "211"),)),
+    ("I add sodium benzoate as preservative", (Additive("Preservative", "sodium benzoate", ""),)),
+    ("Preservative E211", (Additive("Preservative", "", "211"),)),
+    ("Preservative 211", (Additive("Preservative", "", "211"),)),
+    ("preservative:sodium benzoate:211", (Additive("Preservative", "sodium benzoate", "211"),)),
+    ("citric acid", (Additive("", "citric acid", ""),)),  # no class: the label check asks for it
+    ("I add something", ()),  # her other words never reach the label
+    ("none", ()),
+])
+def test_her_additives_answer_is_read_by_class_name_and_number(answer, expected):
+    assert merge(case_with({**FACTS, "additives": answer})).additives == expected
+
+
+def test_the_additives_she_named_in_the_live_test_pass_the_label_check():
+    """Live test, 1 Dec: she answered "Acidity regulator INS 260 and preservative INS 211" and confirmed it,
+    yet her case went to a helper: the whole answer was taken as one additive's class, with no number."""
+    case = case_with({**FACTS, "category": "pickle",
+                      "ingredients": "Green mango, salt, rice bran oil, mustard, fenugreek, turmeric, "
+                                     "acidity regulator INS 260, asafoetida, preservative INS 211",
+                      "additives": "Acidity regulator INS 260 and preservative INS 211"})
+    [additives] = [f for f in check_label(merge(case), product_of(case)) if f.key == "additives"]
+    assert additives.status == Status.PRESENT
+
+
+def test_additives_her_ingredients_declare_count_as_her_additives():
+    """She declared each additive in her ingredients, by its class and INS number, as labels do."""
+    case = case_with({**FACTS, "category": "pickle",
+                      "ingredients": "Green mango, salt, acidity regulator INS 260, preservative INS 211"})
+    merged = merge(case)
+    assert merged.additives == (Additive("Acidity regulator", "", "260"), Additive("Preservative", "", "211"))
+    [additives] = [f for f in check_label(merged, product_of(case)) if f.key == "additives"]
+    assert additives.status == Status.PRESENT
+
+
+@pytest.mark.parametrize("ingredients, expected", [
+    ("Rice, salt, no added preservative", ()),  # a class with no name or number: she is asked, as before
+    ("Chilli, natural colour (turmeric)", ()),
+    ("Oil, emulsifier (INS 322, 471)", (Additive("Emulsifier", "", "322, 471"),)),  # one bracket, two numbers
+    ("Mango, preservative INS 211 100 ppm", (Additive("Preservative", "", "211"),)),  # an amount is no number
+], ids=["no-added", "class-with-spice", "bracketed-numbers", "amount-after-number"])
+def test_only_additives_her_ingredients_fully_declare_count_as_hers(ingredients, expected):
+    """Review, 1 Dec: an additive with no name or number skipped her question and went to a helper."""
+    assert merge(case_with({**FACTS, "ingredients": ingredients})).additives == expected
+
+
+def test_an_ingredient_with_two_ins_numbers_in_brackets_stays_one_ingredient():
+    """Planning, 2 Dec: her ingredients were split at every comma, so "Emulsifier (INS 322, 471)" became two."""
+    merged = merge(case_with({**FACTS, "ingredients": "Oil, Emulsifier (INS 322, 471); Salt"}))
+    assert merged.ingredients == ("Oil", "Emulsifier (INS 322, 471)", "Salt")
+    assert merged.ingredients_text == "Oil, Emulsifier (INS 322, 471), Salt"
+
+
+def test_her_own_additives_answer_wins_over_her_ingredients():
+    case = case_with({**FACTS, "ingredients": "Mango, salt, preservative INS 211", "additives": "none"})
+    assert merge(case).additives == ()
 
 
 def test_her_facts_complete_the_label_so_every_rule_passes():
@@ -59,6 +122,23 @@ def test_product_uses_her_shelf_life():
 def test_contains_line_declares_every_group_it_names():
     for group in ALLERGEN_WORDS:
         assert declared_groups(contains_line(frozenset({group}))) == frozenset({group})
+
+
+@pytest.mark.parametrize("printed", [
+    "NET WEIGHT: 200 g", "Net Wt. 200 g", "Net Qty: 200 g", "NETWT 200 g", "200 g", "net-weight: 200 g",
+    "Nett Wt 200 g", "Weight: 200 g", "Net 200 g", "Net weight:\n200 g",
+])
+def test_her_label_and_listing_show_the_net_quantity_without_her_packs_heading(printed):
+    """Live run, 4 Dec: the reader copies the quantity as printed ("NET WEIGHT: 200 g"), so her label said "Net
+    quantity: NET WEIGHT: 200 g", and her listing would have been named "Sambar Podi NET WEIGHT: 200 g"."""
+    case = case_with(FACTS, replace(PARTIAL, net_quantity=printed))
+    assert (merge(case).net_quantity, listing_facts(case)["name"]) == ("200 g", "Sambar Podi 200 g")
+
+
+@pytest.mark.parametrize("printed", ["NET WEIGHT", "500 g (net weight)", "Netherlands 200 g", "Massala 200 g"])
+def test_only_a_whole_heading_at_the_start_is_taken_off_the_quantity(printed):
+    """A heading with nothing after it stays as printed, and so does a word that only starts like one."""
+    assert quantity_only(printed) == printed
 
 
 def test_listing_facts_use_the_ondc_category_and_month_year():

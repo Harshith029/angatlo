@@ -1,12 +1,13 @@
 """Runs the decision core against the outside world.
 
-For each WhatsApp message: claim it in the inbox (repeats are dropped), turn it into a core event
-(speech to text, the photo gate, the answer parser), call `step()`, carry out the commands through
-the ports, feed their results back as events, and save the case with optimistic locking.
+For each message from her (WhatsApp or the web chat): claim it in the inbox (repeats are dropped), turn
+it into a core event (speech to text, the photo gate, the answer parser), call `step()`, carry out the
+commands through the ports, feed their results back as events, and save the case with optimistic locking.
 
 Failure rules: an outside service failing never loses her message. A send that fails is logged
 and audited as failed; anything unexpected releases the inbox claim so the message can be
-retried, then propagates. Logs carry ids and error types only, never what she said.
+retried, then propagates. Logs carry ids and error types only, never what she said. A maker the
+channel in use cannot reach (Messenger.reaches) is sent nothing, and nothing is spent on her.
 """
 from __future__ import annotations
 
@@ -21,18 +22,20 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 
-from angatlo.agent.core import step
+from angatlo.agent.core import FIRST_CONTACT, step
 from angatlo.agent.events import (
     ButtonIn,
     Command,
     Event,
     HelperResolved,
+    Intent,
     LabelRead,
     OpenHandoff,
     PhotoIn,
     Purge,
     ReadFailed,
     ReadLabel,
+    RecordBatch,
     Rendered,
     RenderFailed,
     RenderLabel,
@@ -48,13 +51,16 @@ from angatlo.agent.events import (
     ValidateListing,
     ValidatorDown,
 )
+from angatlo.agent.india_time import india_date
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.questions import QUESTIONS
 from angatlo.agent.state import Case, Stage
-from angatlo.runtime.compose import compose, is_english
+from angatlo.languages import script_language
+from angatlo.runtime.compose import ENGLISH, compose, is_english
 from angatlo.runtime.ports import (
     AnswerParser,
     AuditLog,
+    BatchLog,
     CaseStore,
     HandoffQueue,
     Inbound,
@@ -64,7 +70,6 @@ from angatlo.runtime.ports import (
     LabelRenderer,
     ListingChecker,
     ListingSubmitter,
-    Media,
     Messenger,
     Meter,
     PermanentError,
@@ -74,12 +79,12 @@ from angatlo.runtime.ports import (
     TextToSpeech,
     Timers,
     Translator,
+    WEB_MAKER,
 )
 
 LOG = logging.getLogger(__name__)
 MAX_EVENTS_PER_TURN = 25  # a loop guard; a real turn needs fewer than ten
-LABEL_MIME_TYPES = ("image/png", "application/pdf")
-BEFORE_CONSENT = (Stage.NEW, Stage.CONSENT)
+BEFORE_CONSENT = (*FIRST_CONTACT, Stage.CONSENT)  # she has not agreed: not yet asked, being asked, or said no
 VALIDATOR_ERROR = "validator_error"  # the validator refused the request itself; a helper looks
 
 
@@ -101,6 +106,7 @@ class Services:
     timers: Timers
     audit: AuditLog
     meter: Meter
+    batches: BatchLog
 
 
 class Runtime:
@@ -187,8 +193,11 @@ class Runtime:
                 follow_up = self._execute(case, command, audit=not purged)
                 if follow_up is not None:
                     events.append(follow_up)
-        if not purged:
-            self._s.store.save(case, expected_version)
+        if purged:
+            LOG.info("case deleted", extra={"event": type(first).__name__})
+            return
+        self._s.store.save(case, expected_version)
+        LOG.info("case moved", extra={"event": type(first).__name__, "stage": case.stage.value})
 
     def _purge(self, case: Case) -> None:
         self._s.store.purge(case.maker_id)
@@ -214,12 +223,44 @@ class Runtime:
             self._s.meter.record(case.case_id, "sarvam_stt", "calls", 1)
             case = replace(case, language=transcript.language or case.language)
             return case, self._text_event(case, transcript.english or transcript.text)
-        return case, self._text_event(case, inbound.text)
+        return self._typed(case, inbound.text)
 
-    def _text_event(self, case: Case, text: str) -> TextIn:
+    def _typed(self, case: Case, text: str) -> tuple[Case, TextIn]:
+        """Her typed words. Her language follows the script she writes in (languages.py). Once she has agreed
+        to start, words in an Indian script are read in English through Sarvam, as her voice notes are;
+        before that, none of her words leave this laptop."""
+        written = script_language(text)
+        if not written:
+            return case, self._text_event(case, text)
+        case = replace(case, language=written)
+        if case.stage in BEFORE_CONSENT:
+            return case, self._text_event(case, text)
+        return case, self._text_event(case, text, self._english(case, text, written))
+
+    def _english(self, case: Case, text: str, language: str) -> str:
+        """Her words in English, or "" when they could not be translated: they are then read as typed, and
+        the words the bot knows in her language (yes, no, delete...) still work."""
+        try:
+            english = self._s.translator.translate(text, language, ENGLISH)
+        except ServiceError as error:
+            LOG.warning("her words were not translated", extra={"error": type(error).__name__})
+            return ""
+        self._s.meter.record(case.case_id, "sarvam_translate", "characters", len(text))
+        return english
+
+    def _text_event(self, case: Case, text: str, english: str = "") -> TextIn:
         question = QUESTIONS.get(case.pending) if case.pending else None
-        answer = self._s.parser.parse(text, question, self._clock().date())
-        return TextIn(text=text, answer=answer, intent=self._s.parser.intent(text))
+        read = english or text
+        answer = self._s.parser.parse(read, question, india_date(self._clock()))  # her "today" is India's
+        intent = self._s.parser.intent(text)
+        if intent == Intent.ANSWER and english:
+            intent = self._s.parser.intent(english)
+        confirms = None
+        if case.proposed is not None:  # "Is that correct?" awaits her: a plain yes or no works as its button
+            confirms = self._s.parser.confirmation(read)
+            if confirms is None and english:  # an odd translation: her own words ("ಹೌದು") may still say it
+                confirms = self._s.parser.confirmation(text)
+        return TextIn(text=read, answer=answer, intent=intent, confirms=confirms)
 
     # ---------- commands to the outside world ----------
 
@@ -231,15 +272,19 @@ class Runtime:
         elif isinstance(command, ReadLabel):
             return self._read(case, command)
         elif isinstance(command, RenderLabel):
-            return self._render(command)
+            return self._render(case, command)
         elif isinstance(command, ValidateListing):
             return self._validate(case, command)
         elif isinstance(command, SubmitListing):
-            return self._submit(command)
+            return self._submit(case, command)
         elif isinstance(command, OpenHandoff):
             self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
         elif isinstance(command, StartTimer):
             self._quietly("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
+        elif isinstance(command, RecordBatch):  # her batch log is a record: losing it never costs her the turn
+            self._quietly("batch", lambda: self._s.batches.record(case.maker_id, case.case_id, command.batch,
+                                                                  command.packed_on, command.shelf_life_days,
+                                                                  command.label_hash))
         else:
             raise TypeError(f"no runtime handler for {type(command).__name__}")
         return None
@@ -255,8 +300,15 @@ class Runtime:
         return True
 
     def _say(self, case: Case, say: Say, audit: bool) -> bool:
-        """Send one message to her, as a voice note too in her language; True if the text went out."""
-        composed = compose(say, case.language, self._s.translator)
+        """Send one message to her, as a voice note too in her language; True if the text went out. A maker this
+        channel cannot reach (a WhatsApp maker while the web chat runs) is sent nothing, so nothing is spent on
+        her, not even a translation; her timeline notes each message she did not get."""
+        if not self._s.messenger.reaches(case.maker_id):
+            LOG.info("message not sent: this channel does not reach her", extra={"reply": say.message})
+            if audit:
+                self._s.audit.record(case.case_id, "say_unreachable", say.message)
+            return False
+        composed = compose(say, case.language, self._s.translator, web=case.maker_id.startswith(WEB_MAKER))
         if composed.buttons:
             sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
                                                                                composed.buttons))
@@ -276,21 +328,29 @@ class Runtime:
         self._s.messenger.send_media(case.maker_id, voice)
 
     def _send_label(self, case: Case, command: SendLabel) -> None:
-        for media_id, mime in zip((command.png_id, command.pdf_id), LABEL_MIME_TYPES, strict=True):
-            self._quietly("send_label", lambda m=media_id, t=mime: self._s.messenger.send_media(case.maker_id, Media(m, t)))
+        """The picture, then the sheet to print: each loaded from where her label was kept and uploaded. A maker
+        this channel cannot reach gets neither; both stay kept with her label."""
+        if not self._s.messenger.reaches(case.maker_id):
+            LOG.info("label not sent: this channel does not reach her")
+            return
+        for media_id in (command.png_id, command.pdf_id):
+            self._quietly("send_label", lambda m=media_id: self._s.messenger.send_media(
+                case.maker_id, self._s.renderer.load(case.maker_id, m)))
 
     def _read(self, case: Case, command: ReadLabel) -> Event:
         try:
             reading = self._s.reader.read([self._s.messenger.fetch_media(m) for m in command.photo_ids])
-        except ServiceError as error:
+        except ServiceError as error:  # the core reads again once, then hands it to a helper
+            LOG.warning("label read failed", extra={"error": type(error).__name__, "photos": len(command.photo_ids)})
             return ReadFailed(type(error).__name__)
         self._s.meter.record(case.case_id, "label_reader", "photos", len(command.photo_ids))
         return LabelRead(reading)
 
-    def _render(self, command: RenderLabel) -> Event:
+    def _render(self, case: Case, command: RenderLabel) -> Event:
         try:
-            png, pdf = self._s.renderer.render(command.reading, command.product, command.label_hash)
-        except ServiceError as error:
+            png, pdf = self._s.renderer.render(case.maker_id, command.reading, command.product, command.label_hash)
+        except ServiceError as error:  # the core hands her label to a café helper
+            LOG.warning("label render failed", extra={"error": type(error).__name__})
             return RenderFailed(type(error).__name__)
         return Rendered(command.label_hash, png.media_id, pdf.media_id)
 
@@ -302,10 +362,11 @@ class Runtime:
         except ServiceError as error:
             return ValidatorDown(type(error).__name__)
 
-    def _submit(self, command: SubmitListing) -> Event:
+    def _submit(self, case: Case, command: SubmitListing) -> Event:
         try:
-            return Submitted(self._s.submitter.submit(command.idempotency_key, command.listing))
-        except ServiceError as error:
+            return Submitted(self._s.submitter.submit(case.maker_id, command.idempotency_key, command.listing))
+        except ServiceError as error:  # the core hands her listing to a café helper
+            LOG.warning("listing submit failed", extra={"error": type(error).__name__})
             return SubmitFailed(type(error).__name__)
 
 

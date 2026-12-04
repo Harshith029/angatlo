@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Her shop profile · Angatlo helper console{% endblock %}
+{% block main %}
+<p><a href="/handoffs/{{ task.id }}">← Back to the task</a></p>
+<h1>Her shop profile</h1>
+<p>Her shop as buyers on ONDC will see it, filled in once. It is listed through Angatlo's
+  <strong>test</strong> seller app, so nothing she lists goes live.</p>
+{% if saved %}<p class="note">Saved.</p>{% endif %}
+{% if problems %}
+<div class="problem">{% for problem in problems %}<div>{{ problem }}</div>{% endfor %}</div>
+{% endif %}
+<p class="note">{{ check }}</p>
+
+<div class="task">
+  <form method="post" action="/handoffs/{{ task.id }}/shop">
+    <input type="hidden" name="secret" value="{{ secret }}">
+    {% for field in fields %}
+    <div class="field">
+      <span>{{ field.label }}</span>
+      <input type="text" name="{{ field.name }}" value="{{ values.get(field.name, '') }}" maxlength="300"
+             aria-label="{{ field.label }}">
+      {% if field.hint %}<div class="hint">{{ field.hint }}</div>{% endif %}
+    </div>
+    {% endfor %}
+    <p><button type="submit">Save her shop profile</button></p>
+  </form>
+</div>
+{% endblock %}

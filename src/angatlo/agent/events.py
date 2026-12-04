@@ -17,6 +17,8 @@ class Intent(str, Enum):
     ANSWER = "answer"
     DELETE = "delete"
     HUMAN = "human"
+    HELP = "help"  # the guide again, then her current step
+    START = "start"  # the /start command: her current step again, never read as an answer
 
 
 # ---------- events (outside world -> core) ----------
@@ -24,11 +26,13 @@ class Intent(str, Enum):
 @dataclass(frozen=True)
 class TextIn:
     """Her text, or her voice note after speech-to-text. `answer` is the value parsed for the
-    pending question, or None when the parser could not understand it."""
+    pending question, or None when the parser could not understand it. `confirms` is her plain yes
+    (True) or no (False) to "Is that correct?", or None when no answer awaits it or her words say more."""
 
     text: str
     answer: str | None = None
     intent: Intent = Intent.ANSWER
+    confirms: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -156,9 +160,19 @@ class StartTimer:
 
 
 @dataclass(frozen=True)
+class RecordBatch:
+    """Keep this batch in her batch log: she approved the label it is packed under (gate G1)."""
+
+    batch: str  # as her label prints it
+    packed_on: str  # ISO yyyy-mm-dd, the packing date she gave
+    shelf_life_days: int
+    label_hash: str  # the label she approved for it
+
+
+@dataclass(frozen=True)
 class Purge:
     """Delete everything stored about this case."""
 
 
 Command = (Say | SendLabel | ReadLabel | RenderLabel | ValidateListing | SubmitListing | OpenHandoff
-           | StartTimer | Purge)
+           | StartTimer | RecordBatch | Purge)

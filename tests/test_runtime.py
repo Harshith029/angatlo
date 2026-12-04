@@ -1,5 +1,6 @@
 """The demo journey end to end: the real decision core, answer parser and ONDC listing check,
 with every outside service (WhatsApp, Sarvam, the label reader, the renderer) replaced by a fake."""
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -19,13 +20,22 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
 
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
+from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Stage
+from angatlo.agent.state import Case, Stage
 from angatlo.catalogue import FoodMark, seller_code
 from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
 from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, catalogue_item, on_search_for
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, TemporaryError, Transcript
+from angatlo.runtime.ports import (
+    ConflictError,
+    Inbound,
+    InboundKind,
+    Media,
+    PermanentError,
+    TemporaryError,
+    Transcript,
+)
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 MAKER = "919800000001"
@@ -125,14 +135,78 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     said = world.audit.said(case.case_id)
     assert case.stage == Stage.SUBMITTED
     assert case.submission_ref == "SANDBOX-1"
-    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
+    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert "not_understood" in said and "listing_passes" in said
-    assert said[-1] == "submitted"
+    assert said[-2:] == ["submitted", "freshness"]
+    assert world.batches.kept == [(MAKER, case.case_id, "SP-261203-1", "2026-12-01", 120, case.label_hash)]
     assert world.reader.calls == [("p2", "p3")]
     assert [h[1] for h in world.handoffs.opened] == ["verify_fssai"]
     assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
     assert world.meter.total("sarvam_stt", "calls") == 3
     assert case.language == "te-IN"
+
+
+def test_she_can_answer_a_read_back_by_voice():
+    """Live run, 4 Dec: a spoken "Yes, that is correct." to the read-back of her FSSAI number was not understood,
+    and she was asked for the number again."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.voice("v1", english="My FSSAI number is 2012 3456 7890 12")
+    phone.voice("v2", english="Yes, that is correct.")
+    case = world.case(MAKER)
+    assert case.facts["fssai_number"].value == "20123456789012"
+    assert "not_understood" not in world.audit.said(case.case_id)
+
+
+def test_correct_it_said_at_a_read_back_asks_again_and_saves_nothing():
+    """Review, 4 Dec: a spoken "Correct it." counted as a yes, so the number she asked to change was saved."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.voice("v1", english="My FSSAI number is 2012 3456 7890 12")
+    phone.voice("v2", english="Correct it.")
+    case = world.case(MAKER)
+    assert ("fssai_number" in case.facts, case.pending, case.proposed) == (False, "q_fssai", None)
+
+
+def test_her_own_yes_counts_when_its_translation_is_odd():
+    """Her typed "ಹೌದು" can come back from translation in words the parser does not know. Her own word still
+    says yes."""
+    world = make_world()
+    world.translator.will_translate("ಹೌದು", "It is so")
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.tap("A:q_category:spice_mix")
+    phone.text("20123456789012")
+    phone.text("ಹೌದು")
+    assert world.case(MAKER).facts["fssai_number"].value == "20123456789012"
+
+
+def test_a_confirmed_answer_leaves_no_read_back_waiting():
+    """Review, 4 Dec: her confirmed price stayed waiting for a yes at the price review. So the engine went on
+    reading her replies as a yes or no to a read-back that was long gone."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    phone.tap(phone.last_buttons()[0])  # G1: approve the label she was sent
+    phone.text("40")
+    phone.tap("RB:yes")
+    phone.text("85")
+    phone.tap("RB:yes")
+    case = world.case(MAKER)
+    assert (case.stage, case.proposed) == (Stage.PRICE_REVIEW, None)
 
 
 @pytest.mark.ondc_live
@@ -147,6 +221,80 @@ def test_official_ondc_validator_accepts_the_listing_the_conversation_built(chec
     assert reply["response"]["report"] == {}
 
 
+def test_a_maker_who_writes_in_kannada_is_answered_in_kannada():
+    """2 Dec: replies stayed English until her first voice note, and typing Kannada changed nothing; the
+    presentation is in Bengaluru."""
+    world = make_world()
+    Phone(world).text("ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ")  # the Kannada suggested first message
+    assert world.case(MAKER).language == "kn-IN"
+    assert {target for _, _, target in world.translator.calls} == {"kn-IN"}  # her welcome went out in Kannada
+    assert world.tts.languages == {"kn-IN"}
+
+
+def test_her_typed_kannada_is_read_through_translation_but_only_after_she_agrees():
+    world = make_world()
+    world.translator.will_translate("ಉಪ್ಪಿನಕಾಯಿ", "pickle")
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    assert not [call for call in world.translator.calls if call[1] == "kn-IN"]  # none of her words left yet
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    phone.text("ಉಪ್ಪಿನಕಾಯಿ")  # "pickle", typed in Kannada
+    assert world.case(MAKER).fact("category") == "pickle"
+    assert ("ಉಪ್ಪಿನಕಾಯಿ", "kn-IN", "en-IN") in world.translator.calls
+
+
+def test_english_words_or_numbers_typed_in_a_kannada_chat_keep_it_in_kannada():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.text("ok 200 g")
+    assert world.case(MAKER).language == "kn-IN"
+
+
+def test_a_kannada_voice_note_sets_her_language_as_before():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    world.stt.will_hear("v-kn", Transcript(text="(Kannada speech)", language="kn-IN", english="hello"))
+    phone._send(InboundKind.AUDIO, media_id="v-kn")
+    assert world.case(MAKER).language == "kn-IN" and "kn-IN" in world.tts.languages
+
+
+def test_her_first_message_gets_the_guide_with_a_line_in_each_language_then_the_consent_question():
+    world = make_world()
+    Phone(world).text("hi")
+    guide, consent = world.messenger.texts(MAKER)
+    assert guide.startswith(MESSAGES[GUIDE]) and all(line in guide for line in LANGUAGE_HINTS.values())
+    assert consent == MESSAGES["welcome_consent"]
+
+
+def test_help_in_a_kannada_chat_sends_the_guide_in_kannada_then_her_step():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.text("/help")
+    case = world.case(MAKER)
+    assert world.audit.said(case.case_id)[-2:] == ["guide", "ask_photos"]
+    assert (MESSAGES[GUIDE], "en-IN", "kn-IN") in world.translator.calls
+    assert (case.stage, case.language) == (Stage.PHOTOS, "kn-IN")
+
+
+@pytest.mark.parametrize("command, reply, handoffs", [
+    ("/delete", "confirm_delete", []), ("/helper", "human_requested", ["maker_asked"])])
+def test_the_delete_and_helper_commands_work_as_the_words_do(command, reply, handoffs):
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.text(command)
+    assert world.audit.said(world.case(MAKER).case_id)[-1] == reply
+    assert [opened[1] for opened in world.handoffs.opened] == handoffs
+
+
 def test_replies_after_a_voice_note_are_spoken_in_her_language():
     world = make_world()
     run_demo(world)
@@ -159,7 +307,7 @@ def test_the_same_webhook_message_twice_is_handled_once():
     message = Inbound(message_id="wamid.X", maker_id=MAKER, kind=InboundKind.TEXT, text="hi")
     world.runtime.handle(message)
     world.runtime.handle(message)
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
 
 
 def test_label_reader_failing_twice_hands_over_to_a_helper():
@@ -181,6 +329,21 @@ def test_a_failed_whatsapp_send_does_not_lose_her_turn():
     case = world.case(MAKER)
     assert case.stage == Stage.CONSENT
     assert world.audit.rows[-1][1:] == ("say_failed", "welcome_consent")
+
+
+def test_nothing_is_written_or_spent_for_a_maker_this_channel_cannot_reach():
+    """A WhatsApp maker while the web chat runs, say. Whatever moves her case on (here a café helper closing
+    her task), no reply is translated, spoken or sent, so none costs anything; her timeline says why."""
+    world = make_world()
+    run_demo(world)  # in Telugu, from her voice notes: each reply would be translated and spoken
+    world.messenger.unreachable.add(MAKER)
+    sent, translated, audited = len(world.messenger.outbox), len(world.translator.calls), len(world.audit.rows)
+    spoken = world.meter.total("sarvam_tts", "characters")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    assert world.case(MAKER).stage == Stage.LABEL_REVIEW  # her case moved on and her label was made...
+    assert (len(world.messenger.outbox), len(world.translator.calls)) == (sent, translated)  # ...but not sent
+    assert world.meter.total("sarvam_tts", "characters") == spoken
+    assert {kind for _, kind, _ in world.audit.rows[audited:]} == {"event", "say_unreachable"}
 
 
 def test_an_unexpected_failure_frees_the_message_for_a_retry():
@@ -211,8 +374,9 @@ def test_the_real_photo_check_sends_a_blurry_photo_back_before_any_ai_sees_it():
     for photo in ("p1", "p2", "p3"):
         phone.photo(photo)
     world.runtime.fire_timer(MAKER, "photos_settled")
-    assert world.audit.said(world.case(MAKER).case_id)[:3] == ["welcome_consent", "ask_photos", "photo_problem"]
-    assert world.messenger.texts(MAKER)[2].startswith("This photo is blurry.")
+    assert world.audit.said(world.case(MAKER).case_id)[:4] == ["guide", "welcome_consent", "ask_photos",
+                                                               "photo_problem"]
+    assert world.messenger.texts(MAKER)[3].startswith("This photo is blurry.")
     assert world.reader.calls == [("p2", "p3")]  # only the sharp photos reach the label reader
 
 
@@ -234,7 +398,23 @@ def test_a_voice_note_before_consent_is_never_transcribed():
     world = make_world()
     Phone(world).voice("v9", english="my name is Savitri")
     assert world.meter.total("sarvam_stt", "calls") == 0
-    assert world.audit.said(world.case(MAKER).case_id) == ["welcome_consent"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent"]
+
+
+def test_after_she_says_no_nothing_she_sends_leaves_this_laptop():
+    """Review, 2 Dec: "No" at the start leaves her case CLOSED, and she has still not agreed. Her next message
+    gets the guide again; her voice is not transcribed and her Kannada is not sent to be translated."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap("G0:no")
+    phone.voice("v9", english="my name is Savitri")
+    phone.tap("G0:no")
+    phone.text("ನನ್ನ ಆಹಾರ ಲೇಬಲ್ ಪರಿಶೀಲಿಸಿ")
+    assert world.meter.total("sarvam_stt", "calls") == 0
+    assert not [call for call in world.translator.calls if call[1] == "kn-IN"]
+    assert world.audit.said(world.case(MAKER).case_id) == ["guide", "welcome_consent", "goodbye"] * 2 + [
+        "guide", "welcome_consent"]
 
 
 def test_a_helper_resolving_twice_does_not_reset_her_case():
@@ -277,3 +457,48 @@ def test_delete_removes_her_case_after_she_confirms():
     phone.tap("DEL:yes")
     assert world.store.load(MAKER) is None
     assert world.messenger.texts(MAKER)[-1].startswith("Done. Everything about your case is deleted")
+
+
+def test_a_failed_label_read_is_logged_by_its_error_before_it_is_read_again(caplog):
+    """Live test, 1 Dec: the first read failed after two minutes and was read again, and paid for twice,
+    with nothing in the log to say so."""
+    world = make_world()
+    world.reader.will_return(TemporaryError("timeout"), SAMBAR)
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    with caplog.at_level(logging.WARNING, logger="angatlo.runtime.engine"):
+        world.runtime.fire_timer(MAKER, "photos_settled")
+    [line] = [record for record in caplog.records if record.getMessage() == "label read failed"]
+    assert (line.error, line.photos) == ("TemporaryError", 1)
+    assert world.reader.calls == [("p2",), ("p2",)]
+
+
+def test_a_refused_submission_is_logged_by_its_error_and_handed_to_a_helper(caplog):
+    world = make_world()
+    world.submitter.fail_with = PermanentError("the test seller app refused it")
+    phone = run_demo(world)
+    with caplog.at_level(logging.WARNING, logger="angatlo.runtime.engine"):
+        finish_demo(world, phone)
+    [line] = [record for record in caplog.records if record.getMessage() == "listing submit failed"]
+    assert line.error == "PermanentError"
+    assert [handoff[1] for handoff in world.handoffs.opened] == ["verify_fssai", "listing_error"]
+    assert world.case(MAKER).submission_ref is None
+
+
+def test_today_means_indias_date_after_midnight_in_india():
+    """At 1:30 am in India on 4 Dec it is still 3 Dec in UTC, the bot's clock: her "today" is 4 Dec."""
+    world = FakeWorld(clock=lambda: datetime(2026, 12, 3, 20, 0, tzinfo=UTC))
+    world.store.save(Case(case_id="c9", maker_id=MAKER, stage=Stage.ASKING, pending="q_packing_date"), 0)
+    world.runtime.handle(Inbound("wamid.T", MAKER, InboundKind.TEXT, text="today"))
+    assert world.case(MAKER).proposed == "2026-12-04"
+
+
+def test_each_turn_logs_where_her_case_moved_by_names_only(caplog):
+    world = make_world()
+    with caplog.at_level(logging.INFO, logger="angatlo.runtime.engine"):
+        world.runtime.handle(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi, my number is 98765 43210"))
+    [line] = [record for record in caplog.records if record.getMessage() == "case moved"]
+    assert (line.event, line.stage) == ("TextIn", "consent")
+    assert "98765" not in caplog.text

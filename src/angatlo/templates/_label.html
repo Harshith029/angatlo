@@ -1,0 +1,59 @@
+<section class="label">
+  <header>
+    <h1>{{ view.name }}</h1>
+    {% if view.veg_mark %}
+    <span class="mark {{ view.veg_mark }}" role="img" aria-label="{{ 'Vegetarian' if view.veg_mark == 'veg' else 'Non-vegetarian' }}"><span class="shape"></span></span>
+    {% endif %}
+  </header>
+  {% if view.net_quantity %}
+  <p class="declaration">Net quantity: {{ view.net_quantity }}</p>
+  {% endif %}
+  {% if view.mrp %}
+  <p class="declaration">{{ view.mrp }}</p>
+  {% endif %}
+  <hr>
+  {% if view.ingredients %}
+  <p>Ingredients: {{ view.ingredients }}</p>
+  {% endif %}
+  {% if view.allergens %}
+  <p class="allergens">{{ view.allergens }}</p>
+  {% endif %}
+  {% if view.nutrition %}
+  <table class="nutrition">
+    <caption>Nutrition information{% if not view.nutrition.columns %} per 100 {{ view.nutrition.unit }}{% endif %}</caption>
+    {% if view.nutrition.columns %}
+    <tr><td></td>{% for title in view.nutrition.columns %}<th scope="col">{{ title }}</th>{% endfor %}</tr>
+    {% endif %}
+    {% for row in view.nutrition.rows %}
+    <tr><th scope="row">{{ row[0] }}</th>{% for value in row[1:] %}<td>{{ value }}</td>{% endfor %}</tr>
+    {% endfor %}
+  </table>
+  {% elif view.nutrition_text %}
+  <p>Nutrition information: {{ view.nutrition_text }}</p>
+  {% endif %}
+  <hr>
+  {% if view.maker %}
+  <p class="declaration">{{ view.maker }}</p>
+  {% endif %}
+  {% if view.fssai_number %}
+  <p class="fssai">{% if view.has_logo %}<img src="{{ origin }}/assets/{{ logo_file }}" alt="FSSAI logo">{% else %}<span class="logo-box">FSSAI logo</span>{% endif %}<span>{{ view.fssai_word }} {{ view.fssai_number }}</span></p>
+  {% endif %}
+  {% if view.batch %}
+  <p>Batch No.: {{ view.batch }}</p>
+  {% endif %}
+  {% if view.dates %}
+  <p class="declaration">{{ view.dates | join(" · ") }}</p>
+  {% endif %}
+  {% if view.storage %}
+  <p>{{ view.storage }}</p>
+  {% endif %}
+  {% if view.consumer_care %}
+  <p class="declaration">Customer care: {{ view.consumer_care }}</p>
+  {% endif %}
+  <footer>
+    {% if not view.has_logo %}
+    <span class="draft">Draft: not ready to print.</span>
+    {% endif %}
+    <span>{{ view.footer }}</span>
+  </footer>
+</section>

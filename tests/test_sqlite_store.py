@@ -15,8 +15,11 @@ from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
 from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import (
+    CaseUsage,
     Database,
+    KeptBatch,
     SqliteAudit,
+    SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
     SqliteInbox,
@@ -190,6 +193,51 @@ def test_usage_adds_up_by_service_and_unit_from_a_given_time(database):
                                                                ("label_reader", "photos"): 2.0}
 
 
+def test_a_cases_steps_come_back_in_full_oldest_first(database):
+    audit = SqliteAudit(database, clock=ticking(T0, T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)))
+    audit.record("c1", "event", "TextIn")
+    audit.record("c2", "say", "guide")
+    audit.record("c1", "say", "welcome_consent")
+    assert audit.steps("c1") == [("2026-12-03T04:00:00.000+00:00", "event", "TextIn"),
+                                 ("2026-12-03T04:02:00.000+00:00", "say", "welcome_consent")]
+    assert audit.steps("c3") == []
+
+
+def test_the_meter_adds_up_one_cases_usage(database):
+    meter = SqliteMeter(database)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c1", "sarvam_tts", "characters", 120)
+    assert meter.for_case("c1") == {("sarvam_stt", "calls"): 2.0, ("sarvam_tts", "characters"): 120.0}
+    assert meter.for_case("c3") == {}
+
+
+def test_the_meter_lists_each_cases_usage_by_its_first_use_and_keeps_it_after_her_case_goes(database):
+    hours = [T0 + timedelta(hours=n) for n in (2, 0, 1, 3)]
+    meter = SqliteMeter(database, clock=ticking(*hours))
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    meter.record("c1", "label_reader", "photos", 2)
+    meter.record("c1", "sarvam_stt", "calls", 1)
+    meter.record("c2", "sarvam_stt", "calls", 1)
+    SqliteCaseStore(database).purge(MAKER)
+    first = CaseUsage("c1", "2026-12-03T04:00:00.000+00:00", {("label_reader", "photos"): 2.0,
+                                                              ("sarvam_stt", "calls"): 1.0})
+    second = CaseUsage("c2", "2026-12-03T06:00:00.000+00:00", {("sarvam_stt", "calls"): 2.0})
+    assert meter.by_case() == [first, second]
+    assert meter.by_case(since=T0 + timedelta(minutes=30)) == [second]  # a case is counted whole, or not at all
+
+
+def test_recent_cases_come_newest_first_and_a_damaged_one_is_left_out(database):
+    store = SqliteCaseStore(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    older = store.save(Case("c1", "919800000001", stage=Stage.CONSENT), expected_version=0)
+    newer = store.save(Case("c2", "919800000002", stage=Stage.ASKING), expected_version=0)
+    store.save(Case("c3", "919800000003"), expected_version=0)
+    database.change("UPDATE cases SET body = 'not a case' WHERE case_id = 'c3'")
+    assert store.recent(limit=5) == [newer, older]
+    assert store.recent(limit=2) == [newer]  # the limit counts the rows read, the damaged one too
+
+
 def test_the_spend_ledger_adds_up_paise_from_a_given_time(database):
     spend = SqliteSpend(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
     spend.charge("sarvam_stt", 25)
@@ -211,9 +259,25 @@ def test_retired_keys_survive_a_restart(path):
     again.close()
 
 
+def test_a_version_1_database_is_upgraded_in_place_and_keeps_her_case(path):
+    """The live database of 1 Dec is version 1: it gains the shops table and keeps every case."""
+    first = Database(path)
+    saved = SqliteCaseStore(first, clock=lambda: NOW).save(Case(case_id="c1", maker_id=MAKER, stage=Stage.PHOTOS), 0)
+    first.close()
+    raw_sql(path, "DROP TABLE shops")
+    raw_sql(path, "UPDATE schema_version SET version = 1")
+    upgraded = Database(path)
+    try:
+        assert upgraded.rows("SELECT version FROM schema_version") == [(2,)]
+        assert upgraded.rows("SELECT COUNT(*) FROM shops") == [(0,)]
+        assert SqliteCaseStore(upgraded, clock=lambda: NOW).load(MAKER) == saved
+    finally:
+        upgraded.close()
+
+
 def test_a_database_from_another_version_is_refused_and_left_unlocked(path):
     Database(path).close()
-    raw_sql(path, "UPDATE schema_version SET version = 2")
+    raw_sql(path, "UPDATE schema_version SET version = 99")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with pytest.raises(PermanentError, match="another version"):
@@ -286,7 +350,7 @@ def sqlite_runtime(world: FakeWorld, database: Database) -> Runtime:
                         renderer=world.renderer, checker=world.checker, submitter=world.submitter,
                         store=SqliteCaseStore(database), inbox=SqliteInbox(database),
                         handoffs=SqliteHandoffs(database), timers=world.timers, audit=SqliteAudit(database),
-                        meter=SqliteMeter(database))
+                        meter=SqliteMeter(database), batches=SqliteBatches(database))
     return Runtime(services, clock=lambda: NOW)
 
 
@@ -301,7 +365,87 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     case = SqliteCaseStore(again).load(MAKER)
     said = [name for kind, name in SqliteAudit(again).rows(case.case_id) if kind == "say"]
     assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
-    assert said[:3] == ["welcome_consent", "ask_photos", "photo_problem"] and said[-1] == "submitted"
+    assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
+    assert said[-2:] == ["submitted", "freshness"]
+    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1"]
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()
+
+
+def test_her_batch_log_keeps_each_batch_once_with_its_latest_approved_dates(database):
+    SqliteCaseStore(database).save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches = SqliteBatches(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-02", 90, "hash-b")  # approved again after a change
+    batches.record(MAKER, "c1", "SP-261210-1", "2026-12-10", 120, "hash-c")
+    assert batches.for_case("c1") == [
+        KeptBatch("SP-261201-1", "2026-12-02", 90, "hash-b", "2026-12-03T05:00:00.000+00:00"),
+        KeptBatch("SP-261210-1", "2026-12-10", 120, "hash-c", "2026-12-03T06:00:00.000+00:00")]
+    assert batches.for_case("c2") == []
+
+
+def test_no_batch_is_kept_without_her_case_and_deleting_her_case_deletes_her_batches(database):
+    store, batches = SqliteCaseStore(database), SqliteBatches(database, clock=lambda: T0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")  # no case of hers yet
+    assert batches.for_case("c1") == []
+    store.save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    store.purge(MAKER)
+    assert batches.for_case("c1") == []
+
+
+def test_a_damaged_batch_row_is_left_out_not_guessed_at(database, path):
+    SqliteCaseStore(database).save(Case("c1", MAKER, stage=Stage.LABEL_REVIEW), 0)
+    batches = SqliteBatches(database, clock=lambda: T0)
+    batches.record(MAKER, "c1", "SP-261201-1", "2026-12-01", 120, "hash-a")
+    batches.record(MAKER, "c1", "SP-261202-1", "2026-12-02", 120, "hash-b")
+    raw_sql(path, "UPDATE batches SET packed_on = 'soon' WHERE batch = 'SP-261201-1'")
+    assert [kept.batch for kept in batches.for_case("c1")] == ["SP-261202-1"]
+
+
+def test_a_helper_closes_the_rows_that_were_open_and_never_one_opened_later(database):
+    handoffs = SqliteHandoffs(database, clock=lambda: T0)
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # opened again before anyone closed it
+    handoffs.open("c1", "maker_asked", {})
+    handoffs.open("c2", "listing_error", {"errors": "seller_profile"})
+    covered = handoffs.open_ids("c1", "listing_error")
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # the check failed again meanwhile
+    assert handoffs.close(covered) == 2
+    assert handoffs.close(covered) == 0  # a second click changes nothing
+    assert handoffs.close([]) == 0
+    assert sorted((task.case_id, task.kind) for task in handoffs.waiting()) == [
+        ("c1", "listing_error"), ("c1", "maker_asked"), ("c2", "listing_error")]
+
+
+def test_a_task_is_found_by_its_number_open_or_closed(database):
+    handoffs = SqliteHandoffs(database, clock=ticking(T0, T0 + timedelta(hours=1)))
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    [task] = handoffs.waiting()
+    assert handoffs.get(task.id) == task and task.resolved_at == ""
+    handoffs.close([task.id])
+    assert handoffs.get(task.id).resolved_at.startswith("2026-12-03T05:00")
+    assert handoffs.get(task.id + 100) is None
+
+
+def test_a_case_is_found_by_its_case_id(database):
+    store = SqliteCaseStore(database)
+    saved = store.save(Case("c1", MAKER, stage=Stage.WAITING), 0)
+    assert store.find("c1") == saved
+    assert store.find("c9") is None
+
+
+def test_the_timeline_shows_a_cases_latest_steps_in_order(database):
+    audit = SqliteAudit(database, clock=ticking(*(T0 + timedelta(minutes=minute) for minute in range(5))))
+    for name in ("TextIn", "welcome_consent", "ButtonIn", "ask_photos", "PhotoIn"):
+        audit.record("c1", "event" if name[0].isupper() else "say", name)
+    assert [name for _, _, name in audit.timeline("c1", limit=3)] == ["ButtonIn", "ask_photos", "PhotoIn"]
+
+
+def test_the_journal_counts_the_messages_still_being_handled(database):
+    intake = SqliteIntake(database)
+    intake.add(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi"))
+    intake.add(Inbound("wamid.2", MAKER, InboundKind.TEXT, text="ok"))
+    intake.done("wamid.1")
+    assert intake.count() == 1

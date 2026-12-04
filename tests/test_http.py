@@ -3,7 +3,7 @@ import httpx
 import pytest
 from mock_http import Recorder
 
-from angatlo.adapters.http import MAX_WAIT_SECONDS, backoff, base_type, call, json_body, retry_after
+from angatlo.adapters.http import MAX_WAIT_SECONDS, backoff, base_type, call, json_body, one_line, retry_after
 from angatlo.runtime.ports import PermanentError, TemporaryError
 
 URL = "https://api.example.test/thing"
@@ -158,3 +158,20 @@ def test_a_capped_reply_keeps_its_body_and_the_headers_a_retry_needs():
     waits: list[float] = []
     response = call(recorder.client(), "GET", URL, service="Svc", sleep=waits.append, max_bytes=100)
     assert response.json() == {"ok": 1} and waits == [1.0]
+
+
+@pytest.mark.parametrize(("said", "shown"), [
+    ("Card declined.\n\nAdd a new card.", "Card declined. Add a new card."),
+    ("Undeliverable\n10:00:01 ERROR angatlo: forged", "Undeliverable 10:00:01 ERROR angatlo: forged"),
+    ("Card\x1b[2J declined\x00", "Card[2J declined"),
+    ("left‮right", "leftright"),
+    ("ನಮಸ್ಕಾರ", "ನಮಸ್ಕಾರ"),
+    (None, ""), (["Card declined"], ""), (131026, ""),
+], ids=["one-line", "no-forged-log-line", "no-terminal-codes", "no-direction-override", "kannada-kept", "none",
+        "a-list", "a-number"])
+def test_a_services_own_words_become_one_plain_line(said, shown):
+    assert one_line(said, 300) == shown
+
+
+def test_a_services_own_words_are_cut_after_they_are_cleaned():
+    assert one_line("\x1b" * 50 + "x" * 500, 300) == "x" * 300

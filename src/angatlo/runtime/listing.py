@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
+from angatlo.areas import pin_ranges, pincodes_in, state_named
 from angatlo.catalogue import (
+    ALL_INDIA,
     Catalogue,
     CatalogueItem,
     ConsumerCare,
@@ -22,6 +25,7 @@ from angatlo.catalogue import (
     ProductCode,
     SearchRequest,
     SellerApp,
+    ServiceArea,
     Shop,
     Unit,
     build_on_search,
@@ -30,6 +34,8 @@ from angatlo.catalogue import (
 )
 
 NO_PROFILE = "seller_profile"  # no café helper has onboarded her shop yet
+ALL_OF_INDIA = "india"  # the listing's radius once she has GST registration (agent/planner._where_to_sell)
+UNKNOWN_STATE = "state"  # her shop's state is not one India Post knows: a helper corrects her shop profile
 NOT_APPLICABLE = "NA"
 UNIT_BY_LABEL = {"g": Unit.GRAM, "kg": Unit.KILOGRAM, "ml": Unit.MILLILITRE, "l": Unit.LITRE}
 FOOD_MARK = {"veg": FoodMark.VEG, "non-veg": FoodMark.NON_VEG}
@@ -45,6 +51,13 @@ class SellerProfile:
     care_name: str
     care_email: str
     ean: str = ""  # the 8 or 13 digits under her pack's barcode; empty when it has none, as for most makers
+    std_code: str = ""  # her city's STD code, such as 0863 for Guntur: a buyer app's search names her city by it
+
+
+def search_for(template: SearchRequest, profile: SellerProfile) -> SearchRequest:
+    """A fresh search, as a buyer app's full-catalogue refresh for her city would send it: new ids each time."""
+    city = f"std:{profile.std_code}" if profile.std_code else template.city
+    return replace(template, transaction_id=str(uuid4()), message_id=str(uuid4()), city=city)
 
 
 def _slug(text: str) -> str:
@@ -111,10 +124,24 @@ def catalogue_item(listing: Mapping[str, str], profile: SellerProfile) -> Catalo
     )
 
 
+def service_area(listing: Mapping[str, str], shop: Shop) -> ServiceArea:
+    """All of India once she has GST registration; until then her own state's PIN codes, since selling to
+    another state needs it (CGST Act, section 24(i)). Raises ValueError("state") for a state India Post does
+    not know, so a helper sees what to correct, and nothing is ever listed beyond her state by a guess."""
+    if listing.get("radius") == ALL_OF_INDIA:
+        return ALL_INDIA
+    state = state_named(shop.address.state)
+    codes = pincodes_in(state) if state else ()
+    if not codes:
+        raise ValueError(UNKNOWN_STATE)
+    return ServiceArea(pin_ranges(codes))
+
+
 def on_search_for(listing: Mapping[str, str], profile: SellerProfile, search: SearchRequest,
                   responded_at: datetime) -> dict[str, Any]:
     """The on_search reply a seller app would publish for this one listing."""
-    catalogue = Catalogue(profile.seller_app, profile.shop, (catalogue_item(listing, profile),))
+    catalogue = Catalogue(profile.seller_app, profile.shop, (catalogue_item(listing, profile),),
+                          area=service_area(listing, profile.shop))
     return build_on_search(catalogue, search, responded_at)
 
 
@@ -132,7 +159,7 @@ class InHouseListingChecker:
         if profile is None:
             return (NO_PROFILE,)
         try:
-            envelope = on_search_for(listing, profile, self._search, self._clock())
+            envelope = on_search_for(listing, profile, search_for(self._search, profile), self._clock())
         except ValueError as error:
             return (str(error),)
         return tuple(issue.path for issue in validate_on_search(envelope))

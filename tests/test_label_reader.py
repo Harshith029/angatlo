@@ -109,6 +109,62 @@ def test_the_veg_mark_is_one_of_three_answers(value, expected):
     assert reading_from_reply({"veg_mark": value}).veg_mark == expected
 
 
+def test_a_null_part_of_an_additive_means_not_printed_like_a_missing_field():
+    no_name = {"functional_class": "Preservative", "name": None, "ins": "211"}  # as Sarvam sends it
+    reading = reading_from_reply(SAMBAR_REPLY | {"additives": [no_name]})
+    assert reading.additives == (Additive("Preservative", "", "211"),) and reading.unreadable == ()
+
+
+def test_an_additive_with_nothing_in_it_is_dropped():
+    nothing = {"functional_class": None, "name": "", "ins": None}
+    reading = reading_from_reply(SAMBAR_REPLY | {"additives": [nothing]})
+    assert reading.additives == () and reading.unreadable == ()
+
+
+def test_english_ingredients_count_as_english_whatever_the_reader_guessed_about_languages():
+    reading = reading_from_reply(SAMBAR_REPLY | {"languages": ["Hindi", "English"]}, doubtful={"languages"})
+    assert reading.languages == ("English",) and reading.unreadable == ()
+
+
+def test_english_is_added_to_the_languages_the_reader_named_when_the_text_shows_it():
+    assert reading_from_reply(SAMBAR_REPLY | {"languages": ["Telugu"]}).languages == ("English", "Telugu")
+
+
+def test_the_readers_own_language_flag_stays():
+    assert reading_from_reply(SAMBAR_REPLY | {"unreadable": ["language"]}).unreadable == ("language",)
+
+
+def test_a_label_with_hardly_any_english_keeps_the_readers_answer():
+    telugu = {"food_name_front": "Priya ఆవకాయ", "ingredients": ["మామిడి", "ఉప్పు", "కారం"], "languages": ["Telugu"]}
+    assert reading_from_reply(telugu).languages == ("Telugu",)
+
+
+def test_english_only_in_the_name_address_or_weight_does_not_count():
+    kannada = {"food_name_front": "Sri Lakshmi Mango Pickle", "address_text": "Sri Lakshmi Foods, Mysuru 570001",
+               "net_quantity": "Net Wt. 200 g", "ingredients": ["ಮಾವು", "ಉಪ್ಪು", "ಮೆಣಸಿನ ಪುಡಿ", "ಎಣ್ಣೆ"],
+               "languages": ["Kannada"]}
+    assert reading_from_reply(kannada).languages == ("Kannada",)
+
+
+def test_ingredients_mostly_in_another_script_are_left_to_the_reader():
+    mixed = {"ingredients": ["Mango pieces మామిడి కాయ ముక్కలు నూనె", "Edible salt ఉప్పు రాతి ఉప్పు",
+                             "Chilli powder కారం పొడి మిరప"], "languages": ["Telugu"]}
+    assert reading_from_reply(mixed).languages == ("Telugu",)
+
+
+def test_each_of_the_ingredients_nutrition_and_allergen_text_must_be_in_english_on_its_own():
+    long_english = ["Green mango pieces", "Edible common salt", "Mustard oil", "Red chilli powder", "Turmeric powder"]
+    kannada_allergens = {"ingredients": long_english, "allergen_statement": "ಅಲರ್ಜಿ ಮಾಹಿತಿ: ಸಾಸಿವೆ ಇದೆ",
+                         "languages": ["Kannada"]}
+    assert reading_from_reply(kannada_allergens).languages == ("Kannada",)
+
+
+def test_english_with_hindi_counts_as_english():
+    both = {"ingredients": ["Mango (आम)", "Salt (नमक)", "Mustard oil (सरसों तेल)", "Red chilli powder (लाल मिर्च)"],
+            "languages": ["Hindi"]}
+    assert reading_from_reply(both).languages == ("English", "Hindi")
+
+
 def test_a_whole_number_fssai_is_kept_digit_for_digit():
     assert reading_from_reply({"fssai_number": 20123456789012}).fssai_number == "20123456789012"
 

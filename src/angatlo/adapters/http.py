@@ -5,7 +5,7 @@ honouring Retry-After: a timeout, a dropped connection, HTTP 408, 425, 429 or 5x
 code the adapter names as transient (Meta reports some outages as HTTP 400). Anything else fails
 at once. Callers see only the port errors, TemporaryError and PermanentError. Their messages carry
 the HTTP status and the service's own error code, never a request or response body, because those
-can hold what a maker said.
+can hold what a maker said. A service's own words that are shown or logged go through one_line first.
 """
 from __future__ import annotations
 
@@ -83,6 +83,13 @@ def json_body(response: httpx.Response, service: str) -> dict[str, Any]:
 def base_type(mime_type: str) -> str:
     """'audio/ogg; codecs=opus' -> 'audio/ogg'."""
     return mime_type.split(";", 1)[0].strip().lower()
+
+
+def one_line(value: object, limit: int) -> str:
+    """A service's own words, safe to print or log: one line, with no control or format characters (a
+    newline or a terminal code could forge a line), and at most `limit` letters. Anything but text gives ""."""
+    words = " ".join(value.split()) if isinstance(value, str) else ""
+    return "".join(letter for letter in words if letter.isprintable())[:limit]
 
 
 def _try_once(http: httpx.Client, method: str, url: str, request: Mapping[str, Any], *, service: str,

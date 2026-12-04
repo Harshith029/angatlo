@@ -1,0 +1,100 @@
+"""The guide as she receives it: in her language once it is known, with every number and command kept."""
+import re
+
+import pytest
+
+from angatlo.adapters.sarvam import MAX_TRANSLATE_CHARACTERS
+from angatlo.adapters.whatsapp import MAX_TEXT
+from angatlo.agent.events import Intent, Say
+from angatlo.agent.messages import GUIDE, GUIDE_WEB, LANGUAGE_HINTS, MESSAGES
+from angatlo.languages import script_language
+from angatlo.runtime.answers import RuleAnswerParser
+from angatlo.runtime.compose import compose, keeps_fixed
+from angatlo.runtime.fakes import IdentityTranslator
+
+
+class Rewrites:
+    """A translator that changes one piece of the text, as a machine translation might."""
+
+    def __init__(self, old: str, new: str) -> None:
+        self.old, self.new = old, new
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        return text.replace(self.old, self.new)
+
+
+def test_while_her_language_is_not_known_the_guide_ends_with_a_line_in_each_language():
+    body = compose(Say(GUIDE), "", IdentityTranslator()).body
+    assert body.startswith(MESSAGES[GUIDE])
+    assert body.endswith("\n".join(LANGUAGE_HINTS.values()))
+
+
+@pytest.mark.parametrize("language", ["en-IN", "kn-IN"])
+def test_once_her_language_is_known_the_guide_has_no_lines_in_other_languages(language):
+    assert compose(Say(GUIDE), language, IdentityTranslator()).body == MESSAGES[GUIDE]
+
+
+def test_each_language_line_is_written_in_its_own_script():
+    """Typing in that script switches her replies to that language (languages.py)."""
+    assert {language: script_language(line) for language, line in LANGUAGE_HINTS.items()} == {
+        language: language for language in LANGUAGE_HINTS}
+
+
+def test_a_translation_that_changes_a_command_is_not_sent():
+    """She would type the translated "/help", and it would not work: the guide goes in English instead."""
+    assert compose(Say(GUIDE), "kn-IN", Rewrites("/help ", "/ಸಹಾಯ ")).body == MESSAGES[GUIDE]
+
+
+def test_a_translation_that_keeps_every_number_and_command_is_sent():
+    assert compose(Say(GUIDE), "kn-IN", Rewrites("Namaste", "ನಮಸ್ತೆ")).body.startswith("ನಮಸ್ತೆ")
+
+
+@pytest.mark.parametrize(("english", "translated"), [
+    ("Send 20 photos.", "ಕಳುಹಿಸಿ 120 ಫೋಟೋ."),
+    ("Send 2 and 5 photos.", "ಕಳುಹಿಸಿ 25 ಫೋಟೋ."),
+    ("Send 1 photo, then 1 more.", "1 ಫೋಟೋ ಕಳುಹಿಸಿ."),
+    ("Is this food vegetarian?", "ಇದು ಸಸ್ಯಾಹಾರಿ ಆಹಾರವೇ? /delete"),
+], ids=["changed-around-it", "run-together", "one-of-two", "a-command-added"])
+def test_a_translation_keeps_each_number_whole_and_names_no_command_of_its_own(english, translated):
+    """Code review, 4 Dec: "120" passed for "20", because the English number was found inside it. Security review,
+    4 Dec: a team correction could name a /command the English does not, which she would then type."""
+    assert not keeps_fixed(english, translated)
+
+
+def test_a_translation_may_put_the_numbers_in_its_own_order_and_add_one():
+    assert keeps_fixed("Send 2 photos, then wait 5 minutes.", "5 ನಿಮಿಷ ಕಾಯಿರಿ, ನಂತರ 2 ಫೋಟೋ ಕಳುಹಿಸಿ. ಹಂತ 1.")
+
+
+def test_the_guide_fits_one_sarvam_translation_and_one_whatsapp_message():
+    assert len(MESSAGES[GUIDE]) <= MAX_TRANSLATE_CHARACTERS
+    assert len(compose(Say(GUIDE), "", IdentityTranslator()).body) <= MAX_TEXT
+
+
+def test_every_command_the_guide_names_does_what_it_says():
+    parser = RuleAnswerParser()
+    named = re.findall(r"/[a-z]+", MESSAGES[GUIDE])
+    assert {command: parser.intent(command) for command in named} == {
+        "/help": Intent.HELP, "/helper": Intent.HUMAN, "/delete": Intent.DELETE}
+
+
+def test_the_web_chat_guide_points_at_the_menu_not_at_whatsapps_commands():
+    """Live run, 4 Dec: the web chat's guide said "send /help, /helper or /delete", WhatsApp's commands, while
+    her page has a Menu with the same three choices."""
+    body = compose(Say(GUIDE), "en-IN", IdentityTranslator(), web=True).body
+    assert body == MESSAGES[GUIDE_WEB]
+    assert "Menu" in body and not re.search(r"/[a-z]+", body)
+
+
+def test_on_the_web_too_the_guide_ends_with_a_line_in_each_language_while_hers_is_not_known():
+    body = compose(Say(GUIDE), "", IdentityTranslator(), web=True).body
+    assert body.startswith(MESSAGES[GUIDE_WEB]) and body.endswith("\n".join(LANGUAGE_HINTS.values()))
+
+
+def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
+    assert MESSAGES[GUIDE].rsplit("\n\n", 1)[0] == MESSAGES[GUIDE_WEB].rsplit("\n\n", 1)[0]
+    assert len(MESSAGES[GUIDE_WEB]) <= MAX_TRANSLATE_CHARACTERS
+
+
+def test_other_messages_read_the_same_on_both_channels():
+    say = Say("ask_fssai")
+    assert compose(say, "en-IN", IdentityTranslator(), web=True) == compose(say, "en-IN", IdentityTranslator())

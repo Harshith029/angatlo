@@ -14,7 +14,10 @@ whole paise per call, so the guard counts high rather than low:
 - Document AI extraction: Rs 1 a page, one page a photo. A read may take a second job when the first
   result is unusable, so each read is charged for both.
 
-A call that failed is not refunded, and a retry is charged again: the guard errs high, never low.
+A call that failed is not refunded, and a retry is charged again: the guard errs high, never low. A call
+Sarvam would refuse before any work (too long, an unsupported language, an empty voice note) is not made, so
+it is not charged: the guard asks Sarvam's client first, which keeps the one copy of those limits. The one
+it cannot tell is a WebM or MP4 voice note over 30 seconds (adapters/sarvam.py, check_audio).
 """
 from __future__ import annotations
 
@@ -22,15 +25,15 @@ import logging
 import math
 import threading
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 
+from angatlo.agent.india_time import INDIA
 from angatlo.models import LabelReading
 from angatlo.runtime.ports import LabelReader, Media, PermanentError, SpeechToText, TextToSpeech, Transcript, Translator
 
 LOG = logging.getLogger(__name__)
-INDIA = timezone(timedelta(hours=5, minutes=30), "IST")
 STT_PAISE_PER_CALL = 25
 TRANSLATE_PAISE_PER_1000_CHARACTERS = 200
 TTS_PAISE_PER_1000_CHARACTERS = 300
@@ -44,7 +47,14 @@ class Ledger(Protocol):
 
 
 class Voice(SpeechToText, TextToSpeech, Translator, Protocol):
-    """Sarvam's voice and translation client (adapters.sarvam.SarvamClient)."""
+    """Sarvam's voice and translation client (adapters.sarvam.SarvamClient). Each check raises PermanentError
+    for a call Sarvam would refuse."""
+
+    def check_audio(self, audio: Media) -> None: ...
+
+    def check_speech(self, text: str, language: str) -> None: ...
+
+    def check_translation(self, text: str, source: str, target: str) -> None: ...
 
 
 def start_of_indian_day(now: datetime) -> datetime:
@@ -75,21 +85,25 @@ class SpendGuard:
 
 
 class GuardedVoice:
-    """Speech to text, text to speech and translation, each call charged to the guard first."""
+    """Speech to text, text to speech and translation, each call charged to the guard first, once Sarvam's
+    client has said it would take it."""
 
     def __init__(self, voice: Voice, guard: SpendGuard) -> None:
         self._voice = voice
         self._guard = guard
 
     def transcribe(self, audio: Media) -> Transcript:
+        self._voice.check_audio(audio)
         self._guard.charge("sarvam_stt", STT_PAISE_PER_CALL)
         return self._voice.transcribe(audio)
 
     def speak(self, text: str, language: str) -> Media:
+        self._voice.check_speech(text, language)
         self._guard.charge("sarvam_tts", _per_characters(text, TTS_PAISE_PER_1000_CHARACTERS))
         return self._voice.speak(text, language)
 
     def translate(self, text: str, source: str, target: str) -> str:
+        self._voice.check_translation(text, source, target)
         if source != target:  # the same language needs no call, so it costs nothing
             self._guard.charge("sarvam_translate", _per_characters(text, TRANSLATE_PAISE_PER_1000_CHARACTERS))
         return self._voice.translate(text, source, target)

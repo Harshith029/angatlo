@@ -13,6 +13,7 @@ from angatlo.evaluation import (
     label_sheet_template,
     read_grade_sheet,
     read_label_sheet,
+    wilson_range,
 )
 from angatlo.models import Finding, Status
 from angatlo.rules.items import ITEM_KEYS, ITEMS
@@ -114,3 +115,12 @@ def test_with_nothing_flagged_there_is_no_rate_to_report():
     score = compare({"l1": [finding("batch", Status.PRESENT)]}, {("l1", "batch"): "fine"})
     assert score.false_pass_rate is None and score.agreement == 1.0
     assert compare({}, {}).agreement is None
+
+
+def test_the_95_percent_range_of_a_rate_from_few_items_is_wide_and_never_below_zero():
+    """Wilson's score interval: no false pass in 30 flagged items still leaves room for up to 11%."""
+    low, high = wilson_range(0, 30)
+    assert low == pytest.approx(0.0, abs=1e-12) and high == pytest.approx(0.1135, abs=1e-4)
+    assert wilson_range(1, 2) == pytest.approx((0.0945, 0.9055), abs=1e-4)
+    assert wilson_range(30, 30)[1] == pytest.approx(1.0)
+    assert wilson_range(0, 0) is None

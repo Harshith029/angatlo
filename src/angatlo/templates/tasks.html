@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block main %}
+{% if closed %}
+<p class="note">{% if already %}That task was already closed.{% else %}Closed. Her case has moved on.{% endif %}</p>
+{% elif superseded %}
+<p class="note">That task was out of date: a newer one of the same kind is waiting for her case. The old one is closed without changing her case. Open the newer one below.</p>
+{% elif sent %}
+<p class="note">Sent to her case. It is still being handled: reload in a minute to see the task leave the list.</p>
+{% endif %}
+<h1>Waiting for a helper ({{ tasks|length }})</h1>
+{% if not tasks %}
+<p>Nothing is waiting. A task appears here when the bot hands a case to a person; reload the page to check.</p>
+{% else %}
+<table>
+  <tr><th>Task</th><th>Maker</th><th>Her case is at</th><th>Waiting since</th></tr>
+  {% for row in tasks %}
+  <tr>
+    <td><a href="/handoffs/{{ row.id }}">{{ row.topic }}</a></td>
+    <td>{{ row.maker }}</td>
+    <td>{{ row.stage }}</td>
+    <td>{{ row.opened }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

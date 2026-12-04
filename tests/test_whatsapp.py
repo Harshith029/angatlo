@@ -8,13 +8,16 @@ import pytest
 from mock_http import Recorder
 
 from angatlo.adapters.whatsapp import (
+    MAX_REASON,
+    DeliveryFailure,
     WhatsAppClient,
     WhatsAppConfig,
+    failed_deliveries,
     parse_webhook,
     valid_signature,
     verify_subscription,
 )
-from angatlo.runtime.ports import InboundKind, Media, OutgoingButton, PermanentError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, OutgoingButton, PermanentError, TemporaryError
 
 CONFIG = WhatsAppConfig(phone_number_id="1234567890", access_token="test-token", graph_version="v26.0")
 SECRET = "app-secret"
@@ -91,6 +94,51 @@ def test_delivery_status_updates_are_ignored():
     assert parse_webhook(payload) == ()
 
 
+def receipt(*errors: dict, status: str = "failed") -> dict:
+    """Meta's delivery receipt for one of our replies, as the webhook carries it."""
+    payload = webhook()
+    payload["entry"][0]["changes"][0]["value"] = {
+        "messaging_product": "whatsapp", "metadata": {"display_phone_number": "15550001111",
+                                                      "phone_number_id": "1234567890"},
+        "statuses": [{"id": "wamid.OUT", "status": status, "timestamp": "1764400009", "recipient_id": MAKER,
+                      "errors": list(errors)}]}
+    return payload
+
+
+def test_a_reply_meta_could_not_deliver_gives_its_reason_and_nothing_of_hers():
+    """Live run, 2 Dec: Meta took a reply, and it never reached her phone. Its receipt says why, and was
+    dropped unread."""
+    payload = receipt({"code": 131026, "title": "Message undeliverable", "message": "Message undeliverable",
+                       "error_data": {"details": "Message Undeliverable."}})
+    assert failed_deliveries(payload, "1234567890") == (
+        DeliveryFailure(131026, "Message undeliverable", "Message Undeliverable."),)
+    assert MAKER not in repr(failed_deliveries(payload)) and parse_webhook(payload) == ()
+
+
+def test_only_failed_deliveries_to_our_own_number_are_reported():
+    assert failed_deliveries(receipt(status="delivered")) == ()
+    assert failed_deliveries(receipt({"code": 131026, "title": "Message undeliverable"}), "999") == ()
+    assert failed_deliveries(receipt()) == (DeliveryFailure(0, "", ""),)  # failed, with no reason given
+    assert failed_deliveries(receipt({"code": "131026", "title": ["x"]})) == (DeliveryFailure(0, "", ""),)
+    assert failed_deliveries({"object": "page"}) == ()
+
+
+def test_metas_words_in_a_receipt_reach_the_log_as_one_short_plain_line():
+    """The console log prints them as they are, so a newline or a terminal code in them would forge a log line."""
+    payload = receipt({"code": 131026, "title": "Undeliverable\n10:00:01 ERROR angatlo: forged\x1b[2J",
+                       "error_data": {"details": "x" * 5000}})
+    assert failed_deliveries(payload) == (
+        DeliveryFailure(131026, "Undeliverable 10:00:01 ERROR angatlo: forged[2J", "x" * MAX_REASON),)
+
+
+def test_a_receipt_in_an_odd_shape_is_read_safely():
+    statuses_not_a_list, errors_not_a_list = receipt(), receipt()
+    statuses_not_a_list["entry"][0]["changes"][0]["value"]["statuses"] = "failed"
+    errors_not_a_list["entry"][0]["changes"][0]["value"]["statuses"][0]["errors"] = "Message undeliverable"
+    assert failed_deliveries(statuses_not_a_list) == () and failed_deliveries(["not", "a", "payload"]) == ()
+    assert failed_deliveries(errors_not_a_list) == (DeliveryFailure(0, "", ""),)  # it failed; no reason to read
+
+
 def test_a_maker_with_a_whatsapp_username_is_known_by_user_id():
     message = {k: v for k, v in TEXT.items() if k != "from"} | {"from_user_id": "IN.123456"}
     assert parse_webhook(webhook(message))[0].maker_id == "IN.123456"
@@ -122,6 +170,15 @@ def test_a_maker_known_only_by_username_is_answered_through_recipient():
     client.send_text("IN.13491208655302741918", "Namaste")
     sent = json.loads(recorder.requests[0].content)
     assert sent["recipient"] == "IN.13491208655302741918" and "to" not in sent
+
+
+def test_whatsapp_reaches_her_number_or_username_but_never_a_web_chat_maker():
+    """So in WhatsApp mode a web maker's waiting timers and messages are left for the web chat, and nothing
+    is spent on a reply Meta would refuse."""
+    client, recorder = whatsapp()
+    assert client.reaches(MAKER) and client.reaches("IN.13491208655302741918")
+    assert not client.reaches(f"{WEB_MAKER}0123456789abcdef01234567") and not client.reaches("")
+    assert recorder.requests == []
 
 
 def test_reply_buttons_use_the_interactive_button_shape():

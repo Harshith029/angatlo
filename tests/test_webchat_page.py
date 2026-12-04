@@ -1,0 +1,286 @@
+"""The chat page in Microsoft Edge, as she uses it: at phone size (390 x 844, touch) and on a laptop. The page's
+own script, style and safety rules run against the real bot in web mode (test_webchat_flow.Web), served on
+this laptop over plain http, and Edge's fake microphone records her voice note. Each test ends with no
+console error (a refused Content-Security-Policy is one), no script error and no failed answer.
+
+Tests marked "render" start the Edge installed on this laptop: run them with -m render."""
+import io
+import re
+import socket
+import threading
+import time
+from pathlib import Path
+from random import Random
+
+import pytest
+import uvicorn
+from PIL import Image
+from playwright.sync_api import Browser, ConsoleMessage, Error, Page, Response, expect, sync_playwright
+from test_photo_check import phone_photo
+from test_webchat_flow import CARE, KANNADA, MARK, PDF, Web, no_hidden_data
+
+from angatlo.agent.messages import FIRST_MESSAGES
+from angatlo.webchat import COOKIE, WebChatSetup, WebLimits, maker_for
+
+pytestmark = pytest.mark.render
+
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 3}
+LAPTOP = {"viewport": {"width": 1366, "height": 768}}
+FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+READ_MS = 15_000  # a line the page reads on its own comes within its 2-second poll; this allows a slow laptop
+SPEAK_MS = 3_000
+WEBM_START = b"\x1aE\xdf\xa3"
+
+
+class Served:
+    """The bot's app on a free port of this laptop, on a thread of its own, as uvicorn serves it."""
+
+    def __init__(self, app) -> None:
+        self._socket = socket.socket()
+        self._socket.bind(("127.0.0.1", 0))
+        self.address = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
+        self._server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+        self._thread = threading.Thread(target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 10
+        while not self._server.started:
+            assert time.monotonic() < deadline, "the server did not start"
+            time.sleep(0.02)
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=10)
+        self._socket.close()
+
+
+class Watched:
+    """A page in a browser context of its own, keeping every problem it reports."""
+
+    def __init__(self, browser: Browser, address: str, device: dict) -> None:
+        self.address = address
+        self.context = browser.new_context(**device)
+        self.context.grant_permissions(["microphone"], origin=address)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(READ_MS)
+        self.problems: list[str] = []
+        self.page.on("console", self._console)
+        self.page.on("pageerror", lambda error: self.problems.append(f"script error: {error}"))
+        self.page.on("response", self._response)
+        self.page.goto(address)
+
+    def maker(self) -> str:
+        [secret] = [cookie["value"] for cookie in self.context.cookies() if cookie["name"] == COOKIE]
+        return maker_for(secret)
+
+    def fetch(self, path: str) -> bytes:
+        """A file of her chat, fetched with her cookie."""
+        return self.page.request.get(self.address + path).body()
+
+    def close(self) -> list[str]:
+        """Closes the page; the problems it reported."""
+        self.context.close()
+        return self.problems
+
+    def _console(self, message: ConsoleMessage) -> None:
+        if message.type == "error":
+            self.problems.append(f"console: {message.text}")
+
+    def _response(self, answer: Response) -> None:
+        if answer.status >= 400:
+            self.problems.append(f"{answer.status} {answer.url}")
+
+
+@pytest.fixture(scope="module")
+def edge():
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="msedge", headless=True, args=FAKE_MICROPHONE)
+        except Error as error:
+            pytest.skip(f"Microsoft Edge did not start: {error.message.splitlines()[0]}")
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    web = Web(tmp_path, monkeypatch)
+    server = Served(web.app)
+    yield web, server.address
+    server.stop()
+    web.close()
+
+
+def tap(page: Page, title: str) -> None:
+    """She taps the newest button that still takes a tap and is titled exactly so."""
+    page.locator("#log .chip:not([disabled])").filter(has_text=re.compile(rf"^{re.escape(title)}$")).last.click()
+
+
+def angatlo_says(page: Page, words: str) -> None:
+    expect(page.locator("#log .line-angatlo .words", has_text=words).last).to_be_visible()
+
+
+def on_step(page: Page, number: int) -> None:
+    """The bar above her chat shows her on step `number`, with the steps before it done."""
+    expect(page.locator('#steps [aria-current="step"]')).to_have_attribute("data-step", str(number))
+    expect(page.locator("#steps .step.done")).to_have_count(number - 1)
+
+
+def type_and_send(page: Page, text: str) -> None:
+    page.locator("#text").fill(text)
+    page.locator("#send").click()
+    expect(page.locator("#log .line-her .words", has_text=text).last).to_be_visible()
+
+
+def fits_the_screen(page: Page) -> bool:
+    return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def agree_and_send_her_label(phone: Watched, web: Web) -> None:
+    """In Kannada, from the page's own button: yes to start, then a photo from her gallery, which is read."""
+    page = phone.page
+    page.locator(f'.language[data-language="{KANNADA}"]').click()
+    angatlo_says(page, f"{MARK}Namaste! I am Angatlo")
+    tap(page, f"{MARK}Yes")
+    expect(page.locator("#tools")).to_be_visible()
+    on_step(page, 1)  # her label photos
+    page.locator("#gallery-input").set_input_files(files=[{
+        "name": "label.jpg", "mimeType": "image/jpeg", "buffer": phone_photo(width=4000, height=3000)}])
+    expect(page.locator("#log .line-her .picture img")).to_have_count(1)
+    assert web.wait(8) == 1  # she has stopped sending: her label is read
+    angatlo_says(page, f"{MARK}What kind of product is this?")
+    on_step(page, 2)  # the questions
+
+
+def detailed_photo(width: int = 4000, height: int = 3000) -> bytes:
+    """A photo with detail in every pixel, which JPEG cannot squeeze: about 4 MB at 3072 pixels, 1.5 MB at 2048."""
+    noise = Image.frombytes("RGB", (width, height), Random(4).randbytes(width * height * 3))
+    buffer = io.BytesIO()
+    noise.save(buffer, "JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def test_a_photo_over_the_limit_at_3072_pixels_goes_at_2048(tmp_path, monkeypatch, edge):
+    """The page sends a photo at 3072 pixels, or at 2048 when it is over the limit at 3072. A phone photo stays
+    under 5 MB at 3072, so the limit here is 3 MB."""
+    made = WebChatSetup
+    monkeypatch.setattr("angatlo.app.WebChatSetup",
+                        lambda *args, **kwargs: made(*args, **kwargs, limits=WebLimits(photo_bytes=3 * 1024**2)))
+    web = Web(tmp_path, monkeypatch)
+    server = Served(web.app)
+    try:
+        phone = Watched(edge, server.address, PHONE)
+        page = phone.page
+        page.locator(f'.language[data-language="{KANNADA}"]').click()
+        tap(page, f"{MARK}Yes")
+        page.locator("#gallery-input").set_input_files(files=[{
+            "name": "label.jpg", "mimeType": "image/jpeg", "buffer": detailed_photo()}])
+        expect(page.locator("#log .line-her .picture img")).to_have_count(1, timeout=20_000)
+        source = page.locator("#log .line-her .picture img").get_attribute("src")
+        assert Image.open(io.BytesIO(phone.fetch(source))).size == (2048, 1536)
+        assert phone.close() == []
+    finally:
+        server.stop()
+        web.close()
+
+
+def test_at_phone_size_she_starts_in_kannada_and_her_photo_goes_the_right_way_up_without_its_hidden_data(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    expect(page.locator("#welcome .language")).to_have_count(4)
+    expect(page.locator("#tools")).to_be_hidden()  # no camera and no microphone before she agrees
+    expect(page.locator("#steps")).to_be_hidden()  # and no steps
+    agree_and_send_her_label(phone, web)
+    expect(page.locator("#welcome")).to_be_hidden()
+    expect(page.locator("#log .line-her .words").first).to_have_text(FIRST_MESSAGES[KANNADA])
+    expect(page.locator("#log .line-angatlo .chip").first).to_be_disabled()  # answered: no more taps
+    source = page.locator("#log .line-her .picture img").get_attribute("src")
+    photo = Image.open(io.BytesIO(phone.fetch(source)))
+    assert photo.size == (2304, 3072)  # stood up as the phone held it, then made at most 3072 pixels
+    assert no_hidden_data(photo)
+    expect(page.locator("#text")).to_be_in_viewport()
+    assert fits_the_screen(page)
+    assert phone.close() == []
+
+
+def test_at_phone_size_she_answers_by_voice_and_by_typing_and_downloads_her_label_to_print(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    tap(page, f"{MARK}Masala / spice")
+    angatlo_says(page, f"{MARK}Please tell me your 14-digit FSSAI number.")
+
+    web.sarvam.heard.append("My FSSAI number is 2012 3456 7890 12")
+    page.locator("#speak").click()
+    expect(page.locator("#recording")).to_be_visible()
+    page.wait_for_timeout(SPEAK_MS)
+    page.locator("#stop").click()
+    expect(page.locator("#log .line-her audio")).to_have_count(1)
+    angatlo_says(page, f"{MARK}I understood: 20123456789012. Is that correct?")
+    [heard] = web.sarvam.asked("speech-to-text")
+    assert b"Content-Type: audio/webm\r\n\r\n" + WEBM_START in heard.content  # Edge's own recording, as it made it
+
+    tap(page, f"{MARK}Correct")
+    angatlo_says(page, f"{MARK}Which phone number or email should customers use for complaints?")
+    type_and_send(page, CARE)
+    expect(page.locator("#text")).to_have_value("")
+    tap(page, f"{MARK}Correct")
+    tap(page, f"{MARK}New batch")
+    type_and_send(page, "1/12/2026")
+    tap(page, f"{MARK}Correct")
+    tap(page, f"{MARK}My own test")
+    type_and_send(page, "120 days")
+    tap(page, f"{MARK}Correct")
+    angatlo_says(page, f"{MARK}A helper is still working on checking your FSSAI number.")
+
+    assert web.close_task("verify_fssai", {"fssai_verified": "yes"}).status_code == 303
+    label = page.locator("#log .line-angatlo .picture img").last
+    expect(label).to_be_visible()
+    on_step(page, 3)  # her new label
+    label.scroll_into_view_if_needed()
+    page.wait_for_function("(image) => image.complete && image.naturalWidth > 0", arg=label.element_handle())
+    assert label.evaluate("(image) => [image.naturalWidth, image.naturalHeight]") == [60, 40]
+    with page.expect_download() as download:
+        page.locator("#log a.download").last.click()
+    assert download.value.suggested_filename == "angatlo-label.pdf"
+    assert Path(download.value.path()).read_bytes() == PDF
+    expect(page.locator("#log .chip:not([disabled])")).to_have_count(2)  # approve her label, or change it
+    assert phone.close() == []
+
+
+def test_at_phone_size_delete_in_the_menu_clears_her_page_down_to_the_goodbye(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    maker = phone.maker()
+    page.locator("#menu-open").click()
+    page.locator('#menu [data-command="/delete"]').click()
+    expect(page.locator("#menu")).not_to_be_visible()
+    tap(page, f"{MARK}Yes, delete")
+    lines = page.locator("#log .line")
+    expect(lines).to_have_count(2)  # the goodbye, written and spoken: nothing else of hers stays on the page
+    expect(lines.first.locator(".words")).to_have_text(
+        f"{MARK}Done. Everything about your case is deleted. Thank you for trying Angatlo.")
+    expect(lines.last.locator("audio")).to_have_count(1)
+    expect(page.locator("#outbox .line")).to_have_count(0)
+    expect(page.locator("#tools")).to_be_hidden()  # a new start needs her yes again
+    expect(page.locator("#steps")).to_be_hidden()
+    assert web.bot.cases.load(maker) is None
+    assert phone.close() == []
+
+
+def test_on_a_laptop_the_page_fits_and_enter_sends_what_she_typed(served, edge):
+    web, address = served
+    laptop = Watched(edge, address, LAPTOP)
+    page = laptop.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    page.locator("#text").fill("hello")
+    page.locator("#text").press("Enter")  # a laptop's Enter sends; a phone's starts a new line
+    expect(page.locator("#log .line-her .words", has_text="hello")).to_be_visible()
+    expect(page.locator("#text")).to_have_value("")
+    assert web.sarvam.asked("translate") == []  # English needs no translation
+    assert fits_the_screen(page)
+    assert laptop.close() == []
