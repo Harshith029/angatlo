@@ -43,8 +43,24 @@ Claude is building the code. These are the things only you can do, because they 
   - What counts as fine, missing or unclear for each item is in [the grading guide](docs/grading-guide.md).
 - 5 labels pick the best label reader (2 December). The other 15 stay hidden until the final accuracy test.
 
-## 6. Check the Telugu and Hindi messages (by 2 December)
-- Claude will share every message the bot sends. Read them and fix anything that doesn't sound natural to a home food maker.
+## 6. Check the bot's messages in Kannada, Telugu and Hindi (by 6 December, before the user tests)
+The bot writes its messages in English, and Sarvam translates them. One speaker of each language should read them before makers do: about 30 minutes each. If nobody in the team reads Kannada, ask a Kannada-speaking friend; until then, Kannada makers get Sarvam's words as they are.
+
+1. On the laptop that runs the bot, in PowerShell, from the `angatlo` folder, make a sheet. This costs nothing:
+   `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.phrases sheet te-IN`
+   Use `kn-IN` for Kannada and `hi-IN` for Hindi. It writes `phrases-te-IN.csv` and says how many messages the bot has translated so far.
+2. An empty `sent_now` means the bot has not sent that message in this language yet. To see every message as the bot would send it, run the same line with `--fill` at the end. Sarvam then translates the rest first, within the day's cap: at most about ₹8 for a language, and the line says the exact amount before it starts.
+3. Open the sheet in Excel or Google Sheets. In each row, read `english` and `sent_now`. If `sent_now` is wrong or doesn't sound natural to a home food maker, write better words in `corrected`. Leave `corrected` empty when it reads well.
+   - Follow the `rules` column: keep every number and /command exactly as the English has them, and keep a button to 20 characters.
+   - Write in the language's own letters, not in English letters.
+   - Don't change the other columns.
+   - The rows that start with `page:` are the chat page's own buttons and notices. Correct them the same way. They are part of the page's code, so send the sheet to Claude as well.
+4. Save it as **CSV UTF-8**. In Excel: File, Save As, "CSV UTF-8 (Comma delimited)". In Google Sheets: File, Download, "Comma-separated values". A plain CSV from Excel turns the letters into question marks.
+5. Save the corrections into the bot:
+   `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.phrases apply phrases-te-IN.csv`
+   If a row breaks a rule, it names the row and saves nothing. Fix that row, save again and run it again. The bot sends the corrections from its next message on; no restart is needed.
+
+To start a language over, `py -3.11 -m angatlo.cli.phrases forget te-IN` drops Sarvam's kept translations, and the bot asks Sarvam again the next time it sends each one. The team's corrections stay.
 
 ## 7. Real users (7 and 8 December)
 - Line up **3 to 5 makers** and **2 to 3 shops** for short tests.

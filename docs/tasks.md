@@ -68,7 +68,7 @@
 
 - [ ] Grade the 5 bake-off labels blind, before the 2 Dec bake-off
 - [ ] Then grade the 15 held-out labels blind. They are needed before the 9 Dec accuracy run, and TEAM-SETUP.md gives 8 Dec as the last day.
-- [ ] Review the Telugu and Hindi message texts
+- [ ] Review the Kannada, Telugu and Hindi messages with `python -m angatlo.cli.phrases`, by 6 Dec (TEAM-SETUP.md section 6)
 
 ## 4–6 Dec: the full flow (MVP)
 

@@ -305,10 +305,14 @@ Section 11 explains how the 127.0.0.1-only routes stay off the tunnel.
   - each label that could not be read.
 
   A test keeps the instructions at the bake-off's version, `bc1b6760dff1`, until then.
+- `python -m angatlo.cli.phrases`: the team's review of the bot's fixed messages in one language (`cli/phrases.py`):
+  - `sheet LANGUAGE` writes a CSV for Excel or Google Sheets. Each row is a fixed message: its English, what the bot sends now, where that came from (the team, Sarvam, or not translated yet) and what a correction must keep. The page's own words come last, to read with them. With `--fill`, Sarvam first translates the messages not kept yet, through the spend guard and the day's cap.
+  - `apply FILE` saves the corrected column, all together or not at all. A correction must keep every number and /command of the English, be in the language's own letters, and fit a button (20 characters) when it is one. A row whose English has changed since the sheet was made is refused. The bot sends a correction from its next message on, with no restart.
+  - `forget LANGUAGE` drops Sarvam's kept translations into a language, so each is made again: after Sarvam changes its translation model, say. The team's corrections stay, unless `--corrections`.
 
 ### 4.7 Messages and languages
 
-- Replies are written in English (`agent/messages.py`) and translated into her language by Sarvam (`mayura:v1`) as they are sent (`runtime/compose.py`). A translation that fails, or that loses a number or a command, goes out in English instead. Fixed messages are kept after their first translation (`runtime/phrases.py`). Teammates review the Telugu and Hindi wording.
+- Replies are written in English (`agent/messages.py`) and translated into her language by Sarvam (`mayura:v1`) as they are sent (`runtime/compose.py`). A translation that fails, or that loses a number or a command, goes out in English instead. Fixed messages are kept after their first translation (`runtime/phrases.py`). A speaker of each language reviews and corrects them with `python -m angatlo.cli.phrases` (section 4.6).
 - A test fails on any button title over 20 characters, or any message with more than 3 buttons.
 - Replies are routed by button id, never by button title.
 - A translated button title that is too long falls back to the reviewed English one.
@@ -430,14 +434,15 @@ A label is drawn once for each content, and sent from here (`runtime/labels.py`)
 
 `web_media` holds the files in her chat: her photos (saved again without their hidden data) and voice notes, and the bot's voice replies, label pictures and print sheets. Each row keeps the file with its type and size, so the caps can be checked. Both tables are deleted with her case, in the same step (`SqliteCaseStore.purge`). They are new tables, so the file stays at version 2.
 
-### `phrase_translations` and `phrase_voices`: fixed messages, kept (built 3 Dec, schema version 2)
+### `phrase_translations`, `phrase_voices` and `phrase_corrections`: fixed messages, kept (built 3–4 Dec, schema version 2)
 
 | Table | Key | Holds |
 |---|---|---|
 | `phrase_translations` | The English text's hash, and the language | The translation, kept only when every number and command came through it |
 | `phrase_voices` | The text's hash, the language, and the voice (model, speaker and format) | The spoken audio |
+| `phrase_corrections` | The English text's hash, and the language | The team's own words for it, from its language review. The bot sends these before Sarvam's translation |
 
-Only fixed messages are kept: the catalogue's own texts with nothing of hers filled in (`runtime/phrases.py`). So these tables hold nothing about any maker, and a delete leaves them. There is no command yet to forget or correct a kept translation ([ADR 0004](adr/0004-web-chat-channel.md)).
+Only fixed messages are kept: the catalogue's own texts with nothing of hers filled in (`runtime/phrases.py`). So these tables hold nothing about any maker, and a delete leaves them. The team reviews and corrects them, or forgets a language's kept translations, with `python -m angatlo.cli.phrases` (section 4.6).
 
 ### `usage`: every paid API call
 
@@ -590,7 +595,7 @@ Each layer has its own kind of test. Fakes stand in for every port, so most test
 | Adapters | Contract tests against official example payloads (`httpx.MockTransport`), plus HMAC signature tests and the button-length test | In CI |
 | ONDC envelope | The frozen envelope passes the dockerised official validator. The test suite runs the in-house check against it. | Docker on the machine, and CI |
 | The whole conversation | The golden conversation: the demo flow plus three failure branches (a blurry photo, a misheard answer, the helper's FSSAI check), on fakes | In CI |
-| The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete (`tests/test_webchat_*.py`, `tests/test_phrases.py`, `tests/test_console_web.py`) | In CI |
+| The web chat | Its routes over https (`TestClient`): the cookie, the same-site checks, every limit and size, messages sent again, byte ranges, the safety headers and the logs. Its adapter on a real SQLite file. A whole case on fakes, in Kannada, from the first message to delete (`tests/test_webchat_*.py`, `tests/test_phrases.py`, `tests/test_phrases_cli.py`, `tests/test_console_web.py`) | In CI |
 | The chat page | Headless Edge at phone and laptop size, with a fake microphone: starting in Kannada, a photo turned the right way up without its hidden data, a voice note, typing, the label to print, and delete. Any console error (a refused Content-Security-Policy is one), script error or failed answer fails the test (`tests/test_webchat_page.py`) | On the machine: `pytest -m render` |
 | Real Sarvam services | The live smoke test, `python -m angatlo.cli.smoke`: translation, speech, hearing and a label read. Its tests use a stand-in for Sarvam (`tests/test_smoke_cli.py`) | On the machine, with real keys, before each live session |
 | Label reader accuracy | `python -m angatlo.cli.evaluate` on the held-out labels, written to `docs/eval-report.md` | On the machine, on 9 Dec |

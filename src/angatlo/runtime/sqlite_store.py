@@ -23,7 +23,7 @@ import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -89,6 +89,11 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
     """CREATE TABLE IF NOT EXISTS phrase_voices (
         text_sha TEXT NOT NULL, language TEXT NOT NULL, voice TEXT NOT NULL, mime_type TEXT NOT NULL,
         audio BLOB NOT NULL, kept_at TEXT NOT NULL, PRIMARY KEY (text_sha, language, voice))""",
+    # The team's corrections of them, from its language review (cli/phrases.py). New table only, so still version 2.
+    """CREATE TABLE IF NOT EXISTS phrase_corrections (
+        english_sha TEXT NOT NULL, language TEXT NOT NULL, corrected TEXT NOT NULL CHECK (corrected <> ''),
+        corrected_sha TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (english_sha, language))""",
+    "CREATE INDEX IF NOT EXISTS phrase_corrections_by_text ON phrase_corrections (corrected_sha, language)",
     # The web chat (adapters/webchat.py): her chat, both sides, and its files; deleted with her case. New tables
     # only, so still version 2. AUTOINCREMENT, so a line id is never used twice, even after a delete.
     """CREATE TABLE IF NOT EXISTS web_lines (
@@ -709,19 +714,62 @@ class SqliteRetiredKeys:
         self._db.change("INSERT INTO retired_keys (key) VALUES (?) ON CONFLICT DO NOTHING", (key,))
 
 
+@dataclass(frozen=True)
+class Forgotten:
+    """What SqlitePhrases.forget dropped."""
+
+    translations: int
+    voices: int
+    corrections: int
+
+
 class SqlitePhrases:
     """The phrase cache's store (runtime/phrases.PhraseStore): fixed messages in each language and their voice
     notes, filed under each text's SHA-256. Only catalogue texts reach it, never anything of hers, so it is
-    kept for every maker and not deleted with her case. Of two workers keeping the same phrase, the first wins."""
+    kept for every maker and not deleted with her case. Of two workers keeping the same phrase, the first wins.
+
+    The team's corrections (cli/phrases.py) come before Sarvam's translations, and are spoken and kept as they are."""
 
     def __init__(self, database: Database, clock: Clock = utc_now) -> None:
         self._db = database
         self._clock = clock
 
     def translation(self, english: str, language: str) -> str | None:
-        rows = self._db.rows("SELECT translated FROM phrase_translations WHERE english_sha = ? AND language = ?",
+        """The words the bot sends for this fixed message: the team's correction, else Sarvam's kept translation."""
+        [(words,)] = self._db.rows(
+            "SELECT COALESCE((SELECT corrected FROM phrase_corrections WHERE english_sha = ?1 AND language = ?2), "
+            "(SELECT translated FROM phrase_translations WHERE english_sha = ?1 AND language = ?2))",
+            (_sha(english), language))
+        return words
+
+    def correction(self, english: str, language: str) -> str | None:
+        rows = self._db.rows("SELECT corrected FROM phrase_corrections WHERE english_sha = ? AND language = ?",
                              (_sha(english), language))
         return rows[0][0] if rows else None
+
+    def correct(self, corrections: Iterable[tuple[str, str, str]]) -> None:
+        """Keep the team's corrections, each (english, language, corrected words), all together or none. A message
+        corrected again takes the newer words."""
+        stamp = _stamp(self._clock())
+        rows = [(_sha(english), language, words, _sha(words), stamp) for english, language, words in corrections]
+        with self._db.transaction() as connection:
+            connection.executemany(
+                "INSERT INTO phrase_corrections (english_sha, language, corrected, corrected_sha, set_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (english_sha, language) DO UPDATE SET "
+                "corrected = excluded.corrected, corrected_sha = excluded.corrected_sha, set_at = excluded.set_at", rows)
+
+    def forget(self, language: str, corrections: bool = False) -> Forgotten:
+        """Drop Sarvam's kept translations into a language, so each is asked for again the next time it is sent
+        (after Sarvam changes its translation model, say), with the voice notes no longer sent. The team's
+        corrections stay, with their voice notes, unless `corrections`."""
+        with self._db.transaction() as connection:
+            corrected = connection.execute("DELETE FROM phrase_corrections WHERE language = ?",
+                                           (language,)).rowcount if corrections else 0
+            translated = connection.execute("DELETE FROM phrase_translations WHERE language = ?", (language,)).rowcount
+            voices = connection.execute(
+                "DELETE FROM phrase_voices WHERE language = ?1 AND text_sha NOT IN "
+                "(SELECT corrected_sha FROM phrase_corrections WHERE language = ?1)", (language,)).rowcount
+        return Forgotten(translations=translated, voices=voices, corrections=corrected)
 
     def keep_translation(self, english: str, language: str, translated: str) -> None:
         self._db.change("INSERT INTO phrase_translations (english_sha, language, translated, translated_sha, kept_at) "
@@ -729,9 +777,10 @@ class SqlitePhrases:
                         (_sha(english), language, translated, _sha(translated), _stamp(self._clock())))
 
     def is_translation(self, text: str, language: str) -> bool:
-        """True if the text is a kept translation of a fixed message into this language."""
-        return bool(self._db.rows("SELECT 1 FROM phrase_translations WHERE translated_sha = ? AND language = ? "
-                                  "LIMIT 1", (_sha(text), language)))
+        """True if the text is a kept translation of a fixed message into this language, or the team's correction."""
+        return bool(self._db.rows("SELECT 1 FROM phrase_corrections WHERE corrected_sha = ?1 AND language = ?2 "
+                                  "UNION ALL SELECT 1 FROM phrase_translations WHERE translated_sha = ?1 "
+                                  "AND language = ?2 LIMIT 1", (_sha(text), language)))
 
     def voice(self, text: str, language: str, voice: str) -> Media | None:
         rows = self._db.rows("SELECT mime_type, audio FROM phrase_voices WHERE text_sha = ? AND language = ? "

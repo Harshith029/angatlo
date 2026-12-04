@@ -64,16 +64,20 @@
 - **Anyone with the link can open a chat.** The limits make abuse slow and visible, not impossible: many addresses, or a phone that changes its IPv6 block, can still reach the day's Sarvam cap. Everyone on one Wi-Fi shares one address, which allows about five full cases an hour. There is no CAPTCHA and no proof of work.
 - **The Origin check needs the public name.** It relies on the quick tunnel passing its `trycloudflare.com` name through as the Host header. Cloudflare's docs give `httpHostHeader` an empty default, which leaves the Host header as it came. The live run on 4 Dec confirmed it: through a quick tunnel, the page's own requests passed the Origin check, and a request with another site's Origin got 403.
 - **iPhone.** Edge cannot stand in for iPhone Safari, so one check on a real iPhone is needed.
-- **Known limits from the code and security reviews of 3 Dec**, left for later:
-  - A WebM or MP4 voice note's length is not read before Sarvam is paid. Her page stops at 28 s, so only a script sends a longer one. It is charged, then refused, and counted against its address's spend.
-  - A kept translation stays: there is no way yet to forget or correct one, and the translation model is not part of its key. This matters for the team's review of the Telugu and Hindi messages.
-  - With her chat open in two tabs, one tab can show a line that is then taken back.
+- **Known limits from the code and security reviews of 3 Dec.** Four were fixed on 4 Dec:
+  - The team can now correct a kept translation, or forget a language's kept translations after Sarvam changes its model (`python -m angatlo.cli.phrases`). The team's language review uses it.
+  - A body that has not all arrived in time is refused (408): 2 minutes for a photo or a voice note, 20 seconds for anything else. Her page offers to send it again.
+  - The answer to a crash (500) carries the safety headers too.
+  - The console's health bar counts only the timers of the makers the channel in use reaches. While the web chat runs, a WhatsApp maker's timers wait, unfired, until WhatsApp is back.
+
+  These are left, each for the reason given:
+  - A WebM or MP4 voice note's length is not read before Sarvam is paid. Her page stops at 28 s, so only a script sends a longer one. It is charged 25 paise, then refused, and counted against its address's spend.
+  - With her chat open in two tabs, one tab can show a line that is then taken back. The next check for new lines puts it right.
   - A button's title in her chat comes from her page. The console shows it ("tapped …"), but the bot acts on the button's id only.
-  - A slow upload has no deadline for its body.
-  - The answer to a crash (500) lacks the safety headers.
-  - Voice notes are kept with their container's own data. Only photos are cleaned.
-  - On the laptop, `__Host-` cookies for localhost are shared by every port.
-  - The console's health bar counts the WhatsApp timers that are kept while the web chat runs.
+  - Voice notes are kept with their container's own data, such as the recording app's name. Only photos are cleaned, as a photo can carry the place it was taken.
+  - On the laptop, `__Host-` cookies for localhost are shared by every port. Through the tunnel, each address has its own.
+  - The translation model is not part of a kept translation's key. After Sarvam changes the model, the team runs `forget` for each language.
+  - Web chats are not deleted after a time; she deletes hers from the menu. Her cookie lasts 30 days from her last visit, so no chat goes unreachable before 3 January 2027, after the finale. Deleting chats left idle that long is the next step after the finale.
 
 ## Sources
 

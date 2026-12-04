@@ -10,10 +10,11 @@ from angatlo.runtime.compose import compose
 from angatlo.runtime.phrases import FIXED_TEXTS, KeptPhrases
 from angatlo.runtime.ports import Media, PermanentError, TemporaryError
 from angatlo.runtime.spend import GuardedVoice, SpendGuard
-from angatlo.runtime.sqlite_store import Database, SqlitePhrases, SqliteSpend
+from angatlo.runtime.sqlite_store import Database, Forgotten, SqlitePhrases, SqliteSpend
 
 MP3 = "bulbul:v3/priya/mp3"
 NOON_IST = datetime(2026, 12, 3, 6, 30, tzinfo=UTC)
+KANNADA_VEG = "ಇದು ಸಸ್ಯಾಹಾರಿ ಆಹಾರವೇ?"  # "Is this food vegetarian?", as the team writes it
 
 
 class FakeSarvam:
@@ -165,3 +166,46 @@ def test_the_second_chat_pays_nothing_for_the_guide_and_the_consent_question(dat
     first_chat = guard.spent_today()
     first_messages()
     assert first_chat > 0 and guard.spent_today() == first_chat
+
+
+def test_the_teams_correction_is_sent_instead_of_sarvams_and_its_voice_note_is_made_once(database):
+    """The team's language review (cli/phrases.py) corrects what Sarvam made; the bot sends the correction."""
+    sarvam, veg = FakeSarvam(), MESSAGES["ask_veg"]
+    kept = kept_with(database, sarvam)
+    kept.translate(veg, "en-IN", "kn-IN")  # Sarvam's, kept
+    SqlitePhrases(database).correct([(veg, "kn-IN", KANNADA_VEG)])
+    assert compose(Say("ask_veg"), "kn-IN", kept).body == KANNADA_VEG
+    for _ in range(2):
+        kept.speak(KANNADA_VEG, "kn-IN")
+    assert len(sarvam.translations) == 1 and sarvam.voices == [(KANNADA_VEG, "kn-IN")]
+
+
+def test_a_message_corrected_again_takes_the_newer_words_in_that_language_only(database):
+    store, veg = SqlitePhrases(database), MESSAGES["ask_veg"]
+    store.correct([(veg, "kn-IN", "ಸಸ್ಯಾಹಾರಿ?")])
+    store.correct([(veg, "kn-IN", KANNADA_VEG)])
+    assert store.translation(veg, "kn-IN") == store.correction(veg, "kn-IN") == KANNADA_VEG
+    assert store.translation(veg, "te-IN") is None and store.correction(veg, "te-IN") is None
+
+
+def test_corrections_are_saved_all_together_or_not_at_all(database):
+    store = SqlitePhrases(database)
+    with pytest.raises(PermanentError):  # the second has no words: SQLite refuses it, and the first goes too
+        store.correct([(MESSAGES["ask_veg"], "kn-IN", KANNADA_VEG), (MESSAGES["btn_yes"], "kn-IN", "")])
+    assert count(database, "phrase_corrections") == 0
+
+
+def test_forgetting_a_language_drops_sarvams_translations_and_voices_but_keeps_the_teams(database):
+    """After Sarvam changes its translation model, say: each is asked for again the next time it is sent."""
+    sarvam, store = FakeSarvam(), SqlitePhrases(database)
+    kept = kept_with(database, sarvam)
+    for language in ("kn-IN", "te-IN"):
+        kept.speak(kept.translate(MESSAGES["ask_shelf_days"], "en-IN", language), language)
+    store.correct([(MESSAGES["ask_veg"], "kn-IN", KANNADA_VEG)])
+    kept.speak(KANNADA_VEG, "kn-IN")
+    assert store.forget("kn-IN") == Forgotten(translations=1, voices=1, corrections=0)
+    assert store.translation(MESSAGES["ask_shelf_days"], "kn-IN") is None
+    assert store.translation(MESSAGES["ask_veg"], "kn-IN") == KANNADA_VEG and store.is_translation(KANNADA_VEG, "kn-IN")
+    assert store.translation(MESSAGES["ask_shelf_days"], "te-IN") is not None  # another language's stay
+    assert store.forget("kn-IN", corrections=True) == Forgotten(translations=0, voices=1, corrections=1)
+    assert count(database, "phrase_voices") == 1  # the Telugu one

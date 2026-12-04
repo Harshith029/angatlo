@@ -9,6 +9,10 @@ Her own words, and any message that carries her details (her product, her answer
 and are never kept. Neither is a translation compose would not send (a number or a /command changed), so
 the next chat asks Sarvam again. The kept phrases are only a saving: if the store fails, Sarvam makes the
 reply as before.
+
+A speaker of each language reviews them (cli/phrases.py): the store then answers with the team's correction
+instead of Sarvam's translation, and its voice note is made once and kept the same way. After Sarvam changes
+its translation model, the team can forget a language's kept translations, so each is made again.
 """
 from __future__ import annotations
 
