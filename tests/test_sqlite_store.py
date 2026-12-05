@@ -216,11 +216,14 @@ def test_the_meter_adds_up_one_cases_usage(database):
 def test_the_meter_lists_each_cases_usage_by_its_first_use_and_keeps_it_after_her_case_goes(database):
     hours = [T0 + timedelta(hours=n) for n in (2, 0, 1, 3)]
     meter = SqliteMeter(database, clock=ticking(*hours))
+    cases = SqliteCaseStore(database)
+    cases.save(Case("c1", MAKER), expected_version=0)
     meter.record("c2", "sarvam_stt", "calls", 1)
     meter.record("c1", "label_reader", "photos", 2)
     meter.record("c1", "sarvam_stt", "calls", 1)
     meter.record("c2", "sarvam_stt", "calls", 1)
-    SqliteCaseStore(database).purge(MAKER)
+    cases.purge(MAKER)
+    assert cases.load(MAKER) is None  # her case is gone; what it used stays, with nothing of hers in it
     first = CaseUsage("c1", "2026-12-03T04:00:00.000+00:00", {("label_reader", "photos"): 2.0,
                                                               ("sarvam_stt", "calls"): 1.0})
     second = CaseUsage("c2", "2026-12-03T06:00:00.000+00:00", {("sarvam_stt", "calls"): 2.0})

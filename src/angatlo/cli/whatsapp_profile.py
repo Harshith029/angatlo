@@ -77,7 +77,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser = argparse.ArgumentParser(prog="python -m angatlo.cli.whatsapp_profile",
                                      description="Set Angatlo's WhatsApp profile, first messages and commands.")
     parser.add_argument("--apply", action="store_true", help="set them on the number .env names, then read them back")
-    parser.add_argument("--picture-out", type=Path, help="also write the profile picture to this file, to look at")
+    parser.add_argument("--picture-out", type=Path,
+                        help="also write the profile picture to this file: without --apply, to look at before "
+                             "anything is sent")
     args = parser.parse_args(argv)
     found = problems(PROFILE)
     if found:
@@ -166,7 +168,7 @@ def apply(client: ProfileClient, profile: Profile, picture: bytes | None) -> int
         print(f"The suggested first messages and the commands are set, but the profile is not: {_said(error)}.")
         return 1
     print("Set the About line, the description and the category" + (", and the picture." if handle else "."))
-    return 0 if _read_back(client, profile) and handle else 1
+    return 0 if _read_back(client, profile, picture_sent=bool(handle)) and handle else 1
 
 
 def draw_picture() -> bytes:
@@ -189,8 +191,8 @@ def _upload(client: ProfileClient, picture: bytes) -> str:
         return ""
 
 
-def _read_back(client: ProfileClient, profile: Profile) -> bool:
-    """Say what Meta shows now; True when it is everything as it was set."""
+def _read_back(client: ProfileClient, profile: Profile, picture_sent: bool) -> bool:
+    """Say what Meta shows now; True when it is everything as it was set, with a picture if one was sent."""
     try:
         shown, number = client.read(), client.number()
     except ServiceError as error:
@@ -202,8 +204,12 @@ def _read_back(client: ProfileClient, profile: Profile) -> bool:
         ("About line", profile.about, shown.about), ("description", profile.description, shown.description),
         ("category", profile.vertical, shown.vertical), ("suggested first messages", profile.prompts, shown.prompts),
         ("commands", profile.commands, shown.commands)) if ours != theirs]
+    no_picture = picture_sent and not shown.picture_url
+    if no_picture:
+        print("Meta shows no picture, though one was uploaded.")
     if different:
         print(f"Meta shows a different {', '.join(different)} from what was set.")
+    if no_picture or different:
         return False
     print("Meta shows everything as it was set.")
     return True

@@ -530,15 +530,29 @@ class SqliteShops:
 
         A profile is kept only while that case is still hers: deleting her case deletes it in the same step
         (SqliteCaseStore.purge). The case is checked under the write lock, so a helper's save that began
-        before the delete cannot bring her profile back, not even once she has started a new case."""
+        before the delete cannot bring her profile back, not even once she has started a new case.
+
+        Her shop keeps the id ONDC first knew it by. It is read under the same lock, so a save built before
+        another was stored (two helpers saving her first profile at once) takes the stored id, not its own. A
+        stored profile damaged past reading gives no id: then the save's own stands."""
         with self._db.transaction() as connection:
             if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ? AND case_id = ?",
                                       (maker_id, case_id)).fetchall():
                 return False
+            stored = connection.execute("SELECT body FROM shops WHERE maker_id = ?", (maker_id,)).fetchall()
+            kept = self._provider_id(stored[0][0]) if stored else None
+            to_store = replace(profile, shop=replace(profile.shop, provider_id=kept)) if kept else profile
             connection.execute("INSERT INTO shops (maker_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (maker_id) "
                                "DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
-                               (maker_id, encode_profile(profile), _stamp(self._clock())))
+                               (maker_id, encode_profile(to_store), _stamp(self._clock())))
         return True
+
+    def _provider_id(self, body: str) -> str | None:
+        """The id ONDC knows her stored shop by; None when the stored profile is damaged past reading."""
+        try:
+            return decode_profile(body, self._seller_app).shop.provider_id
+        except ValueError:
+            return None
 
 
 @dataclass(frozen=True)

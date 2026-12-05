@@ -195,6 +195,22 @@ def test_a_reply_without_its_records_changes_nothing(tmp_path, capsys, monkeypat
     assert pincodes.main(["--api", "--out", str(out)]) == 2 and not out.exists()
 
 
+def test_a_directory_whose_pages_end_before_its_total_changes_nothing(tmp_path, capsys, monkeypatch,
+                                                                     small_sample_allowed):
+    """Review, 5 Dec (CodeRabbit): an empty page before the total was taken as the end, so a directory cut short
+    could replace the whole one, and the PIN codes it left out would drop out of every maker's area."""
+    def ends_early(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        page = API_RECORDS[:2] if offset == 0 else []
+        return httpx.Response(200, json={"status": "ok", "total": len(API_RECORDS), "count": len(page),
+                                         "offset": str(offset), "records": page})
+
+    data_gov_in(monkeypatch, ends_early)
+    out = tmp_path / "state_pincodes.csv"
+    assert pincodes.main(["--api", "--out", str(out)]) == 2 and not out.exists()
+    assert f"ended at 2 of the {len(API_RECORDS)} records" in capsys.readouterr().out
+
+
 def test_without_a_key_it_says_where_to_get_one(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("DATA_GOV_IN_API_KEY", "")  # a real variable, even empty, wins over .env
     assert pincodes.main(["--api", "--out", str(tmp_path / "out.csv")]) == 2

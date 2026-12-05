@@ -1,6 +1,6 @@
 """The test seller app: what she approves at G3 is kept on this laptop, under a reference that says TEST."""
 import sqlite3
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -80,21 +80,14 @@ def test_her_approved_listing_is_kept_under_a_test_reference(sandbox, submission
 
 
 def test_workers_submitting_at_once_get_one_reference_per_listing_and_never_share_one(sandbox, path):
-    found: dict[str, set[str]] = {}
-    guard = threading.Lock()
-
-    def submit(key: str) -> None:
-        reference = sandbox.submit(MAKER, key, SAMPLE_LISTING)
-        with guard:
-            found.setdefault(key, set()).add(reference)
-
-    workers = [threading.Thread(target=submit, args=(f"k{n % 4}",)) for n in range(12)]  # 4 listings, 3 workers each
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
-    assert all(len(references) == 1 for references in found.values())
-    assert sorted(set().union(*found.values())) == [f"TEST-20261203-{n}" for n in range(1, 5)]
+    """Each of the 12 workers must come back with a reference: one that fails raises its error here."""
+    keys = [f"k{n % 4}" for n in range(12)]  # 4 listings, 3 workers each
+    with ThreadPoolExecutor(max_workers=len(keys)) as pool:
+        references = list(pool.map(lambda key: sandbox.submit(MAKER, key, SAMPLE_LISTING), keys))
+    by_listing = {key: {reference for each, reference in zip(keys, references, strict=True) if each == key}
+                  for key in set(keys)}
+    assert all(len(found) == 1 for found in by_listing.values())  # one per listing, however many workers sent it
+    assert sorted(set(references)) == [f"TEST-20261203-{n}" for n in range(1, 5)]  # and no two listings share one
     assert kept(path) == 4
 
 

@@ -7,7 +7,8 @@ her label, put right. It has no words, because WhatsApp shows the name "Angatlo"
 Where it is used:
 
 - **WhatsApp profile picture.** `python -m angatlo.cli.whatsapp_profile --apply` has Edge draw it as a
-  640 x 640 JPEG and uploads it. Add `--picture-out FILE` to see the JPEG before anything is sent.
+  640 x 640 JPEG and uploads it. To look at the JPEG first, run it without `--apply`, with
+  `--picture-out FILE`: that writes the JPEG and sends nothing. Then run `--apply`.
 - **Printed guide.** `python -m angatlo.cli.whatsapp_guide` draws it in the guide's header.
 
 WhatsApp shows the picture as a circle cut from the square. So everything that matters stays inside
