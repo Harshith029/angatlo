@@ -192,6 +192,21 @@ def test_an_additive_number_in_her_ingredients_text_gets_its_class_in_place():
     assert "Ingredients: Mango, salt, Preservative (INS 211), oil" in text_of(label(reading))
 
 
+@pytest.mark.parametrize(("text", "additive", "printed"), [
+    ("Mango, Preservative (potassium sorbate), sodium benzoate", Additive("Preservative", "sodium benzoate", ""),
+     "Mango, Preservative (potassium sorbate), Preservative (sodium benzoate)"),  # another's class is not its own
+    ("Mango, Preservatives (INS 211, INS 202)", Additive("Preservative", "", "211"),
+     "Mango, Preservatives (INS 211, INS 202)"),  # the heading of its bracket declares it
+    ("Oil, Emulsifiers and stabilisers (INS 322, 471)", Additive("Emulsifier", "", "322, 471"),
+     "Oil, Emulsifiers and stabilisers (INS 322, 471)"),
+], ids=["class-of-another", "plural-heading", "joint-heading"])
+def test_an_additive_is_classed_by_its_own_declaration_not_by_another_one_in_her_text(text, additive, printed):
+    """CodeRabbit on #8, 5 Dec: with no ingredient list, her whole text is one entry, and the class of another
+    additive anywhere in it kept this one from getting its own."""
+    reading = replace(READING, ingredients=(), ingredients_text=text, additives=(additive,))
+    assert f"Ingredients: {printed}" in text_of(label(reading))
+
+
 @pytest.mark.parametrize(("number", "word"), [("10012011000123", "Lic. No."), ("20123456789012", "Reg. No.")])
 def test_her_fssai_number_says_whether_it_is_a_licence_or_a_registration(number, word):
     assert f"{word} {number}" in text_of(label(replace(READING, fssai_number=number)))

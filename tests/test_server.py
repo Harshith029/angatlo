@@ -458,22 +458,50 @@ def test_a_message_that_found_no_room_is_not_kept():
     assert journal.added == [TEXT["id"]] and journal.kept == {}
 
 
+HEAD_START = 0.5  # seconds the second delivery may run on while the first is written; it needs far less
+
+
+class SlowFirstWrite(MemoryJournal):
+    """The first delivery's write is slow: it ends only when the test lets it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writing, self.finish = threading.Event(), threading.Event()
+
+    def add(self, inbound):
+        written = super().add(inbound)
+        if written and not self.finish.is_set():
+            self.writing.set()
+            self.finish.wait(5)
+        return written
+
+
+def twice_at_once(queue) -> tuple[httpx.Response, httpx.Response, SlowFirstWrite]:
+    """Meta delivers one message twice at once: the second comes while the first is still being written, and goes
+    as far as it can before that write ends."""
+    journal = SlowFirstWrite()
+    app = create_app(SETTINGS, Broken(), worker=queue, journal=journal)
+    body = json.dumps(webhook(TEXT)).encode()
+    headers = {"Content-Type": "application/json", "X-Hub-Signature-256": signed(body)}
+
+    async def deliver():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            first = asyncio.create_task(client.post("/webhook", content=body, headers=headers))
+            assert await asyncio.to_thread(journal.writing.wait, 5)
+            second = asyncio.create_task(client.post("/webhook", content=body, headers=headers))
+            await asyncio.wait({second}, timeout=HEAD_START)
+            journal.finish.set()
+            return await first, await second
+
+    first, second = asyncio.run(deliver())
+    return first, second, journal
+
+
 def test_one_message_delivered_twice_at_once_stays_kept_for_the_delivery_that_was_queued():
     """CodeRabbit, 5 Dec: both deliveries passed the seen check while the first was being written. The second found
     it kept, then no room, and cleared the journal entry the first one's queued work needed: a crash before that
-    work ran would have lost her message."""
-
-    class SlowFirstWrite(MemoryJournal):
-        def __init__(self) -> None:
-            super().__init__()
-            self.writing, self.finish = threading.Event(), threading.Event()
-
-        def add(self, inbound):
-            written = super().add(inbound)
-            if written:  # the first delivery's write is slow; the second runs meanwhile
-                self.writing.set()
-                self.finish.wait(5)
-            return written
+    work ran would have lost her message. Now the second waits its turn: the first finds no room and clears only
+    its own entry, and the second is then kept and queued."""
 
     class NoRoomForTheFirstOffer:
         def __init__(self) -> None:
@@ -481,26 +509,35 @@ def test_one_message_delivered_twice_at_once_stays_kept_for_the_delivery_that_wa
 
         def submit(self, key, task):
             self.offered += 1
-            if self.offered == 1:  # the second delivery gets here first
+            if self.offered == 1:
                 return False
-            self.queued.append(task)  # the first delivery's work waits its turn
+            self.queued.append(task)
             return True
 
-    journal, queue = SlowFirstWrite(), NoRoomForTheFirstOffer()
-    app = create_app(SETTINGS, Broken(), worker=queue, journal=journal)
-    body = json.dumps(webhook(TEXT)).encode()
-    headers = {"Content-Type": "application/json", "X-Hub-Signature-256": signed(body)}
+    queue = NoRoomForTheFirstOffer()
+    first, second, journal = twice_at_once(queue)
+    assert (first.status_code, second.status_code) == (503, 200)
+    assert len(queue.queued) == 1 and TEXT["id"] in journal.kept  # kept until its queued work has run
 
-    async def twice_at_once():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-            first = asyncio.create_task(client.post("/webhook", content=body, headers=headers))
-            assert await asyncio.to_thread(journal.writing.wait, 5)
-            second = await client.post("/webhook", content=body, headers=headers)
-            journal.finish.set()
-            return await first, second
 
-    first, second = asyncio.run(twice_at_once())
-    assert (first.status_code, second.status_code) == (200, 503)
+def test_a_delivery_refused_after_another_was_queued_leaves_her_message_kept():
+    """CodeRabbit on #8, 5 Dec: the other order. The second delivery found the message kept and was queued; then the
+    first, whose write had been slow, found no room and cleared the journal entry that queued work needed. The
+    deliveries of one message now take turns, so the second finds the first queued: a repeat."""
+
+    class RoomForOne:
+        def __init__(self) -> None:
+            self.queued = []
+
+        def submit(self, key, task):
+            if self.queued:
+                return False
+            self.queued.append(task)
+            return True
+
+    queue = RoomForOne()
+    first, second, journal = twice_at_once(queue)
+    assert (first.status_code, second.status_code) == (200, 200)
     assert len(queue.queued) == 1 and TEXT["id"] in journal.kept  # kept until its queued work has run
 
 

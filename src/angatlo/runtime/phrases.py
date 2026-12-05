@@ -82,8 +82,8 @@ class KeptPhrases:
         if not _best_effort("read", lambda: self._store.is_translation(text, language)):
             return self._tts.speak(text, language)  # not a fixed message in her language: never kept
         kept = _best_effort("read", lambda: self._store.voice(text, language, self._voice))
-        if kept is not None:
-            return kept
+        if kept is not None and kept.mime_type == self._voice_type:
+            return kept  # one kept in another format (before 5 Dec, Sarvam's opus fallback) is made again
         audio = self._tts.speak(text, language)
         if audio.mime_type == self._voice_type:
             _best_effort("keep", lambda: self._store.keep_voice(text, language, self._voice, audio))

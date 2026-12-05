@@ -802,8 +802,12 @@ class SqlitePhrases:
         return Media("", rows[0][0], bytes(rows[0][1])) if rows else None
 
     def keep_voice(self, text: str, language: str, voice: str, audio: Media) -> None:
+        """The first voice note kept stays; one kept in another format under this voice (an mp3 kept under opus
+        before 5 Dec) is replaced, so it is never sent again."""
         self._db.change("INSERT INTO phrase_voices (text_sha, language, voice, mime_type, audio, kept_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (text_sha, language, voice) DO UPDATE SET "
+                        "mime_type = excluded.mime_type, audio = excluded.audio, kept_at = excluded.kept_at "
+                        "WHERE phrase_voices.mime_type <> excluded.mime_type",
                         (_sha(text), language, voice, audio.mime_type, audio.data, _stamp(self._clock())))
 
 

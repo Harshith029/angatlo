@@ -22,8 +22,9 @@ _HEADING_WORD = r"(?:weight|wt|quantity|qty|contents?|vol(?:ume)?|mass)"
 QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_HEADING_WORD})\b\.?\s*[:\-–]?\s*",
                               re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
-MARKED_NUMBER = re.compile(r"\b(?:INS|E)[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # only "INS 211" or "E211"
 NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
+# What follows a number that is an amount, not an INS number: "100 ppm", "1000 mg/kg", "250 g", "100%".
+AMOUNT_UNIT = re.compile(r"\s*(?:%|(?:per\s?cent|ppm|ppb|mg|mcg|µg|ug|g|kg|ml|l|iu)\b)", re.IGNORECASE)
 
 ONDC_CATEGORY = MappingProxyType({
     "spice_mix": "Masala & Seasoning",
@@ -79,16 +80,21 @@ def _additive(words: str) -> Additive:
 
 
 def _numbers(words: str) -> str:
-    """An additive's INS numbers: the first marked "INS" or "E" if there is one, else the first number, and
-    any listed right after it ("INS 322, 471"); never an amount ("211 100 ppm", "100 ppm (INS 211)")."""
-    first = MARKED_NUMBER.search(words) or ADDITIVE_NUMBER.search(words)
+    """An additive's INS numbers: the first number that is no amount, and any listed right after it ("INS 322,
+    471", "322, E471"); never an amount ("211 100 ppm", "100 ppm (INS 211)", "INS 330, 1000 mg")."""
+    first = next((found for found in ADDITIVE_NUMBER.finditer(words) if not _is_amount(words, found)), None)
     if first is None:
         return ""
     numbers, at = [first.group(1)], first.end()
-    while (more := NEXT_NUMBER.match(words, at)) is not None:
+    while (more := NEXT_NUMBER.match(words, at)) is not None and not _is_amount(words, more):
         numbers.append(more.group(1))
         at = more.end()
     return ", ".join(numbers)
+
+
+def _is_amount(words: str, found: re.Match[str]) -> bool:
+    """True if the number found is an amount: a unit follows it, as in "100 ppm"."""
+    return AMOUNT_UNIT.match(words, found.end()) is not None
 
 
 def _declared_in(ingredients: str) -> tuple[Additive, ...]:

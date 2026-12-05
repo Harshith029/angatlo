@@ -34,6 +34,9 @@ def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
     ("Preservative E211", (Additive("Preservative", "", "211"),)),
     ("Preservative 211", (Additive("Preservative", "", "211"),)),
     ("preservative at 100 ppm (INS 211)", (Additive("Preservative", "", "211"),)),  # CodeRabbit, 5 Dec
+    ("Emulsifier 322, E471", (Additive("Emulsifier", "", "322, 471"),)),  # CodeRabbit on #8: an unmarked first stays
+    ("Preservative 250 ppm, INS 211", (Additive("Preservative", "", "211"),)),  # an amount before the number
+    ("Acidity regulator INS 330, 1000 mg", (Additive("Acidity regulator", "", "330"),)),  # an amount listed after
     ("preservative:sodium benzoate:211", (Additive("Preservative", "sodium benzoate", "211"),)),
     ("citric acid", (Additive("", "citric acid", ""),)),  # no class: the label check asks for it
     ("I add something", ()),  # her other words never reach the label

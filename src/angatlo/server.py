@@ -41,7 +41,17 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from angatlo.adapters.whatsapp import failed_deliveries, parse_webhook, valid_signature, verify_subscription
-from angatlo.intake import Admission, Admit, KeyedWorker, RateLimit, RecentIds, SlowBody, Worker, read_capped
+from angatlo.intake import (
+    Admission,
+    Admit,
+    KeyedWorker,
+    OneAtATime,
+    RateLimit,
+    RecentIds,
+    SlowBody,
+    Worker,
+    read_capped,
+)
 from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
 from angatlo.webchat import WebChatSetup, add_web_chat
@@ -104,6 +114,7 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
     per_maker = limiter if limiter is not None else RateLimit()
     keep: Journal = journal if journal is not None else _Forgetful()
     taken = RecentIds()
+    turns = OneAtATime()  # the deliveries of one message go through admit one at a time
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -180,7 +191,13 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.error("could not ask her to send it again", extra={"error": type(error).__name__})
 
     async def admit(inbound: Inbound) -> Admission:
-        """One message through the intake's steps, the same for every channel."""
+        """One message through the intake's steps, the same for every channel. The deliveries of one message take
+        turns, so the second sees what the first did: queued (a repeat), or refused (it is tried again)."""
+        async with turns.turn(inbound.message_id):
+            return await admit_now(inbound)
+
+    async def admit_now(inbound: Inbound) -> Admission:
+        """The intake's steps for one delivery, while no other delivery of its message is being admitted."""
         if taken.seen(inbound.message_id):
             return Admission.REPEAT  # sent again after a 503 or a dropped connection: queued or done already
         if not per_maker.allow(inbound.maker_id):
@@ -193,8 +210,8 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.error("message deferred: it could not be stored", extra={"error": type(error).__name__})
             return Admission.BUSY
         # Kept or not, it is not known to be queued in this run (`taken` would have said so), so queue it now. Kept
-        # already (not `written`): by an earlier run, or by this message delivered twice at once, the first still
-        # being written. A second run of it does nothing (the runtime's inbox claims each message once).
+        # already (not `written`): by an earlier run whose work found no room at the start, or so long ago that
+        # `taken` has forgotten it. A second run of it does nothing (the runtime's inbox claims each message once).
         if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
             if written:  # not taken after all: it is sent again. One kept before may hold queued work: it stays
                 await asyncio.to_thread(forget, inbound.message_id)

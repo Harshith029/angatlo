@@ -27,6 +27,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from angatlo.agent.draft import MANUFACTURED_BY
 from angatlo.agent.hashing import short
 from angatlo.models import Additive, LabelReading, Product
+from angatlo.rules.label_rules import declared_in_place
 
 ASSET_ORIGIN = "https://label.angatlo.example"  # never fetched: the drawer serves it from the bundled files
 LABEL_VERSION = 1  # raise it whenever the label's design or sizes change, so every kept label is drawn again
@@ -166,21 +167,34 @@ def _ingredients(reading: LabelReading) -> tuple[str, ...]:
 
 def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
     """Her ingredients with each additive declared by class, with name or INS number (Reg 5(5)): one her
-    ingredients name without its class gets the class in place, and one they leave out is added at the end."""
+    ingredients name without its class beside it gets the class in place, and one they leave out is added at
+    the end. Its class counts in its own entry, or as the heading of the bracket it sits in ("Preservatives
+    (INS 211, INS 202)"), never as another additive's class elsewhere in her text."""
     entries = _ingredients(reading)
     missing: tuple[str, ...] = ()
     for additive in reading.additives:
-        mention = _mention(additive)
-        at = next((index for index, entry in enumerate(entries) if mention and mention.search(entry)), None)
-        kind = additive.functional_class
-        if at is None:
+        kind, found = additive.functional_class, _first_mention(entries, _mention(additive))
+        if found is None:
             named = additive.name or (f"INS {additive.ins}" if additive.ins else "")
             entry = f"{kind} ({named})" if kind and named else named
             missing = (*missing, entry) if entry else missing
-        elif kind and kind.lower() not in entries[at].lower():
-            classed = mention.sub(lambda found: f"{kind} ({found.group()})", entries[at], count=1)
+            continue
+        at, mention = found
+        entry = entries[at]
+        if kind and not declared_in_place(entry, mention.start(), re.compile(rf"(?<!\w){re.escape(kind)}", re.I)):
+            classed = f"{entry[:mention.start()]}{kind} ({mention.group()}){entry[mention.end():]}"
             entries = (*entries[:at], classed, *entries[at + 1:])
     return (*entries, *missing)
+
+
+def _first_mention(entries: tuple[str, ...], mention: re.Pattern[str] | None) -> tuple[int, re.Match[str]] | None:
+    """The first of her ingredients that names the additive, and where in it."""
+    if mention is None:
+        return None
+    for at, entry in enumerate(entries):
+        if (found := mention.search(entry)) is not None:
+            return at, found
+    return None
 
 
 def _mention(additive: Additive) -> re.Pattern[str] | None:

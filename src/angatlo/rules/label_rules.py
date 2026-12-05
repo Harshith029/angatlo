@@ -243,21 +243,22 @@ def _unclassed_additives(reading: LabelReading) -> list[str]:
     for match in ADDITIVE_NAME.finditer(text):
         name = _plain(match.group(0))
         covered = any(re.search(rf"\b{re.escape(other)}\b", declared) for other in _OTHER_NAMES.get(name, (name,)))
-        if name not in found and not covered and not _declared_in_place(text, match.start()):
+        if name not in found and not covered and not declared_in_place(text, match.start()):
             found.append(name)
     return found
 
 
-def _declared_in_place(text: str, at: int) -> bool:
-    """Whether the additive named at text[at] has its class or number beside it: in its own entry,
-    as in "Sodium benzoate (INS 211)" or "Raising agent: sodium bicarbonate", or as the heading of
-    the bracket it sits in, as in "Thickener (Guar gum, Xanthan gum)". A compound ingredient's
-    heading, as in "Seasoning (Salt, Citric acid)", is not a class."""
+def declared_in_place(text: str, at: int, declaration: re.Pattern[str] = ADDITIVE_HINT) -> bool:
+    """Whether the additive named at text[at] has its declaration (by default, any class or number) beside it:
+    in its own entry, as in "Sodium benzoate (INS 211)" or "Raising agent: sodium bicarbonate", or as the
+    heading of the bracket it sits in, as in "Thickener (Guar gum, Xanthan gum)". Never one beside another
+    additive further on, and a compound ingredient's heading, as in "Seasoning (Salt, Citric acid)", is not a
+    class."""
     start, end = _entry(text, at)
-    if ADDITIVE_HINT.search(text[start:end]):
+    if declaration.search(text[start:end]):
         return True
     opener = _opening_bracket(text, at)
-    return opener >= 0 and bool(ADDITIVE_HINT.search(text[_entry(text, opener)[0]:opener]))
+    return opener >= 0 and bool(declaration.search(text[_entry(text, opener)[0]:opener]))
 
 
 def _entry(text: str, at: int) -> tuple[int, int]:

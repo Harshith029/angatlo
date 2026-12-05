@@ -18,8 +18,9 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
@@ -186,6 +187,33 @@ class RecentIds:
             self._order.append(message_id)
             if len(self._order) > self._limit:
                 self._ids.discard(self._order.popleft())
+
+
+class OneAtATime:
+    """One turn at a time for each key, among the coroutines of one event loop: the deliveries of one message
+    take turns through the intake, so the second sees what the first did. A key's lock is dropped once nobody
+    holds it or waits for it, so they never pile up."""
+
+    def __init__(self) -> None:
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}  # each key's lock, and how many hold or wait for it
+
+    @asynccontextmanager
+    async def turn(self, key: str) -> AsyncIterator[None]:
+        held = self._locks.get(key)
+        lock, users = held if held is not None else (asyncio.Lock(), 0)
+        self._locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._locks[key]
+            if users == 1:
+                del self._locks[key]
+            else:
+                self._locks[key] = (lock, users - 1)
+
+    def __len__(self) -> int:
+        return len(self._locks)
 
 
 class Worker(Protocol):

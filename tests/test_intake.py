@@ -5,7 +5,8 @@ import threading
 
 import pytest
 
-from angatlo.intake import Budget, KeyedWorker, RateLimit, RecentIds, SlowBody, read_capped
+from angatlo.intake import Budget, KeyedWorker, OneAtATime, RateLimit, RecentIds, SlowBody, read_capped
+from angatlo.runtime.ports import TemporaryError
 
 WAIT = 5.0  # seconds; generous so a slow CI machine never fails these, while a real hang still ends
 
@@ -155,6 +156,42 @@ def test_recent_ids_remember_the_newest_and_forget_the_oldest():
     for message_id in ("a", "b", "b", "c"):
         recent.add(message_id)
     assert [recent.seen(message_id) for message_id in ("a", "b", "c")] == [False, True, True]
+
+
+def test_one_message_is_admitted_by_one_delivery_at_a_time_and_others_do_not_wait():
+    turns, order = OneAtATime(), []
+
+    async def deliver(message_id: str, name: str, stay: asyncio.Event) -> None:
+        async with turns.turn(message_id):
+            order.append(f"{name} in")
+            await stay.wait()
+            order.append(f"{name} out")
+
+    async def run() -> None:
+        held, free = asyncio.Event(), asyncio.Event()
+        free.set()
+        first = asyncio.create_task(deliver("m1", "first", held))
+        second = asyncio.create_task(deliver("m1", "second", free))
+        await asyncio.create_task(deliver("m2", "other", free))  # another message never waits for m1
+        assert order == ["first in", "other in", "other out"]  # the second delivery of m1 waits its turn
+        held.set()
+        await asyncio.wait_for(asyncio.gather(first, second), WAIT)
+
+    asyncio.run(run())
+    assert order == ["first in", "other in", "other out", "first out", "second in", "second out"]
+    assert len(turns) == 0  # nothing is left behind once every turn has ended
+
+
+def test_a_turn_that_ends_in_an_error_leaves_nothing_behind():
+    turns = OneAtATime()
+
+    async def fail() -> None:
+        async with turns.turn("m1"):
+            raise TemporaryError("the journal could not be written")
+
+    with pytest.raises(TemporaryError):
+        asyncio.run(fail())
+    assert len(turns) == 0
 
 
 def test_one_makers_messages_run_in_the_order_they_came():
