@@ -174,6 +174,7 @@ class Database:
                                      check_same_thread=False)
         try:
             connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA secure_delete=ON")  # a deleted row is overwritten, so her words leave the file
             with self._guard:
                 if self._closed:  # closed while this connection was opening
                     raise PermanentError("SQLite: the database is closed")

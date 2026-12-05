@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
 
-from angatlo.agent.state import Case, Stage
+from angatlo.agent.state import Case, Source, Stage, with_fact
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
@@ -113,6 +113,17 @@ def test_purging_her_case_leaves_other_makers_alone(database):
     assert store.load(MAKER) is None
     assert store.load("919800000002") == other
     assert store.save(Case("c3", MAKER), 0).version == 1  # she can start again
+
+
+def test_a_purged_case_leaves_none_of_her_words_in_the_database_file(database, path):
+    """Security review, 6 Dec: SQLite only marks a deleted row's space as free, so her words stayed in the
+    file until something else was written over them."""
+    store = SqliteCaseStore(database)
+    store.save(with_fact(Case("c1", MAKER), "food_name", "Gongura pickle by Lakshmi", Source.MAKER), 0)
+    store.purge(MAKER)
+    database.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")  # copy every change into the file
+    for kept in (path, path.with_name(f"{path.name}-wal")):
+        assert not kept.exists() or b"Gongura" not in kept.read_bytes()
 
 
 def test_a_damaged_case_is_a_permanent_error_not_a_crash(database, path):
