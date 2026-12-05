@@ -378,8 +378,8 @@ class MemoryJournal:
         return True
 
     def replace(self, inbound):
-        if self.kept.pop(inbound.message_id, None) is not None:
-            self.kept[inbound.message_id] = inbound  # behind the others, as the server queued it after them
+        if inbound.message_id in self.kept:
+            self.kept[inbound.message_id] = inbound  # in its place, as she sent it
 
     def done(self, message_id):
         self.kept.pop(message_id, None)

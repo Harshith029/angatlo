@@ -440,17 +440,18 @@ def test_a_photo_sent_again_is_kept_for_a_restart_as_the_file_the_bot_was_given(
     assert photo["file"] == f"/chat/media/{kept.media_id}" and chat.fetch_media(kept.media_id).data
 
 
-def test_a_message_the_last_run_left_and_the_bot_takes_after_a_newer_one_is_run_after_it_by_a_restart(database):
-    """CodeRabbit's re-check of #8, 5 Dec: a message the last run left, taken again only after a newer one, kept its
-    old place in the journal. A restart before either ran would have run it first, though the bot had taken it
-    second, so an answer could have met a different question."""
+def test_a_restart_runs_her_messages_in_the_order_she_sent_them_even_one_the_bot_took_again(database):
+    """CodeRabbit's re-checks of #8, 5 Dec. Moving a message the bot took again behind the others (fcb96a4) put it
+    behind a message the last run left with it and the bot had not taken yet: a restart would have run her later
+    answer first, against the wrong question. Each message keeps its place, so a restart runs them as she sent them."""
     chat, journal = WebChat(database), SqliteIntake(database)
     site = Site(chat, worker=Later(), journal=journal)
     maker = site.visit()
-    journal.add(Inbound(message_id(maker, "msg-0001"), maker, InboundKind.TEXT, text="hi"))  # left by the last run
-    assert say(site.client, "yes", message="msg-0002").status_code == 200
-    assert say(site.client, "hi", message="msg-0001").status_code == 200  # the page sends it again
-    assert [kept.text for kept in journal.unfinished()] == ["yes", "hi"]  # as the bot took them
+    for message, text in (("msg-0001", "hi"), ("msg-0002", "yes")):  # left by the last run, not taken again yet
+        journal.add(Inbound(message_id(maker, message), maker, InboundKind.TEXT, text=text))
+    assert say(site.client, "no", message="msg-0003").status_code == 200  # a newer one
+    assert say(site.client, "hi", message="msg-0001").status_code == 200  # the page sends the first again
+    assert [kept.text for kept in journal.unfinished()] == ["hi", "yes", "no"]
 
 
 NOT_PHOTOS ={"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
