@@ -340,6 +340,30 @@ def test_photos_that_could_not_be_fetched_are_not_metered_as_read(monkeypatch):
     assert world.meter.total("label_reader", "photos") == 0
 
 
+def test_a_voice_note_not_heard_for_a_passing_reason_runs_again_instead_of_not_understood(monkeypatch):
+    """Code review, 6 Dec: Sarvam busy while hearing her voice note told her she was not understood, and the
+    server's retry (run_or_give_up) never ran. The failure now goes up, so her message runs again."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    world.stt.will_hear("v1", Transcript(text="(Telugu speech)", language="te-IN", english="hello"))
+    hear, busy = world.stt.transcribe, [TemporaryError("Sarvam STT: HTTP 503")]
+
+    def busy_once(audio: Media) -> Transcript:
+        if busy:
+            raise busy.pop()
+        return hear(audio)
+
+    monkeypatch.setattr(world.stt, "transcribe", busy_once)
+    voice = Inbound(message_id="wamid.v1", maker_id=MAKER, kind=InboundKind.AUDIO, media_id="v1")
+    with pytest.raises(TemporaryError):
+        world.runtime.handle(voice)
+    assert "not_understood" not in world.audit.said(world.case(MAKER).case_id)
+    world.runtime.handle(voice)  # the server's next run: her message was let go, so it runs, once
+    assert world.meter.total("sarvam_stt", "calls") == 1
+
+
 def test_a_failed_whatsapp_send_does_not_lose_her_turn():
     world = make_world()
     world.messenger.fail_sends_with = TemporaryError("whatsapp 503")

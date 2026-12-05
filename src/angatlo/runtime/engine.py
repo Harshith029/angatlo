@@ -76,6 +76,7 @@ from angatlo.runtime.ports import (
     PhotoQuality,
     ServiceError,
     SpeechToText,
+    TemporaryError,
     TextToSpeech,
     Timers,
     Translator,
@@ -158,6 +159,8 @@ class Runtime:
         case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
         try:
             case, event = self._to_event(case, inbound)
+        except TemporaryError:
+            raise  # a passing failure (Sarvam busy): the server runs her message again, then asks her to resend it
         except ServiceError as error:
             LOG.warning("could not read message", extra={"kind": inbound.kind.value, "error": type(error).__name__})
             self._say(case, Say("not_understood"), audit=True)
