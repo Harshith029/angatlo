@@ -44,6 +44,8 @@ def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
     ("Antioxidant INS 300 L-ascorbic acid", (Additive("Antioxidant", "ascorbic acid", "300"),)),  # "L-" is no litre
     ("Preservative 100.5 ppm", (Additive("Preservative", "", ""),)),  # CodeRabbit on #8: a decimal is an amount
     ("Preservative INS 211, 100.5 ppm", (Additive("Preservative", "", "211"),)),
+    ("Preservative 0.211", (Additive("Preservative", "", ""),)),  # CodeRabbit's re-check: so is the part of a decimal
+    ("Preservative 0.211, INS 202", (Additive("Preservative", "", "202"),)),
     ("preservative:sodium benzoate:211", (Additive("Preservative", "sodium benzoate", "211"),)),
     ("citric acid", (Additive("", "citric acid", ""),)),  # no class: the label check asks for it
     ("I add something", ()),  # her other words never reach the label

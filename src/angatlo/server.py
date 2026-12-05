@@ -74,7 +74,7 @@ class Journal(Protocol):
 
     def add(self, inbound: Inbound) -> bool: ...  # False when it is kept already (an earlier run kept it)
 
-    def replace(self, inbound: Inbound) -> None: ...  # a kept message, as the delivery just queued brought it
+    def replace(self, inbound: Inbound) -> None: ...  # kept as the delivery just queued brought it, behind the others
 
     def done(self, message_id: str) -> None: ...
 
@@ -171,9 +171,10 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.error("a message could not be cleared from the journal", extra={"error": type(error).__name__})
 
     def renew(inbound: Inbound) -> None:
-        """A message kept before, kept from now on as the delivery just queued brought it: a web chat photo sent
-        again after its first try was taken back is a new file. Only once it is queued, so a delivery that is
-        refused never changes what is kept."""
+        """A message kept before, kept from now on as the delivery just queued brought it, and behind the messages
+        queued before it: a web chat photo sent again after its first try was taken back is a new file, and a restart
+        runs her messages in the order they were taken. Only once it is queued, so a delivery that is refused never
+        changes what is kept."""
         try:
             keep.replace(inbound)
         except Exception as error:  # it stays kept as the earlier delivery brought it

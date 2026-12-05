@@ -440,6 +440,19 @@ def test_a_photo_sent_again_is_kept_for_a_restart_as_the_file_the_bot_was_given(
     assert photo["file"] == f"/chat/media/{kept.media_id}" and chat.fetch_media(kept.media_id).data
 
 
+def test_a_message_the_last_run_left_and_the_bot_takes_after_a_newer_one_is_run_after_it_by_a_restart(database):
+    """CodeRabbit's re-check of #8, 5 Dec: a message the last run left, taken again only after a newer one, kept its
+    old place in the journal. A restart before either ran would have run it first, though the bot had taken it
+    second, so an answer could have met a different question."""
+    chat, journal = WebChat(database), SqliteIntake(database)
+    site = Site(chat, worker=Later(), journal=journal)
+    maker = site.visit()
+    journal.add(Inbound(message_id(maker, "msg-0001"), maker, InboundKind.TEXT, text="hi"))  # left by the last run
+    assert say(site.client, "yes", message="msg-0002").status_code == 200
+    assert say(site.client, "hi", message="msg-0001").status_code == 200  # the page sends it again
+    assert [kept.text for kept in journal.unfinished()] == ["yes", "hi"]  # as the bot took them
+
+
 NOT_PHOTOS ={"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
 
 

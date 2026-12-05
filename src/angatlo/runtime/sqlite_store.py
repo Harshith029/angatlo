@@ -337,10 +337,13 @@ class SqliteIntake:
                                (inbound.message_id, _encode_inbound(inbound), _stamp(self._clock()))) == 1
 
     def replace(self, inbound: Inbound) -> None:
-        """A kept message, kept from now on as this delivery brought it, in its place: the server has just queued this
-        one. A web chat photo sent again after its first try was taken back is a new file, and a restart must run that
-        one (CodeRabbit on #8, 5 Dec). A message no longer kept, as it was handled meanwhile, is not kept again."""
-        self._db.change("UPDATE intake SET body = ? WHERE message_id = ?", (_encode_inbound(inbound), inbound.message_id))
+        """A kept message, kept from now on as this delivery brought it, behind the others: the server has just queued
+        this one. A web chat photo sent again after its first try was taken back is a new file, and a restart must run
+        that one (CodeRabbit on #8, 5 Dec). Behind the others, as the server queued it after them, so a restart runs her
+        messages in the order the server took them (its re-check). A message no longer kept, as it was handled
+        meanwhile, is not kept again."""
+        self._db.change("UPDATE intake SET body = ?, rowid = (SELECT MAX(rowid) + 1 FROM intake) WHERE message_id = ?",
+                        (_encode_inbound(inbound), inbound.message_id))
 
     def done(self, message_id: str) -> None:
         self._db.change("DELETE FROM intake WHERE message_id = ?", (message_id,))
@@ -351,7 +354,7 @@ class SqliteIntake:
         return int(waiting)
 
     def unfinished(self) -> list[Inbound]:
-        """The messages taken but not finished before the last stop, oldest first.
+        """The messages taken but not finished before the last stop, in the order the server took them.
 
         Their inbox claims are released, so the runtime runs them again instead of dropping them as
         repeats. Call it only at startup, before any worker runs: a message running now would run twice.

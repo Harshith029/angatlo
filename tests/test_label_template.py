@@ -217,7 +217,11 @@ def test_an_additive_is_classed_by_its_own_declaration_not_by_another_one_in_her
      "Mango, Acidity regulator (330), Salt"),  # a bare INS number still names it
     (("Sugar (330.5 g)", "Salt"), Additive("Acidity regulator", "", "330"),
      "Sugar (330.5 g), Salt, Acidity regulator (INS 330)"),  # nor does a decimal amount (CodeRabbit on #8)
-], ids=["name-over-amount", "only-an-amount", "bare-number", "decimal-amount"])
+    (("Sugar (0.330)", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Sugar (0.330), Salt, Acidity regulator (INS 330)"),  # nor the part of a decimal (CodeRabbit's re-check)
+    (("Sugar", "5.E330"), Additive("Acidity regulator", "", "330"),
+     "Sugar, 5.Acidity regulator (E330)"),  # a marked number is one even right after "5.", as her answer reads it
+], ids=["name-over-amount", "only-an-amount", "bare-number", "decimal-amount", "decimal-part", "marked-after-a-point"])
 def test_an_amount_in_her_ingredients_is_never_taken_for_an_additive_number(ingredients, additive, printed):
     """CodeRabbit on #8, 5 Dec: "Sugar (330 g)" was taken for citric acid's INS 330, and her label printed
     "Sugar (Acidity regulator (330) g)"."""

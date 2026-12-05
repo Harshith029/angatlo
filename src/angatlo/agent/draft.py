@@ -81,11 +81,12 @@ def _additive(words: str) -> Additive:
 def _numbers(words: str) -> str:
     """An additive's INS numbers, as she listed them ("INS 322, 471", "322, E471"): the first list with a number
     marked "INS" or "E" in it, else the first list. An amount is never one ("211 100 ppm", "100 ppm (INS 211)",
-    "INS 330, 100 gm"), and a figure that only stands beside a marked number is not in its list ("1000 INS 211")."""
+    "INS 330, 100 gm", "0.211"), and a figure that only stands beside a marked number is not in its list ("1000 INS
+    211")."""
     first: list[str] = []
     end = 0
     for found in ADDITIVE_NUMBER.finditer(words):
-        if found.start() < end or is_amount(words, found.end()):
+        if found.start() < end or is_amount(words, found.start(1), found.end()):
             continue  # a number of the list just read, or an amount
         numbers, marked, end = _listed(words, found)
         if marked:
@@ -97,7 +98,7 @@ def _numbers(words: str) -> str:
 def _listed(words: str, found: re.Match[str]) -> tuple[list[str], bool, int]:
     """The numbers listed from the one found on, whether any of them is marked, and where the list ends."""
     numbers, marked, end = [found.group(1)], _marked(found), found.end()
-    while (more := NEXT_NUMBER.match(words, end)) is not None and not is_amount(words, more.end()):
+    while (more := NEXT_NUMBER.match(words, end)) is not None and not is_amount(words, more.start(1), more.end()):
         numbers, marked, end = [*numbers, more.group(1)], marked or _marked(more), more.end()
     return numbers, marked, end
 

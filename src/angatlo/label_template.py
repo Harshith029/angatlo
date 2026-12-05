@@ -190,7 +190,7 @@ def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
 def _first_mention(entries: tuple[str, ...], additive: Additive) -> tuple[int, re.Match[str]] | None:
     """Which of her ingredients names the additive, and where in it: by its name if any of them has it, else by its
     INS numbers, listed as she may list them, each with or without "INS" or "E" ("INS 322,E471" for 322 and 471).
-    Never an amount that shares the number: "Sugar (330 g)" is no INS 330."""
+    Never an amount that shares the number: "Sugar (330 g)" or "Sugar (0.330)" is no INS 330."""
     if additive.name:
         name = re.compile(rf"(?<!\w){re.escape(additive.name)}(?!\w)", re.IGNORECASE)
         named = next(((at, found) for at, entry in enumerate(entries) if (found := name.search(entry))), None)
@@ -199,10 +199,12 @@ def _first_mention(entries: tuple[str, ...], additive: Additive) -> tuple[int, r
     numbers = _ins_numbers(additive)
     if not numbers:
         return None
-    listed = INS_LIST_SEPARATOR.join(rf"(?:(?:INS|E)[\s-]?)?{re.escape(number)}" for number in numbers)
+    mark = r"(?:(?:INS|E)[\s-]?)?"
+    first, *more = (re.escape(number) for number in numbers)
+    listed = INS_LIST_SEPARATOR.join([rf"{mark}(?P<number>{first})", *(mark + number for number in more)])
     mention = re.compile(rf"(?<!\w){listed}(?!\w)", re.IGNORECASE)
     return next(((at, found) for at, entry in enumerate(entries) for found in mention.finditer(entry)
-                 if not is_amount(entry, found.end())), None)
+                 if not is_amount(entry, found.start("number"), found.end())), None)
 
 
 def _ins_numbers(additive: Additive) -> list[str]:

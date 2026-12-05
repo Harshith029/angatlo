@@ -162,21 +162,22 @@ def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(databas
     assert [inbound.message_id for inbound in intake.unfinished()] == ["wamid.2"]
 
 
-def test_a_kept_message_is_replaced_in_its_place_and_never_kept_again_once_cleared(database):
+def test_a_kept_message_is_replaced_behind_the_others_and_never_kept_again_once_cleared(database):
     """CodeRabbit on #8, 5 Dec: the journal kept a message's first delivery while the server queued a later one. A
     web chat photo sent again after its first try was taken back is a new file, so a restart ran a file that was
-    gone. The server now replaces it once the later one is queued."""
+    gone. The server now replaces it once the later one is queued. Its re-check: the replaced one kept its old place,
+    so a restart ran it before the messages the server had queued ahead of it. It now goes behind them."""
     intake = SqliteIntake(database)
-    earlier = Inbound("web-0", MAKER, InboundKind.TEXT, text="hi")
     first = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="taken-back")
+    newer = Inbound("web-2", MAKER, InboundKind.TEXT, text="hi")
     sent_again = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="sent-again")
-    assert intake.add(earlier) and intake.add(first)
-    assert not intake.add(sent_again) and intake.unfinished() == [earlier, first]  # adding it again changes nothing
+    assert intake.add(first) and intake.add(newer)
+    assert not intake.add(sent_again) and intake.unfinished() == [first, newer]  # adding it again changes nothing
     intake.replace(sent_again)
-    assert intake.unfinished() == [earlier, sent_again]  # in its place
+    assert intake.unfinished() == [newer, sent_again]  # behind the one queued before it
     intake.done("web-1")
     intake.replace(sent_again)  # handled meanwhile
-    assert intake.unfinished() == [earlier]
+    assert intake.unfinished() == [newer]
 
 
 def test_handoffs_wait_for_a_helper_and_purging_a_case_removes_only_its_own(database):

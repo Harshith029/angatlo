@@ -55,6 +55,8 @@ _INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
 _AFTER_AMOUNT = re.compile(
     r"\.\d|\s*(?:%|(?:per\s?cent|ppm|ppb|iu|(?:milli|micro|kilo)?gram(?:me)?s?|kilos?|kgs?|gms?|g|mgs?|mcg|µg|ug|"
     r"(?:milli)?lit(?:re|er)s?|ltrs?|lt|ml|l)(?![\w-]))", re.IGNORECASE)
+# What stands before a number that is part of an amount: a figure and its decimal point, as the "0." of "0.211".
+_BEFORE_AMOUNT = re.compile(r"(?<=\d\.)")
 # What stands between the INS numbers of one additive: "322, 471", "322/471", "322 & 471", "322 and 471".
 INS_LIST_SEPARATOR = r"\s*(?:,|/|&|and)\s*"
 _CLASS_WORDS = (r"\b(?:preservatives?|colou?rs?|flavou?r enhancers?|acidity regulators?|antioxidants?|"
@@ -269,10 +271,10 @@ def declared_in_place(text: str, at: int, declaration: re.Pattern[str] = ADDITIV
     return opener >= 0 and bool(declaration.search(text[_entry(text, opener)[0]:opener]))
 
 
-def is_amount(text: str, end: int) -> bool:
-    """Whether the number that ends at text[end] is an amount, not an INS number: a decimal part or a unit follows
-    it, as in "100.5 ppm" or "Sugar (330 g)"."""
-    return _AFTER_AMOUNT.match(text, end) is not None
+def is_amount(text: str, start: int, end: int) -> bool:
+    """Whether the number at text[start:end] is an amount, not an INS number: it is the part of a decimal after its
+    point, as in "0.211", or a decimal part or a unit follows it, as in "100.5 ppm" or "Sugar (330 g)"."""
+    return _BEFORE_AMOUNT.match(text, start) is not None or _AFTER_AMOUNT.match(text, end) is not None
 
 
 def _entry(text: str, at: int) -> tuple[int, int]:
