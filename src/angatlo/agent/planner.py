@@ -90,8 +90,19 @@ def printed_answer(case: Case, question: Question) -> str | None:
 
 def printed_say(number: str) -> Say:
     """"Your label shows FSSAI number ... Is that your number?", answered as a read-back: Yes saves it as hers."""
-    return Say("fssai_on_label", MappingProxyType({"number": number}),
-               (Button("RB:yes", "btn_yes"), Button("RB:no", "btn_change")))
+    return Say("fssai_on_label", MappingProxyType({"number": number}), readback_buttons("q_fssai", number, "btn_yes"))
+
+
+def readback_buttons(question_id: str, value: str, yes_title: str = "btn_correct") -> tuple[Button, Button]:
+    """Yes and Change for one read-back, tied to the answer it reads back (readback_tag)."""
+    tag = readback_tag(question_id, value)
+    return Button(f"RB:yes:{tag}", yes_title), Button(f"RB:no:{tag}", "btn_change")
+
+
+def readback_tag(question_id: str | None, value: str | None) -> str:
+    """The answer a read-back's buttons belong to, so Correct on an older read-back (still tappable in her chat)
+    never confirms an answer she has not seen read back (CodeRabbit, 5 Dec)."""
+    return short(content_hash("readback", question_id, value))
 
 
 def ask(case: Case, question_id: str, policy: Policy, before: tuple[Command, ...] = (),
@@ -174,13 +185,13 @@ def _unreadable_gaps(case: Case, findings: tuple[Finding, ...]) -> tuple[Finding
 
 def _open_fssai_check(case: Case, merged: LabelReading) -> tuple[Case, tuple[Command, ...]]:
     """A café helper checks every FSSAI number on FoSCoS before the label is printed. What FoSCoS said holds only
-    for the number checked (CHECKED_NUMBER): a number she gives after it is checked again (live run, 4 Dec)."""
+    for the number checked (CHECKED_NUMBER): a number she gives after it is checked again (live run, 4 Dec), and
+    so is hers when a check was closed without saying which number it checked, as before 4 Dec."""
     kind = VERIFY_FSSAI
     number = NOT_DIGITS.sub("", merged.fssai_number)
     if len(number) != FSSAI_DIGITS:
         return case, ()
-    checked = case.fact(CHECKED_NUMBER)
-    if kind in case.done_handoffs and checked is not None and checked != number:
+    if kind in case.done_handoffs and case.fact(CHECKED_NUMBER) != number:
         stale = without_facts(case, ("fssai_verified", CHECKED_NUMBER))
         case = replace(stale, done_handoffs=stale.done_handoffs - {kind})
     if kind in case.open_handoffs | case.done_handoffs:

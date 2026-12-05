@@ -203,7 +203,7 @@ def test_last_she_is_told_until_when_her_batch_may_be_sold_herself_and_online(da
     buyers while 30% of the shelf life (36 days) is left, so by 23 Feb (channels.py)."""
     world, _, _ = demo_with_the_test_seller_app(database)
     last = world.messenger.texts(MAKER)[-1]
-    assert "SP-261203-1" in last and "31/03/2027" in last and "23/02/2027" in last and "FSSAI" in last
+    assert "SP-261203-1530" in last and "31/03/2027" in last and "23/02/2027" in last and "FSSAI" in last
 
 
 def test_a_listing_the_test_seller_app_refuses_goes_to_a_cafe_helper(database):

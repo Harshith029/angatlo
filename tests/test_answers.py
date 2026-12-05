@@ -83,8 +83,8 @@ def test_no_inside_another_word_is_not_a_no():
 
 @pytest.mark.parametrize("text", [
     "yes", "Yes, that is correct.", "correct", "That's right", "ok", "Haan ji, sahi hai", "ಹೌದು", "ಸರಿ", "అవును",
-    "Yes, the number is correct, thank you.", "YES!", "ok fine", "it is correct", "Correct number", "all correct",
-    "Correct, thank you.",
+    "Yes, the number is correct, thank you.", "YES!", "ok fine", "it is correct", "all correct",
+    "Correct, thank you.", "yes, the address is correct",
 ])
 def test_a_plain_yes_to_a_read_back_confirms_it(text):
     """Live run, 4 Dec: a spoken "Yes, that is correct." to "I understood: 10015022003936. Is that correct?" was
@@ -116,6 +116,13 @@ def test_correct_as_a_request_to_change_is_a_no(text):
     """Review, 4 Dec: "correct it" counted as a yes, because "correct" is a yes word and "it" a filler word. So the
     value she asked to change would have gone onto her label. Now she is asked again."""
     assert PARSER.confirmation(text) is False
+
+
+@pytest.mark.parametrize("text", ["correct address, please", "Correct number", "correct price"])
+def test_correct_right_before_a_field_is_neither_a_yes_nor_a_no(text):
+    """CodeRabbit, 5 Dec: "correct address, please" counted as a yes. It may say the address is correct, or ask
+    for it to be corrected, so neither is taken and the read-back comes again."""
+    assert PARSER.confirmation(text) is None
 
 
 @pytest.mark.parametrize("text", ["is it correct?", "Is that right", "is it fine", "Correct?", "Right?"])

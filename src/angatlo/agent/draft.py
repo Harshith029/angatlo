@@ -22,6 +22,7 @@ _HEADING_WORD = r"(?:weight|wt|quantity|qty|contents?|vol(?:ume)?|mass)"
 QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_HEADING_WORD})\b\.?\s*[:\-–]?\s*",
                               re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
+MARKED_NUMBER = re.compile(r"\b(?:INS|E)[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # only "INS 211" or "E211"
 NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
 
 ONDC_CATEGORY = MappingProxyType({
@@ -78,9 +79,9 @@ def _additive(words: str) -> Additive:
 
 
 def _numbers(words: str) -> str:
-    """An additive's INS numbers: the first, and any listed right after it ("INS 322, 471"), never an
-    amount further on ("211 100 ppm")."""
-    first = ADDITIVE_NUMBER.search(words)
+    """An additive's INS numbers: the first marked "INS" or "E" if there is one, else the first number, and
+    any listed right after it ("INS 322, 471"); never an amount ("211 100 ppm", "100 ppm (INS 211)")."""
+    first = MARKED_NUMBER.search(words) or ADDITIVE_NUMBER.search(words)
     if first is None:
         return ""
     numbers, at = [first.group(1)], first.end()
@@ -93,8 +94,10 @@ def _numbers(words: str) -> str:
 def _declared_in(ingredients: str) -> tuple[Additive, ...]:
     """The additives her own ingredient list fully declares in place, as labels do ("preservative INS 211"):
     each with its class and a name or number. They stand as her additives until she answers the additives
-    question herself, so she is not asked again; anything less ("no added preservative") is left to it."""
-    found = (_additive(entry) for entry in _entries(ingredients) if ADDITIVE_HINT.search(entry))
+    question herself, so she is not asked again; anything less ("no added preservative") is left to it. One
+    ingredient may declare several ("seasoning (preservative INS 211; acidity regulator INS 330)")."""
+    found = (additive for entry in _entries(ingredients) if ADDITIVE_HINT.search(entry)
+             for additive in _additives(entry))
     return tuple(additive for additive in found if additive.functional_class and (additive.name or additive.ins))
 
 

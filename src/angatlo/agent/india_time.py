@@ -5,10 +5,15 @@ from datetime import UTC, date, datetime, timedelta, timezone
 INDIA = timezone(timedelta(hours=5, minutes=30), "IST")
 
 
+def india_time(moment: datetime) -> datetime:
+    """This moment on India's clock. A moment with no timezone counts as UTC, as the bot's clock gives."""
+    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    return aware.astimezone(INDIA)
+
+
 def india_date(moment: datetime) -> date:
     """The date in India at this moment. A moment with no timezone counts as UTC, as the bot's clock gives."""
-    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-    return aware.astimezone(INDIA).date()
+    return india_time(moment).date()
 
 
 def india_clock(moment: datetime, with_year: bool = False) -> str:

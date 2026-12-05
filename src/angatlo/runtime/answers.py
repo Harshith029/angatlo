@@ -37,6 +37,7 @@ FILLER_WORDS = frozenset({"that", "that's", "thats", "this", "it", "it's", "its"
                           "thanks", "you", "please", "sir", "madam", "ma'am", "andi", "hai", "है", "ಇದೆ", "అండి"})
 READBACK_WORDS = CONFIRM_WORDS | WRONG_WORDS | NEGATIONS | FILLER_WORDS
 CORRECT_OBJECTS = frozenset({"it", "this", "that", "the", "all", "please"})  # "correct it" asks for a change
+FIELD_WORDS = frozenset({"number", "date", "price", "name", "address"})  # "correct address": a yes or a change?
 TOKEN_PUNCTUATION = ".,!?;:'\"()"  # taken off each word's ends
 WORD_BREAKS = tuple(".,!?;:")  # these keep two words apart: "not wrong" goes together, "no, wrong" does not
 
@@ -250,7 +251,8 @@ class RuleAnswerParser:
         """Her reply to a read-back ("I understood: ... Is that correct?"): True for a plain yes, False for a
         plain no, None for anything else. Any no, negation or "wrong" makes it a no, "no, ok" too, and so does
         "correct it": being asked again costs her one answer, while a wrong yes puts a wrong value on her label.
-        A question back ("Is it correct?") and "not wrong" are neither, so the read-back comes again."""
+        A question back ("Is it correct?"), "not wrong" and "correct address" (the correct one, or correct it?)
+        are neither, so the read-back comes again."""
         clean = normalise(text)
         tokens = [token for token in _tokens(clean) if token]
         if not tokens or any(token not in READBACK_WORDS for token in tokens):
@@ -265,6 +267,8 @@ class RuleAnswerParser:
             return False  # "correct it", "please correct": she asks for a change
         if any(token in NEGATIONS or token in WRONG_WORDS for token in tokens):
             return False
+        if any(first == "correct" and second in FIELD_WORDS for first, second in pairs):
+            return None  # "correct address, please": it may ask for the address to be corrected
         return True if any(token in CONFIRM_WORDS for token in tokens) else None
 
     @staticmethod

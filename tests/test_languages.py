@@ -24,5 +24,16 @@ def test_latin_letters_digits_or_one_stray_letter_name_no_language(text):
     assert script_language(text) == ""
 
 
+@pytest.mark.parametrize("text", ["१२", "।।", "॥ ॥", "ok १२", "೧೨", "౧౨ ।"])
+def test_a_scripts_digits_and_signs_name_no_language(text):
+    """CodeRabbit, 5 Dec: Devanagari digits typed in a Kannada chat switched her replies to Hindi."""
+    assert script_language(text) == ""
+
+
+@pytest.mark.parametrize("text, language", [("हाँ", "hi-IN"), ("ಸರಿ १२", "kn-IN"), ("అవును ౨", "te-IN")])
+def test_her_letters_name_her_language_whatever_digits_she_types(text, language):
+    assert script_language(text) == language
+
+
 def test_every_script_names_a_language_sarvam_reads_and_speaks():
     assert {language for _, _, language in SCRIPTS} <= SUPPORTED_LANGUAGES

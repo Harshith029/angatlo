@@ -7,6 +7,7 @@ in a Kannada chat keeps it in Kannada.
 """
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 
 # (first, last code point, Sarvam's language code) for each Indian script's Unicode block
@@ -22,12 +23,14 @@ SCRIPTS = (
     (0x0D00, 0x0D7F, "ml-IN"),  # Malayalam
 )
 MIN_SIGNS = 2  # one stray letter is too little to go on
+WRITING = ("L", "M")  # Unicode's letters and the vowel signs and marks on them; not digits or the danda
 
 
 def script_language(text: str) -> str:
     """Sarvam's code for the Indian script most of her text is in, or "" when it has none (Latin letters,
-    digits and signs) or too little to tell."""
-    found = Counter(language for char in text for first, last, language in SCRIPTS if first <= ord(char) <= last)
+    digits and signs, a script's own digits and danda too: "१२" in a Kannada chat) or too little to tell."""
+    found = Counter(language for char in text if unicodedata.category(char).startswith(WRITING)
+                    for first, last, language in SCRIPTS if first <= ord(char) <= last)
     if not found:
         return ""
     language, count = found.most_common(1)[0]

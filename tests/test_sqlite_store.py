@@ -367,7 +367,7 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
     assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert said[-2:] == ["submitted", "freshness"]
-    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1"]
+    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1530"]
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()

@@ -26,7 +26,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from angatlo.agent.draft import MANUFACTURED_BY
 from angatlo.agent.hashing import short
-from angatlo.models import LabelReading, Product
+from angatlo.models import Additive, LabelReading, Product
 
 ASSET_ORIGIN = "https://label.angatlo.example"  # never fetched: the drawer serves it from the bundled files
 LABEL_VERSION = 1  # raise it whenever the label's design or sizes change, so every kept label is drawn again
@@ -48,9 +48,11 @@ NOT_APPLICABLE = "NA"
 NUMBER_WORDS = MappingProxyType({"1": "Lic. No.", "2": "Reg. No."})
 PER_100 = re.compile(r"^\s*per\s*100\s*(?P<unit>g|ml)\b\s*:?\s*", re.IGNORECASE)
 # A nutrition table the label reader copied as one line: cells divided by "|", each row's last value running
-# into the next nutrient's name, as in "1.50 Protein (g)".
-NUMBER = re.compile(r"[<>]?\s*\d+(?:\.\d+)?")
-VALUE_AT_START = re.compile(r"\s*(?P<value>[<>]?\s*\d+(?:\.\d+)?|\*)")
+# into the next nutrient's name, as in "1.50 Protein (g)". A value may have thousands commas, as in "1,200"; a
+# comma that is not one, as in "1,5", makes the value unclear.
+VALUE = r"[<>]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!,?\d)"
+NUMBER = re.compile(VALUE)
+VALUE_AT_START = re.compile(rf"\s*(?P<value>{VALUE}|\*)")
 NUTRIENT_AT_END = re.compile(r"(?P<name>[A-Za-z][^()|]*?)\s*\((?:kcal|kj|g|mg|mcg|µg)\)\s*$", re.IGNORECASE)
 COLUMN_TITLE = re.compile(r"\bper\b|%|\brda\b", re.IGNORECASE)
 PER_100_TITLE = re.compile(r"100\s*(?P<unit>g|ml)\b", re.IGNORECASE)
@@ -125,7 +127,7 @@ def sheet_html(reading: LabelReading, product: Product, label_hash: str, has_log
 def label_view(reading: LabelReading, product: Product, label_hash: str, has_logo: bool) -> LabelView:
     table = nutrition_table(reading.nutrition_text)
     nutrition = reading.nutrition_text.strip()
-    ingredients = (*_ingredients(reading), *_undeclared_additives(reading))
+    ingredients = _declared_ingredients(reading)
     return LabelView(
         name=reading.food_name_front or product.name, net_quantity=reading.net_quantity, mrp=reading.mrp_text,
         veg_mark=reading.veg_mark if reading.veg_mark in ("veg", "non-veg") else "",
@@ -162,20 +164,30 @@ def _ingredients(reading: LabelReading) -> tuple[str, ...]:
     return (reading.ingredients_text,) if reading.ingredients_text else ()
 
 
-def _undeclared_additives(reading: LabelReading) -> tuple[str, ...]:
-    """Her additives by class, with name or INS number (Reg 5(5)), unless her ingredients already name them."""
-    declared = " ".join(_ingredients(reading)).lower()
-    entries = []
+def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
+    """Her ingredients with each additive declared by class, with name or INS number (Reg 5(5)): one her
+    ingredients name without its class gets the class in place, and one they leave out is added at the end."""
+    entries = _ingredients(reading)
+    missing: tuple[str, ...] = ()
     for additive in reading.additives:
-        if additive.name and additive.name.lower() in declared:
-            continue
-        if additive.ins and re.search(rf"\b{re.escape(additive.ins)}\b", declared):
-            continue
-        named = additive.name or (f"INS {additive.ins}" if additive.ins else "")
-        entry = f"{additive.functional_class} ({named})" if additive.functional_class and named else named
-        if entry:
-            entries.append(entry)
-    return tuple(entries)
+        mention = _mention(additive)
+        at = next((index for index, entry in enumerate(entries) if mention and mention.search(entry)), None)
+        kind = additive.functional_class
+        if at is None:
+            named = additive.name or (f"INS {additive.ins}" if additive.ins else "")
+            entry = f"{kind} ({named})" if kind and named else named
+            missing = (*missing, entry) if entry else missing
+        elif kind and kind.lower() not in entries[at].lower():
+            classed = mention.sub(lambda found: f"{kind} ({found.group()})", entries[at], count=1)
+            entries = (*entries[:at], classed, *entries[at + 1:])
+    return (*entries, *missing)
+
+
+def _mention(additive: Additive) -> re.Pattern[str] | None:
+    """Where her ingredients name the additive: by its name, or by its INS number with or without "INS" or "E"."""
+    ways = ([rf"(?<!\w){re.escape(additive.name)}(?!\w)"] if additive.name else []) + (
+        [rf"(?<!\w)(?:(?:INS|E)[\s-]?)?{re.escape(additive.ins)}(?!\w)"] if additive.ins else [])
+    return re.compile("|".join(ways), re.IGNORECASE) if ways else None
 
 
 def nutrition_table(text: str) -> NutritionTable | None:
@@ -198,7 +210,8 @@ def _typed_pairs(text: str) -> NutritionTable | None:
 
 
 def _copied_table(text: str) -> NutritionTable | None:
-    """A copied table with a column per 100 g or ml, every row of which reads cleanly; else None."""
+    """A copied table with a column per 100 g or ml, every row of which reads cleanly, and no cell after its
+    first row that is in no row (such as a nutrient in a unit it does not know); else None."""
     cells = [cell.strip() for cell in text.split("|")]
     first_value = next((index for index, cell in enumerate(cells) if NUMBER.fullmatch(cell)), None)
     if first_value is None:
@@ -207,7 +220,7 @@ def _copied_table(text: str) -> NutritionTable | None:
     per_100 = next((index for index, title in enumerate(titles) if PER_100_TITLE.search(title)), None)
     if per_100 is None:
         return None
-    rows = []
+    rows, read = [], set()
     for index, cell in enumerate(cells):
         named = _split_name(cell)
         if named is None:
@@ -216,7 +229,8 @@ def _copied_table(text: str) -> NutritionTable | None:
         if len(values) != len(titles) or None in values or values[per_100] == "*":
             return None
         rows.append((named[1], *values))
-    if len(rows) < MIN_COPIED_ROWS:
+        read.update(range(index, index + 1 + len(titles)))
+    if len(rows) < MIN_COPIED_ROWS or not read.issuperset(range(min(read), len(cells))):
         return None
     unit = PER_100_TITLE.search(titles[per_100])
     return NutritionTable(rows=tuple(rows), columns=titles, unit=unit.group("unit").lower() if unit else "g")

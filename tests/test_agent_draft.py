@@ -33,6 +33,7 @@ def case_with(facts: dict[str, str], reading: LabelReading = PARTIAL) -> Case:
     ("I add sodium benzoate as preservative", (Additive("Preservative", "sodium benzoate", ""),)),
     ("Preservative E211", (Additive("Preservative", "", "211"),)),
     ("Preservative 211", (Additive("Preservative", "", "211"),)),
+    ("preservative at 100 ppm (INS 211)", (Additive("Preservative", "", "211"),)),  # CodeRabbit, 5 Dec
     ("preservative:sodium benzoate:211", (Additive("Preservative", "sodium benzoate", "211"),)),
     ("citric acid", (Additive("", "citric acid", ""),)),  # no class: the label check asks for it
     ("I add something", ()),  # her other words never reach the label
@@ -68,7 +69,9 @@ def test_additives_her_ingredients_declare_count_as_her_additives():
     ("Chilli, natural colour (turmeric)", ()),
     ("Oil, emulsifier (INS 322, 471)", (Additive("Emulsifier", "", "322, 471"),)),  # one bracket, two numbers
     ("Mango, preservative INS 211 100 ppm", (Additive("Preservative", "", "211"),)),  # an amount is no number
-], ids=["no-added", "class-with-spice", "bracketed-numbers", "amount-after-number"])
+    ("Rice, seasoning (preservative INS 211; acidity regulator INS 330)",  # CodeRabbit, 5 Dec
+     (Additive("Preservative", "", "211"), Additive("Acidity regulator", "", "330"))),
+], ids=["no-added", "class-with-spice", "bracketed-numbers", "amount-after-number", "two-in-one-bracket"])
 def test_only_additives_her_ingredients_fully_declare_count_as_hers(ingredients, expected):
     """Review, 1 Dec: an additive with no name or number skipped her question and went to a helper."""
     assert merge(case_with({**FACTS, "ingredients": ingredients})).additives == expected

@@ -147,7 +147,9 @@ def test_her_copied_nutrition_table_is_printed_as_a_table():
     "Nutrition | Per 100 g | Per Serve | Energy (kcal) | 200 | Protein (g) | 3.4 | 0.5",  # a cell is missing
     "Nutrition | Per 100 g | Energy (kcal) | * | Protein (g) | 3.4",  # no value per 100 g
     "Energy 320 kcal, Protein 12 g, per 100 g",  # not a table at all
-], ids=["no-per-100", "missing-cell", "starred-per-100", "plain-text"])
+    "Nutrition | Per 100 g | Energy (kcal) | 200 | Protein (g) | 5 | Vitamin A (IU) | 100",  # a row it cannot read
+    "Nutrition | Per 100 g | Energy (kcal) | 200 | Protein (g) | 1,5 | Fat (g) | 3",  # a comma that is no thousands
+], ids=["no-per-100", "missing-cell", "starred-per-100", "plain-text", "unknown-unit", "decimal-comma"])
 def test_nutrition_text_that_is_not_a_clear_table_is_printed_as_she_approved_it(approved):
     assert nutrition_table(approved) is None
     assert approved in text_of(label(replace(READING, nutrition_text=approved)))
@@ -166,6 +168,28 @@ def test_an_additive_already_named_in_her_ingredients_is_not_listed_twice():
     words = text_of(label(reading))
     assert words.lower().count("guar gum") == 1
     assert "Ingredients: Rice flour, Thickener (Guar gum), Preservative (INS 211)" in words
+
+
+def test_a_value_written_with_thousands_commas_is_kept_whole():
+    """CodeRabbit, 5 Dec: "1,200" was read as "1"."""
+    table = nutrition_table("Nutrition | Per 100 g | Energy (kcal) | 1,200 | Sodium (mg) | 1,050.5")
+    assert table.rows == (("Energy (kcal)", "1,200"), ("Sodium (mg)", "1,050.5"))
+
+
+def test_an_additive_her_ingredients_name_without_its_class_gets_its_class_in_place():
+    """CodeRabbit, 5 Dec: an additive her ingredients named alone was printed with no class (Reg 5(5))."""
+    reading = replace(READING, ingredients=("Mango", "Salt", "Sodium benzoate"),
+                      ingredients_text="Mango, Salt, Sodium benzoate",
+                      additives=(Additive("Preservative", "sodium benzoate", "211"),))
+    words = text_of(label(reading))
+    assert "Ingredients: Mango, Salt, Preservative (Sodium benzoate)" in words
+    assert words.lower().count("sodium benzoate") == 1
+
+
+def test_an_additive_number_in_her_ingredients_text_gets_its_class_in_place():
+    reading = replace(READING, ingredients=(), ingredients_text="Mango, salt, INS 211, oil",
+                      additives=(Additive("Preservative", "", "211"),))
+    assert "Ingredients: Mango, salt, Preservative (INS 211), oil" in text_of(label(reading))
 
 
 @pytest.mark.parametrize(("number", "word"), [("10012011000123", "Lic. No."), ("20123456789012", "Reg. No.")])

@@ -643,7 +643,7 @@ def test_a_whole_demo_case_shows_on_its_trace_and_in_the_list_of_cases(desk):
         assert message in trace
     assert re.search(r"A passing listing</th><td>\d+ s</td>", trace)
     # her batch: packed 1 Dec with 120 days' shelf life, sold by her until its use-by date, online until 36 days before
-    assert "<td>SP-261203-1</td><td>01/12/2026</td><td>120 days</td><td>31/03/2027</td><td>23/02/2027</td>" in trace
+    assert "<td>SP-261203-1530</td><td>01/12/2026</td><td>120 days</td><td>31/03/2027</td><td>23/02/2027</td>" in trace
     assert f"WhatsApp …{MAKER[-4:]}" in trace and MAKER not in trace  # judges may see it: never her number
     listed = desk.client.get("/cases").text
     assert f'href="/trace/{case.case_id}"' in listed and f"₹{priced(usage, read_jobs=2)}" in listed
