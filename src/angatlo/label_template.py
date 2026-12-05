@@ -27,7 +27,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from angatlo.agent.draft import MANUFACTURED_BY
 from angatlo.agent.hashing import short
 from angatlo.models import Additive, LabelReading, Product
-from angatlo.rules.label_rules import declared_in_place
+from angatlo.rules.label_rules import declared_in_place, is_amount
 
 ASSET_ORIGIN = "https://label.angatlo.example"  # never fetched: the drawer serves it from the bundled files
 LABEL_VERSION = 1  # raise it whenever the label's design or sizes change, so every kept label is drawn again
@@ -173,7 +173,7 @@ def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
     entries = _ingredients(reading)
     missing: tuple[str, ...] = ()
     for additive in reading.additives:
-        kind, found = additive.functional_class, _first_mention(entries, _mention(additive))
+        kind, found = additive.functional_class, _first_mention(entries, additive)
         if found is None:
             named = additive.name or (f"INS {additive.ins}" if additive.ins else "")
             entry = f"{kind} ({named})" if kind and named else named
@@ -187,21 +187,19 @@ def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
     return (*entries, *missing)
 
 
-def _first_mention(entries: tuple[str, ...], mention: re.Pattern[str] | None) -> tuple[int, re.Match[str]] | None:
-    """The first of her ingredients that names the additive, and where in it."""
-    if mention is None:
+def _first_mention(entries: tuple[str, ...], additive: Additive) -> tuple[int, re.Match[str]] | None:
+    """Which of her ingredients names the additive, and where in it: by its name if any of them has it, else by its
+    INS number with or without "INS" or "E". Never an amount that shares the number: "Sugar (330 g)" is no INS 330."""
+    if additive.name:
+        name = re.compile(rf"(?<!\w){re.escape(additive.name)}(?!\w)", re.IGNORECASE)
+        named = next(((at, found) for at, entry in enumerate(entries) if (found := name.search(entry))), None)
+        if named is not None:
+            return named
+    if not additive.ins:
         return None
-    for at, entry in enumerate(entries):
-        if (found := mention.search(entry)) is not None:
-            return at, found
-    return None
-
-
-def _mention(additive: Additive) -> re.Pattern[str] | None:
-    """Where her ingredients name the additive: by its name, or by its INS number with or without "INS" or "E"."""
-    ways = ([rf"(?<!\w){re.escape(additive.name)}(?!\w)"] if additive.name else []) + (
-        [rf"(?<!\w)(?:(?:INS|E)[\s-]?)?{re.escape(additive.ins)}(?!\w)"] if additive.ins else [])
-    return re.compile("|".join(ways), re.IGNORECASE) if ways else None
+    number = re.compile(rf"(?<!\w)(?:(?:INS|E)[\s-]?)?{re.escape(additive.ins)}(?!\w)", re.IGNORECASE)
+    return next(((at, found) for at, entry in enumerate(entries) for found in number.finditer(entry)
+                 if not is_amount(entry, found.end())), None)
 
 
 def nutrition_table(text: str) -> NutritionTable | None:

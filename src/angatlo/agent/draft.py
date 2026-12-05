@@ -11,7 +11,7 @@ from types import MappingProxyType
 from angatlo.agent.state import Case
 from angatlo.models import Additive, LabelReading, Product
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
-from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME
+from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME, is_amount
 
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
@@ -23,8 +23,7 @@ QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_H
                               re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
 NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
-# What follows a number that is an amount, not an INS number: "100 ppm", "1000 mg/kg", "250 g", "100%".
-AMOUNT_UNIT = re.compile(r"\s*(?:%|(?:per\s?cent|ppm|ppb|mg|mcg|µg|ug|g|kg|ml|l|iu)\b)", re.IGNORECASE)
+MARK = re.compile(r"(?:INS|E)[\s-]?$", re.IGNORECASE)  # what marks a number as an INS number: "INS ", "E"
 
 ONDC_CATEGORY = MappingProxyType({
     "spice_mix": "Masala & Seasoning",
@@ -80,21 +79,32 @@ def _additive(words: str) -> Additive:
 
 
 def _numbers(words: str) -> str:
-    """An additive's INS numbers: the first number that is no amount, and any listed right after it ("INS 322,
-    471", "322, E471"); never an amount ("211 100 ppm", "100 ppm (INS 211)", "INS 330, 1000 mg")."""
-    first = next((found for found in ADDITIVE_NUMBER.finditer(words) if not _is_amount(words, found)), None)
-    if first is None:
-        return ""
-    numbers, at = [first.group(1)], first.end()
-    while (more := NEXT_NUMBER.match(words, at)) is not None and not _is_amount(words, more):
-        numbers.append(more.group(1))
-        at = more.end()
-    return ", ".join(numbers)
+    """An additive's INS numbers, as she listed them ("INS 322, 471", "322, E471"): the first list with a number
+    marked "INS" or "E" in it, else the first list. An amount is never one ("211 100 ppm", "100 ppm (INS 211)",
+    "INS 330, 100 gm"), and a figure that only stands beside a marked number is not in its list ("1000 INS 211")."""
+    first: list[str] = []
+    end = 0
+    for found in ADDITIVE_NUMBER.finditer(words):
+        if found.start() < end or is_amount(words, found.end()):
+            continue  # a number of the list just read, or an amount
+        numbers, marked, end = _listed(words, found)
+        if marked:
+            return ", ".join(numbers)
+        first = first or numbers
+    return ", ".join(first)
 
 
-def _is_amount(words: str, found: re.Match[str]) -> bool:
-    """True if the number found is an amount: a unit follows it, as in "100 ppm"."""
-    return AMOUNT_UNIT.match(words, found.end()) is not None
+def _listed(words: str, found: re.Match[str]) -> tuple[list[str], bool, int]:
+    """The numbers listed from the one found on, whether any of them is marked, and where the list ends."""
+    numbers, marked, end = [found.group(1)], _marked(found), found.end()
+    while (more := NEXT_NUMBER.match(words, end)) is not None and not is_amount(words, more.end()):
+        numbers, marked, end = [*numbers, more.group(1)], marked or _marked(more), more.end()
+    return numbers, marked, end
+
+
+def _marked(found: re.Match[str]) -> bool:
+    """Whether "INS" or "E" stands right before the number found."""
+    return MARK.search(found.string, found.start(), found.start(1)) is not None
 
 
 def _declared_in(ingredients: str) -> tuple[Additive, ...]:

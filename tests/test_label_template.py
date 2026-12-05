@@ -207,6 +207,22 @@ def test_an_additive_is_classed_by_its_own_declaration_not_by_another_one_in_her
     assert f"Ingredients: {printed}" in text_of(label(reading))
 
 
+@pytest.mark.parametrize(("ingredients", "additive", "printed"), [
+    (("Sugar (330 g)", "citric acid"), Additive("Acidity regulator", "citric acid", "330"),
+     "Sugar (330 g), Acidity regulator (citric acid)"),  # found by its name, not by an amount with its number
+    (("Sugar (330 g)", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Sugar (330 g), Salt, Acidity regulator (INS 330)"),  # only an amount has its number: it is added at the end
+    (("Mango", "330", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Mango, Acidity regulator (330), Salt"),  # a bare INS number still names it
+], ids=["name-over-amount", "only-an-amount", "bare-number"])
+def test_an_amount_in_her_ingredients_is_never_taken_for_an_additive_number(ingredients, additive, printed):
+    """CodeRabbit on #8, 5 Dec: "Sugar (330 g)" was taken for citric acid's INS 330, and her label printed
+    "Sugar (Acidity regulator (330) g)"."""
+    reading = replace(READING, ingredients=ingredients, ingredients_text=", ".join(ingredients),
+                      additives=(additive,))
+    assert f"Ingredients: {printed}" in text_of(label(reading))
+
+
 @pytest.mark.parametrize(("number", "word"), [("10012011000123", "Lic. No."), ("20123456789012", "Reg. No.")])
 def test_her_fssai_number_says_whether_it_is_a_licence_or_a_registration(number, word):
     assert f"{word} {number}" in text_of(label(replace(READING, fssai_number=number)))
