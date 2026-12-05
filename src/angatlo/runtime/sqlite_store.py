@@ -336,6 +336,12 @@ class SqliteIntake:
                                "ON CONFLICT DO NOTHING",
                                (inbound.message_id, _encode_inbound(inbound), _stamp(self._clock()))) == 1
 
+    def replace(self, inbound: Inbound) -> None:
+        """A kept message, kept from now on as this delivery brought it, in its place: the server has just queued this
+        one. A web chat photo sent again after its first try was taken back is a new file, and a restart must run that
+        one (CodeRabbit on #8, 5 Dec). A message no longer kept, as it was handled meanwhile, is not kept again."""
+        self._db.change("UPDATE intake SET body = ? WHERE message_id = ?", (_encode_inbound(inbound), inbound.message_id))
+
     def done(self, message_id: str) -> None:
         self._db.change("DELETE FROM intake WHERE message_id = ?", (message_id,))
 

@@ -16,8 +16,8 @@ from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.intake import RateLimit, SlowBody
 from angatlo.qr import qr_svg
-from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, TemporaryError
-from angatlo.runtime.sqlite_store import Database, SqliteCaseStore
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, TemporaryError
+from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteIntake
 from angatlo.server import create_app
 from angatlo.settings import Settings
 from angatlo.webchat import (
@@ -55,6 +55,17 @@ class RunNow:
 class Full:
     def submit(self, key, task):
         return False
+
+
+class Later:
+    """Takes each message and runs none of them, as when the laptop stops before they run."""
+
+    def __init__(self) -> None:
+        self.tasks: list = []
+
+    def submit(self, key, task):
+        self.tasks.append(task)
+        return True
 
 
 class Bot:
@@ -98,14 +109,14 @@ class Site:
     """The web chat as she reaches it from her phone."""
 
     def __init__(self, chat: WebChat, worker=None, limiter=None, limits: WebLimits = WebLimits(), bot=None,
-                 clock=None, hosts: tuple[str, ...] = ("testserver", "127.0.0.1")) -> None:
+                 clock=None, hosts: tuple[str, ...] = ("testserver", "127.0.0.1"), journal=None) -> None:
         self.chat, self.bot, self.agreed, self.steps = chat, bot or Bot(chat), set(), {}
         timing = {"clock": clock} if clock else {}
         setup = WebChatSetup(chat, agreed=lambda maker: maker in self.agreed, clean_photo=resave,
                              step=lambda maker: self.steps.get(maker, NOT_STARTED),
                              hosts=hosts, limits=limits, **timing)
         self.app = create_app(Settings(sarvam_api_key="k"), self.bot, worker=worker or RunNow(), limiter=limiter,
-                              web=setup)
+                              journal=journal, web=setup)
         self.client = TestClient(self.app, base_url=SITE)
 
     def visit(self, client: TestClient | None = None) -> str:
@@ -415,7 +426,21 @@ def test_her_photo_reaches_the_bot_saved_again_without_where_it_was_taken(chat):
     assert (served.status_code, served.content, served.headers["content-type"]) == (200, kept.data, "image/jpeg")
 
 
-NOT_PHOTOS = {"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
+def test_a_photo_sent_again_is_kept_for_a_restart_as_the_file_the_bot_was_given(database):
+    """CodeRabbit on #8, 5 Dec: a try the bot did not take left its journal entry (clearing it failed) while its
+    photo was taken back. The page sent the photo again, a new file, and it was queued while the journal still named
+    the old one: a restart before it ran would have run a file that is gone."""
+    chat, journal = WebChat(database), SqliteIntake(database)
+    site = Site(chat, worker=Later(), journal=journal)
+    maker = site.visit()
+    site.agreed.add(maker)
+    journal.add(Inbound(message_id(maker, "msg-0003"), maker, InboundKind.IMAGE, media_id="taken-back"))
+    assert send(site.client, "/chat/photo", phone_photo()).status_code == 200
+    [kept], [photo] = journal.unfinished(), site.lines()
+    assert photo["file"] == f"/chat/media/{kept.media_id}" and chat.fetch_media(kept.media_id).data
+
+
+NOT_PHOTOS ={"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
 
 
 @pytest.mark.parametrize("make", NOT_PHOTOS.values(), ids=NOT_PHOTOS.keys())

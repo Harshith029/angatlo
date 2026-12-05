@@ -162,6 +162,23 @@ def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(databas
     assert [inbound.message_id for inbound in intake.unfinished()] == ["wamid.2"]
 
 
+def test_a_kept_message_is_replaced_in_its_place_and_never_kept_again_once_cleared(database):
+    """CodeRabbit on #8, 5 Dec: the journal kept a message's first delivery while the server queued a later one. A
+    web chat photo sent again after its first try was taken back is a new file, so a restart ran a file that was
+    gone. The server now replaces it once the later one is queued."""
+    intake = SqliteIntake(database)
+    earlier = Inbound("web-0", MAKER, InboundKind.TEXT, text="hi")
+    first = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="taken-back")
+    sent_again = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="sent-again")
+    assert intake.add(earlier) and intake.add(first)
+    assert not intake.add(sent_again) and intake.unfinished() == [earlier, first]  # adding it again changes nothing
+    intake.replace(sent_again)
+    assert intake.unfinished() == [earlier, sent_again]  # in its place
+    intake.done("web-1")
+    intake.replace(sent_again)  # handled meanwhile
+    assert intake.unfinished() == [earlier]
+
+
 def test_handoffs_wait_for_a_helper_and_purging_a_case_removes_only_its_own(database):
     handoffs = SqliteHandoffs(database, clock=lambda: T0)
     handoffs.open("c1", "verify_fssai", {"fssai_number": "20123456789012"})

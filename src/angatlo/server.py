@@ -74,6 +74,8 @@ class Journal(Protocol):
 
     def add(self, inbound: Inbound) -> bool: ...  # False when it is kept already (an earlier run kept it)
 
+    def replace(self, inbound: Inbound) -> None: ...  # a kept message, as the delivery just queued brought it
+
     def done(self, message_id: str) -> None: ...
 
     def unfinished(self) -> list[Inbound]: ...  # what the last run left; only called at startup
@@ -92,6 +94,9 @@ class _Forgetful:
 
     def add(self, inbound: Inbound) -> bool:
         return True
+
+    def replace(self, inbound: Inbound) -> None:
+        return None
 
     def done(self, message_id: str) -> None:
         return None
@@ -165,6 +170,15 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
         except Exception as error:  # it stays kept, so it runs at the next start
             LOG.error("a message could not be cleared from the journal", extra={"error": type(error).__name__})
 
+    def renew(inbound: Inbound) -> None:
+        """A message kept before, kept from now on as the delivery just queued brought it: a web chat photo sent
+        again after its first try was taken back is a new file. Only once it is queued, so a delivery that is
+        refused never changes what is kept."""
+        try:
+            keep.replace(inbound)
+        except Exception as error:  # it stays kept as the earlier delivery brought it
+            LOG.error("a kept message could not be renewed in the journal", extra={"error": type(error).__name__})
+
     def run_or_give_up(inbound: Inbound) -> None:
         """Run her message, again after a passing failure, and tell her if it cannot be done.
 
@@ -219,6 +233,8 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.warning("message deferred: too much work is waiting")
             return Admission.BUSY
         taken.add(inbound.message_id)
+        if not written:  # kept as an earlier delivery brought it: from now on, as this one, the one queued
+            await asyncio.to_thread(renew, inbound)
         return Admission.TAKEN
 
     if settings.channel == "whatsapp":

@@ -11,7 +11,7 @@ from types import MappingProxyType
 from angatlo.agent.state import Case
 from angatlo.models import Additive, LabelReading, Product
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
-from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME, is_amount
+from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME, INS_LIST_SEPARATOR, is_amount
 
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
@@ -22,7 +22,7 @@ _HEADING_WORD = r"(?:weight|wt|quantity|qty|contents?|vol(?:ume)?|mass)"
 QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_HEADING_WORD})\b\.?\s*[:\-–]?\s*",
                               re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
-NEXT_NUMBER = re.compile(r"\s*(?:,|/|&|and)\s*(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
+NEXT_NUMBER = re.compile(INS_LIST_SEPARATOR + r"(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
 MARK = re.compile(r"(?:INS|E)[\s-]?$", re.IGNORECASE)  # what marks a number as an INS number: "INS ", "E"
 
 ONDC_CATEGORY = MappingProxyType({

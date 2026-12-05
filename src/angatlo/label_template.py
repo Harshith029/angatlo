@@ -27,7 +27,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from angatlo.agent.draft import MANUFACTURED_BY
 from angatlo.agent.hashing import short
 from angatlo.models import Additive, LabelReading, Product
-from angatlo.rules.label_rules import declared_in_place, is_amount
+from angatlo.rules.label_rules import INS_LIST_SEPARATOR, declared_in_place, is_amount
 
 ASSET_ORIGIN = "https://label.angatlo.example"  # never fetched: the drawer serves it from the bundled files
 LABEL_VERSION = 1  # raise it whenever the label's design or sizes change, so every kept label is drawn again
@@ -189,17 +189,26 @@ def _declared_ingredients(reading: LabelReading) -> tuple[str, ...]:
 
 def _first_mention(entries: tuple[str, ...], additive: Additive) -> tuple[int, re.Match[str]] | None:
     """Which of her ingredients names the additive, and where in it: by its name if any of them has it, else by its
-    INS number with or without "INS" or "E". Never an amount that shares the number: "Sugar (330 g)" is no INS 330."""
+    INS numbers, listed as she may list them, each with or without "INS" or "E" ("INS 322,E471" for 322 and 471).
+    Never an amount that shares the number: "Sugar (330 g)" is no INS 330."""
     if additive.name:
         name = re.compile(rf"(?<!\w){re.escape(additive.name)}(?!\w)", re.IGNORECASE)
         named = next(((at, found) for at, entry in enumerate(entries) if (found := name.search(entry))), None)
         if named is not None:
             return named
-    if not additive.ins:
+    numbers = _ins_numbers(additive)
+    if not numbers:
         return None
-    number = re.compile(rf"(?<!\w)(?:(?:INS|E)[\s-]?)?{re.escape(additive.ins)}(?!\w)", re.IGNORECASE)
-    return next(((at, found) for at, entry in enumerate(entries) for found in number.finditer(entry)
+    listed = INS_LIST_SEPARATOR.join(rf"(?:(?:INS|E)[\s-]?)?{re.escape(number)}" for number in numbers)
+    mention = re.compile(rf"(?<!\w){listed}(?!\w)", re.IGNORECASE)
+    return next(((at, found) for at, entry in enumerate(entries) for found in mention.finditer(entry)
                  if not is_amount(entry, found.end())), None)
+
+
+def _ins_numbers(additive: Additive) -> list[str]:
+    """Its INS numbers alone, without "INS" or "E": "322, E471" is 322 and 471."""
+    parts = re.split(INS_LIST_SEPARATOR, additive.ins, flags=re.IGNORECASE)
+    return [number for part in parts if (number := re.sub(r"^(?:INS|E)[\s-]?(?=\d)", "", part.strip(), flags=re.I))]
 
 
 def nutrition_table(text: str) -> NutritionTable | None:

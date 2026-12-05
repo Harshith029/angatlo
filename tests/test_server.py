@@ -377,6 +377,10 @@ class MemoryJournal:
         self.added.append(inbound.message_id)
         return True
 
+    def replace(self, inbound):
+        if inbound.message_id in self.kept:
+            self.kept[inbound.message_id] = inbound  # in its place
+
     def done(self, message_id):
         self.kept.pop(message_id, None)
 
@@ -456,6 +460,41 @@ def test_a_message_that_found_no_room_is_not_kept():
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 503
     assert journal.added == [TEXT["id"]] and journal.kept == {}
+
+
+class Later:
+    """Takes each message and runs none of them, as when the laptop stops before they run."""
+
+    def __init__(self) -> None:
+        self.tasks: list = []
+
+    def submit(self, key, task):
+        self.tasks.append(task)
+        return True
+
+
+EARLIER = Inbound(TEXT["id"], MAKER, InboundKind.TEXT, text="as an earlier delivery brought it")
+
+
+def test_a_kept_message_is_kept_from_then_on_as_the_delivery_queued_brought_it():
+    """CodeRabbit on #8, 5 Dec: the journal kept a message as an earlier delivery brought it while the server queued
+    a later one. A web chat photo sent again after its first try was taken back is a new file: a restart before it
+    ran would have run a file that is gone."""
+    journal = MemoryJournal(unfinished=[EARLIER])
+    client = TestClient(create_app(SETTINGS, Flaky(failures=0), worker=Later(), journal=journal))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert journal.kept[TEXT["id"]].text == TEXT["text"]["body"]
+
+
+def test_a_delivery_that_finds_no_room_leaves_a_kept_message_as_it_was():
+    """The code review of 5 Dec: a refused delivery that replaced it, and was then taken back (as a web chat photo
+    is), would leave the journal naming a file that is gone."""
+    journal = MemoryJournal(unfinished=[EARLIER])
+    client = TestClient(create_app(SETTINGS, Broken(), worker=Full(), journal=journal))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 503
+    assert journal.kept == {TEXT["id"]: EARLIER}
 
 
 HEAD_START = 0.5  # seconds the second delivery may run on while the first is written; it needs far less

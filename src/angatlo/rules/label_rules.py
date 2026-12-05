@@ -49,11 +49,14 @@ QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litre
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
 # An additive written into the ingredient list: an INS or E number, or a functional class (Reg 5(5)).
 _INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
-# What follows a number that is an amount, not an INS number: "100 ppm", "1000 mg/kg", "250 g", "100 gm", "0.5 %".
-# A unit is a whole word: the "L" of "L-ascorbic acid" is no litre.
-_AMOUNT_UNIT = re.compile(
-    r"\s*(?:%|(?:per\s?cent|ppm|ppb|iu|(?:milli|micro|kilo)?gram(?:me)?s?|kilos?|kgs?|gms?|g|mgs?|mcg|µg|ug|"
+# What follows a number that is an amount, not an INS number: a decimal part, which no INS number has ("100.5"), or
+# a unit ("100 ppm", "1000 mg/kg", "250 g", "100 gm", "0.5 %"). A unit is a whole word: the "L" of "L-ascorbic acid"
+# is no litre.
+_AFTER_AMOUNT = re.compile(
+    r"\.\d|\s*(?:%|(?:per\s?cent|ppm|ppb|iu|(?:milli|micro|kilo)?gram(?:me)?s?|kilos?|kgs?|gms?|g|mgs?|mcg|µg|ug|"
     r"(?:milli)?lit(?:re|er)s?|ltrs?|lt|ml|l)(?![\w-]))", re.IGNORECASE)
+# What stands between the INS numbers of one additive: "322, 471", "322/471", "322 & 471", "322 and 471".
+INS_LIST_SEPARATOR = r"\s*(?:,|/|&|and)\s*"
 _CLASS_WORDS = (r"\b(?:preservatives?|colou?rs?|flavou?r enhancers?|acidity regulators?|antioxidants?|"
                 r"emulsifi(?:ers?|ying salts?)|stabili[sz]ers?|thickeners?|anti-?caking agents?|raising agents?|"
                 r"sweeteners?|gelling agents?|humectants?|glazing agents?|firming agents?|bulking agents?|"
@@ -267,9 +270,9 @@ def declared_in_place(text: str, at: int, declaration: re.Pattern[str] = ADDITIV
 
 
 def is_amount(text: str, end: int) -> bool:
-    """Whether the number that ends at text[end] is an amount, not an INS number: a unit follows it, as in
-    "100 ppm" or "Sugar (330 g)"."""
-    return _AMOUNT_UNIT.match(text, end) is not None
+    """Whether the number that ends at text[end] is an amount, not an INS number: a decimal part or a unit follows
+    it, as in "100.5 ppm" or "Sugar (330 g)"."""
+    return _AFTER_AMOUNT.match(text, end) is not None
 
 
 def _entry(text: str, at: int) -> tuple[int, int]:
