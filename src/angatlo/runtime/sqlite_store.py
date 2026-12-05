@@ -340,8 +340,8 @@ class SqliteIntake:
         """A kept message, kept from now on as this delivery brought it, in its place: the server has just queued this
         one. A web chat photo sent again after its first try was taken back is a new file, and a restart must run that
         one (CodeRabbit on #8, 5 Dec). In its place, so a restart runs her messages in the order she sent them: moved
-        behind the others, it could pass a message she sent after it (CodeRabbit's re-check of fcb96a4). A message no
-        longer kept, as it was handled meanwhile, is not kept again."""
+        behind the others, it could fall behind a message she sent after it (CodeRabbit's re-check of fcb96a4). A
+        message no longer kept, as it was handled meanwhile, is not kept again."""
         self._db.change("UPDATE intake SET body = ? WHERE message_id = ?", (_encode_inbound(inbound), inbound.message_id))
 
     def done(self, message_id: str) -> None:
