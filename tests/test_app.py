@@ -23,6 +23,7 @@ from angatlo.app import (
     AlreadyRunning,
     Bot,
     DriverStopped,
+    MAX_CONNECTIONS,
     InstanceLock,
     JsonLines,
     Plain,
@@ -334,6 +335,8 @@ def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkey
             handler.close()
         root.handlers[:], root.level = saved
     assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8100, False)
+    # Security review, 6 Dec: each upload is held whole until it ends, and nothing capped how many came at once
+    assert served["limit_concurrency"] == MAX_CONNECTIONS
     [console] = consoles
     assert (console.port, console.events) == (8101, ["started", "stopped"])  # with the bot, never through the tunnel
     log = (tmp_path / "Angatlo" / "logs" / "angatlo.log").read_text(encoding="utf-8").splitlines()

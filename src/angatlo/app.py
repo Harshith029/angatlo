@@ -76,6 +76,9 @@ from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
+# Connections served at once; past it, each new request is answered 503. An upload is held whole until it ends
+# (5 MB at most, webchat.WebLimits), so slow ones from many addresses can take about 500 MB, not all memory.
+MAX_CONNECTIONS = 100
 LOG_BYTES, LOG_BACKUPS = 5_000_000, 3
 QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Meta's media URLs carry signatures
 DRIVER_CLOSED = "Connection closed while reading from the driver"  # Playwright's words when its driver has gone
@@ -305,7 +308,8 @@ def _serve(settings: Settings, path: Path) -> int:
                                            "database": str(path), "log": str(log_file),
                                            "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})
     try:
-        uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False)
+        uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False,
+                    limit_concurrency=MAX_CONNECTIONS)
     finally:
         worker.close()  # the scheduler stopped with the server; let queued work finish
         bot.close()
