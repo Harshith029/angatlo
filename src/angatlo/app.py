@@ -43,6 +43,7 @@ from angatlo.intake import KeyedWorker
 from angatlo.label_template import logo_bundled
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
+from angatlo.runtime.idle_chats import IdleChatCleanup
 from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import Messenger, ServiceError
@@ -294,8 +295,10 @@ def _serve(settings: Settings, path: Path) -> int:
     bot = build(settings, database)
     worker = KeyedWorker()
     scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer, reaches=bot.messenger.reaches)
+    cleanup = IdleChatCleanup(bot.cases, worker)  # web chats idle for 30 days: at start, then daily
     app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, reaches=bot.messenger.reaches,
-                     background=(scheduler, console_for(bot, settings, worker)), web=web_chat_for(bot, settings))
+                     background=(scheduler, console_for(bot, settings, worker), cleanup),
+                     web=web_chat_for(bot, settings))
     bot.drawer.start()  # Edge starts in the background; the log says whether it did
     LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{HOST}:{settings.port}",
                                            "helper_console": f"http://{HOST}:{settings.console_port}",

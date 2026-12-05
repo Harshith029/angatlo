@@ -36,7 +36,15 @@ from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, PermanentError, TemporaryError
+from angatlo.runtime.ports import (
+    WEB_MAKER,
+    ConflictError,
+    Inbound,
+    InboundKind,
+    Media,
+    PermanentError,
+    TemporaryError,
+)
 from angatlo.runtime.shops import TEST_SELLER_APP, decode_profile, encode_profile
 from angatlo.runtime.strict_json import as_mapping, as_text
 
@@ -297,14 +305,33 @@ class SqliteCaseStore:
         profile (her address, location pin and phone), her drawn labels, her batch log, the test listings she
         approved, and on the web chat her chat and its files."""
         with self._db.transaction() as connection:
-            connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM labels WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM batches WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM web_lines WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM web_media WHERE maker_id = ?", (maker_id,))
+            _delete_her_rows(connection, maker_id)
+
+    def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
+        """The web chat makers with nothing new since `before`: no line in her chat, no file, and no change to her
+        case or her shop profile. The longest idle first, `limit` at most. Never a WhatsApp maker."""
+        rows = self._db.rows(f"SELECT maker_id FROM ({_LAST_SEEN}) WHERE maker_id GLOB ? GROUP BY maker_id "
+                             "HAVING MAX(last) < julianday(?) ORDER BY MAX(last), maker_id LIMIT ?",
+                             (f"{WEB_MAKER}*", _stamp(before), limit))
+        return [maker_id for (maker_id,) in rows]
+
+    def purge_if_idle(self, maker_id: str, before: datetime) -> bool:
+        """Delete a web chat maker as "Delete my data" does (purge, then her case's helper tasks and timeline) if she
+        still has nothing new since `before`; whether she was deleted. The check and the delete are one step, so a
+        line she writes meanwhile keeps everything. ValueError for a WhatsApp maker."""
+        if not maker_id.startswith(WEB_MAKER):
+            raise ValueError("only a web chat maker is deleted for being idle")
+        with self._db.transaction() as connection:
+            [(idle,)] = connection.execute(f"SELECT MAX(last) < julianday(?) FROM ({_LAST_SEEN}) WHERE maker_id = ?",
+                                           (_stamp(before), maker_id)).fetchall()
+            if not idle:  # something new, or nothing kept for her at all
+                return False
+            found = connection.execute("SELECT case_id FROM cases WHERE maker_id = ?", (maker_id,)).fetchall()
+            _delete_her_rows(connection, maker_id)
+            for (case_id,) in found:
+                connection.execute("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
+                connection.execute("DELETE FROM audit WHERE case_id = ?", (case_id,))
+        return True
 
 
 class SqliteInbox:
@@ -845,6 +872,32 @@ def _stamp(moment: datetime) -> str:
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# All that is kept under her id. "Delete my data" (purge) and the idle web chat clean-up (purge_if_idle) both use this
+# one list, so a table added here is deleted by both.
+_HER_ROWS = (
+    "DELETE FROM cases WHERE maker_id = ?",
+    "DELETE FROM timers WHERE maker_id = ?",
+    "DELETE FROM shops WHERE maker_id = ?",
+    "DELETE FROM labels WHERE maker_id = ?",
+    "DELETE FROM batches WHERE maker_id = ?",
+    "DELETE FROM submissions WHERE maker_id = ?",
+    "DELETE FROM web_lines WHERE maker_id = ?",
+    "DELETE FROM web_media WHERE maker_id = ?",
+)
+# When she, or the bot for her, last did anything: a line in her chat (either side), a file, her case or her shop
+# profile. Compared with julianday(), as moments: a chat line keeps its clock's time zone and microseconds, while the
+# rest are fixed-width UTC (_stamp). Reading her chat writes nothing, so it does not count.
+_LAST_SEEN = ("SELECT maker_id, julianday(written_at) AS last FROM web_lines "
+              "UNION ALL SELECT maker_id, julianday(kept_at) FROM web_media "
+              "UNION ALL SELECT maker_id, julianday(updated_at) FROM cases "
+              "UNION ALL SELECT maker_id, julianday(updated_at) FROM shops")
+
+
+def _delete_her_rows(connection: sqlite3.Connection, maker_id: str) -> None:
+    for statement in _HER_ROWS:
+        connection.execute(statement, (maker_id,))
 
 
 _HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"

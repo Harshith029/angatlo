@@ -1,0 +1,300 @@
+"""Web chats left idle for 30 days are deleted whole, as "Delete my data" deletes them (runtime/idle_chats.py):
+never a WhatsApp maker's, never one with anything new in the last 30 days, and never one she comes back to while
+its delete waits in her queue."""
+import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from test_shops import SAVED
+
+from angatlo.adapters.webchat import FILE, TEXT, WebChat
+from angatlo.agent.state import Case
+from angatlo.runtime.idle_chats import IDLE_DAYS, IdleChatCleanup
+from angatlo.runtime.ports import WEB_MAKER, Media, TemporaryError
+from angatlo.runtime.sqlite_store import (
+    Database,
+    KeptLabel,
+    SqliteAudit,
+    SqliteBatches,
+    SqliteCaseStore,
+    SqliteHandoffs,
+    SqliteLabels,
+    SqliteMeter,
+    SqliteShops,
+)
+from angatlo.runtime.timers import SqliteTimers
+
+NOW = datetime(2027, 1, 10, 6, 0, tzinfo=UTC)
+CUTOFF = NOW - timedelta(days=IDLE_DAYS)
+LONG_AGO = CUTOFF - timedelta(minutes=1)  # idle a minute longer than 30 days
+LATELY = CUTOFF + timedelta(days=1)  # 29 days ago
+SAVITRI = f"{WEB_MAKER}0123456789abcdef01234567"
+LAKSHMI = f"{WEB_MAKER}89abcdef0123456701234567"
+WHATSAPP = "919800000001"
+PHOTO = Media("", "image/jpeg", b"\xff\xd8\xff\xe0 a label photo")
+HER_TABLES = ("cases", "timers", "shops", "labels", "batches", "web_lines", "web_media")
+FULL = {"cases": 1, "timers": 1, "shops": 1, "labels": 1, "batches": 1, "web_lines": 2, "web_media": 1,
+        "handoffs": 1, "audit": 1, "usage": 1}
+GONE = dict.fromkeys(FULL, 0) | {"usage": 1}  # what her case cost stays, with nothing of hers in it
+
+
+@pytest.fixture
+def database(tmp_path):
+    opened = Database(tmp_path / "angatlo.db")
+    yield opened
+    opened.close()
+
+
+def at(moment: datetime) -> Callable[[], datetime]:
+    return lambda: moment
+
+
+def her_chat(database: Database, maker_id: str, case_id: str, when: datetime) -> None:
+    """A maker's chat and all else kept for her, last touched at `when`: her photo and a reply (web makers only), her
+    case, a timer, her shop profile, a label, a batch, a helper task, her case's timeline and what it cost."""
+    if maker_id.startswith(WEB_MAKER):
+        chat = WebChat(database, clock=at(when))
+        chat.add_line(maker_id, f"web-{case_id}", FILE, upload=PHOTO)
+        chat.send_text(maker_id, "Thank you. Reading your label now.")
+    SqliteCaseStore(database, clock=at(when)).save(Case(case_id, maker_id), 0)
+    SqliteTimers(database, clock=lambda: when.timestamp()).schedule(maker_id, "photos_settled", 8)
+    assert SqliteShops(database, clock=at(when)).save(maker_id, case_id, SAVED)
+    assert SqliteLabels(database, clock=at(when)).save(maker_id, "hash-1", KeptLabel(b"png", b"pdf"))
+    SqliteBatches(database, clock=at(when)).record(maker_id, case_id, "B-1", "2026-12-01", 180, "hash-1")
+    SqliteHandoffs(database, clock=at(when)).open(case_id, "verify_fssai", {"number": "20123456789012"})
+    SqliteAudit(database, clock=at(when)).record(case_id, "event", "PhotoIn")
+    SqliteMeter(database, clock=at(when)).record(case_id, "label_reader", "photos", 1)
+
+
+def kept_for(database: Database, maker_id: str, case_id: str) -> dict[str, int]:
+    """How many rows each table keeps for her: by her id, or by her case's id."""
+    counts = {table: database.rows(f"SELECT COUNT(*) FROM {table} WHERE maker_id = ?", (maker_id,))[0][0]
+              for table in HER_TABLES}
+    for table in ("handoffs", "audit", "usage"):
+        counts[table] = database.rows(f"SELECT COUNT(*) FROM {table} WHERE case_id = ?", (case_id,))[0][0]
+    return counts
+
+
+# ---------- the store: which chats are idle, and deleting one ----------
+
+def test_a_web_chat_idle_for_30_days_goes_whole_as_delete_my_data_would(database):
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    her_chat(database, LAKSHMI, "c2", LATELY)
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+    assert cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert kept_for(database, SAVITRI, "c1") == GONE
+    assert kept_for(database, LAKSHMI, "c2") == FULL
+    assert cases.idle_web_makers(CUTOFF, limit=10) == []
+
+
+def _reply(database: Database) -> None:
+    WebChat(database, clock=at(LATELY)).send_text(SAVITRI, "Your label is ready.")
+
+
+def _helper(database: Database) -> None:
+    WebChat(database, clock=at(LATELY)).send_from_helper(SAVITRI, "I checked your FSSAI number.")
+
+
+def _file(database: Database) -> None:
+    database.change("UPDATE web_media SET kept_at = ? WHERE maker_id = ?", (LATELY.isoformat(), SAVITRI))
+
+
+def _case(database: Database) -> None:
+    cases = SqliteCaseStore(database, clock=at(LATELY))
+    case = cases.load(SAVITRI)
+    cases.save(case, case.version)
+
+
+def _shop(database: Database) -> None:
+    assert SqliteShops(database, clock=at(LATELY)).save(SAVITRI, "c1", SAVED)  # a café helper saved her shop
+
+
+@pytest.mark.parametrize("touch", [_reply, _helper, _file, _case, _shop],
+                         ids=["a reply", "a helper's words", "a file", "her case", "her shop profile"])
+def test_anything_new_in_the_last_30_days_keeps_her_chat(database, touch):
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    touch(database)
+    before = kept_for(database, SAVITRI, "c1")
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == []
+    assert not cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert kept_for(database, SAVITRI, "c1") == before
+
+
+def test_whatsapp_makers_are_never_listed_or_deleted_for_being_idle(database):
+    """Their chats live on WhatsApp, and their cases wait for it to come back (ADR 0004)."""
+    her_chat(database, WHATSAPP, "c1", LONG_AGO - timedelta(days=60))
+    SqliteCaseStore(database, clock=at(LONG_AGO)).save(Case("c2", "WEB:0123456789abcdef01234567"), 0)  # not "web:"
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == []
+    with pytest.raises(ValueError):
+        cases.purge_if_idle(WHATSAPP, CUTOFF)
+    assert kept_for(database, WHATSAPP, "c1") == FULL | {"web_lines": 0, "web_media": 0}
+
+
+def test_the_longest_idle_chats_come_first_and_no_more_than_asked(database):
+    makers = [f"{WEB_MAKER}{n:024d}" for n in range(3)]
+    for days, maker in zip((3, 1, 2), makers, strict=True):
+        WebChat(database, clock=at(CUTOFF - timedelta(days=days))).send_text(maker, "Namaste")
+    assert SqliteCaseStore(database).idle_web_makers(CUTOFF, limit=2) == [makers[0], makers[2]]
+
+
+def test_a_chat_left_with_only_its_goodbye_goes_too(database):
+    """Delete my data leaves her the goodbye in her chat (adapters/webchat.py); 30 days on, that goes too."""
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    cases = SqliteCaseStore(database)
+    cases.purge(SAVITRI)
+    WebChat(database, clock=at(LONG_AGO)).send_text(SAVITRI, "Your data is deleted. Goodbye.")
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+    assert cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert WebChat(database).lines(SAVITRI).first is None
+
+
+def test_times_are_compared_as_moments_not_as_text(database):
+    """A chat line keeps microseconds and the time zone it was written in, and the cutoff has milliseconds."""
+    india = timezone(timedelta(hours=5, minutes=30))
+    WebChat(database, clock=at((CUTOFF - timedelta(hours=1)).astimezone(india))).send_text(SAVITRI, "older")
+    WebChat(database, clock=at(CUTOFF + timedelta(milliseconds=5))).send_text(LAKSHMI, "just newer")
+    assert SqliteCaseStore(database).idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+
+
+def test_a_line_she_writes_after_her_chat_was_listed_keeps_everything(database):
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+    WebChat(database, clock=at(NOW)).add_line(SAVITRI, "web-back", TEXT, "hello again")
+    assert not cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert kept_for(database, SAVITRI, "c1") == FULL | {"web_lines": 3}
+
+
+# ---------- the clean-up: when it runs, and through her queue ----------
+
+class Queue:
+    """Her queue as the bot's (intake.KeyedWorker): each task waits until run_all, and a full queue refuses more."""
+
+    def __init__(self, room: int = 100) -> None:
+        self.tasks: list[tuple[str, Callable[[], None]]] = []
+        self.room = room
+
+    def submit(self, key: str, task: Callable[[], None]) -> bool:
+        if len(self.tasks) >= self.room:
+            return False
+        self.tasks.append((key, task))
+        return True
+
+    def run_all(self) -> None:
+        for _, task in self.tasks:
+            task()
+
+
+def test_each_idle_chat_is_deleted_from_her_own_queue(database):
+    """Behind anything of hers already there, such as a message the last run left."""
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    her_chat(database, LAKSHMI, "c2", LATELY)
+    queue = Queue()
+    assert IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW)).run() == 1
+    assert [key for key, _ in queue.tasks] == [SAVITRI]
+    assert kept_for(database, SAVITRI, "c1") == FULL  # nothing goes before her turn comes
+    queue.run_all()
+    assert kept_for(database, SAVITRI, "c1") == GONE
+    assert kept_for(database, LAKSHMI, "c2") == FULL
+
+
+def test_she_comes_back_while_her_delete_waits_in_her_queue_and_keeps_her_chat(database):
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    queue = Queue()
+    IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW)).run()
+    WebChat(database, clock=at(NOW)).add_line(SAVITRI, "web-back", TEXT, "hello again")
+    queue.run_all()
+    assert kept_for(database, SAVITRI, "c1") == FULL | {"web_lines": 3}
+
+
+def test_a_run_takes_only_its_share_of_the_queue_and_a_full_queue_ends_it(database, caplog):
+    for n in range(4):
+        WebChat(database, clock=at(LONG_AGO)).send_text(f"{WEB_MAKER}{n:024d}", "Namaste")
+    cases = SqliteCaseStore(database)
+    assert IdleChatCleanup(cases, Queue(), clock=at(NOW), per_run=3).run() == 3  # the rest go the next day
+    assert IdleChatCleanup(cases, Queue(room=1), clock=at(NOW)).run() == 1
+    assert "too much work is waiting" in caplog.text
+
+
+def test_a_failed_delete_is_logged_by_its_type_and_left_for_the_next_run(database, caplog):
+    class Busy(SqliteCaseStore):
+        def purge_if_idle(self, maker_id: str, before: datetime) -> bool:
+            raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    queue = Queue()
+    IdleChatCleanup(Busy(database), queue, clock=at(NOW)).run()
+    queue.run_all()  # it does not raise: the next run tries again
+    [failed] = [record for record in caplog.records if record.getMessage() == "an idle web chat was not deleted"]
+    assert failed.error == "TemporaryError"
+    assert kept_for(database, SAVITRI, "c1") == FULL
+
+
+class Counting(SqliteCaseStore):
+    """The store, counting the clean-up's runs; the first `failures` of them fail."""
+
+    def __init__(self, database: Database, runs_wanted: int, failures: int = 0) -> None:
+        super().__init__(database)
+        self.runs: list[datetime] = []
+        self.done = threading.Event()
+        self._wanted, self._failures = runs_wanted, failures
+
+    def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
+        self.runs.append(before)
+        if len(self.runs) >= self._wanted:
+            self.done.set()
+        if len(self.runs) <= self._failures:
+            raise TemporaryError("SQLite: SQLITE_BUSY")
+        return super().idle_web_makers(before, limit)
+
+
+def test_it_runs_as_the_bot_starts_then_after_each_pause_until_stopped(database):
+    store = Counting(database, runs_wanted=2)
+    cleanup = IdleChatCleanup(store, Queue(), clock=at(NOW), every=0.01)
+    cleanup.start()
+    try:
+        assert store.done.wait(5)
+    finally:
+        cleanup.stop()
+    assert store.runs[:2] == [CUTOFF, CUTOFF]
+
+
+def test_stopping_does_not_wait_for_the_next_days_run(database):
+    store = Counting(database, runs_wanted=1)
+    cleanup = IdleChatCleanup(store, Queue(), clock=at(NOW))  # once a day
+    cleanup.start()
+    assert store.done.wait(5)  # the first run comes as the bot starts
+    started = time.monotonic()
+    cleanup.stop()
+    assert time.monotonic() - started < 2
+    assert len(store.runs) == 1
+
+
+def test_a_failed_run_does_not_end_the_thread(database, caplog):
+    store = Counting(database, runs_wanted=2, failures=1)
+    cleanup = IdleChatCleanup(store, Queue(), clock=at(NOW), every=0.01)
+    cleanup.start()
+    try:
+        assert store.done.wait(5)
+    finally:
+        cleanup.stop()
+    [failed] = [record for record in caplog.records if record.getMessage() == "idle web chat check failed"]
+    assert failed.error == "TemporaryError"
+
+
+def test_its_logs_hold_counts_never_her_id(database, caplog):
+    caplog.set_level(logging.INFO)
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    queue = Queue()
+    IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW)).run()
+    queue.run_all()
+    assert [record.getMessage() for record in caplog.records if record.name == "angatlo.runtime.idle_chats"] == [
+        "idle web chats queued for deleting", "idle web chat deleted"]
+    secret_part = SAVITRI.removeprefix(WEB_MAKER)
+    assert not [record for record in caplog.records if secret_part in f"{record.getMessage()} {vars(record)}"]
