@@ -27,6 +27,8 @@ from angatlo.runtime.ports import Media, ServiceError, TextToSpeech, Translator
 
 LOG = logging.getLogger(__name__)
 T = TypeVar("T")
+# The format a voice id ends in (SarvamConfig.voice_id is model/speaker/format), and the type its audio comes as.
+VOICE_TYPES = {"opus": "audio/ogg", "mp3": "audio/mpeg"}
 
 
 def _fills_in(template: str) -> bool:
@@ -53,7 +55,8 @@ class KeptPhrases:
     """The Translator and TextToSpeech ports: fixed messages from the store, everything else from Sarvam.
 
     `voice` names the voice replies are made in (model, speaker and format, SarvamConfig.voice_id): a voice
-    note kept in one is never sent for another, so WhatsApp's Ogg never reaches the web chat."""
+    note kept in one is never sent for another, so WhatsApp's Ogg never reaches the web chat. Audio that came
+    back in another format (Sarvam's opus falling back to mp3) is sent but not kept under it."""
 
     def __init__(self, translator: Translator, tts: TextToSpeech, store: PhraseStore, voice: str,
                  fixed: frozenset[str] = FIXED_TEXTS) -> None:
@@ -61,6 +64,7 @@ class KeptPhrases:
         self._tts = tts
         self._store = store
         self._voice = voice
+        self._voice_type = VOICE_TYPES.get(voice.rpartition("/")[2])  # None for a format it does not know: kept never
         self._fixed = fixed
 
     def translate(self, text: str, source: str, target: str) -> str:
@@ -78,10 +82,11 @@ class KeptPhrases:
         if not _best_effort("read", lambda: self._store.is_translation(text, language)):
             return self._tts.speak(text, language)  # not a fixed message in her language: never kept
         kept = _best_effort("read", lambda: self._store.voice(text, language, self._voice))
-        if kept is not None:
-            return kept
+        if kept is not None and kept.mime_type == self._voice_type:
+            return kept  # one kept in another format (before 5 Dec, Sarvam's opus fallback) is made again
         audio = self._tts.speak(text, language)
-        _best_effort("keep", lambda: self._store.keep_voice(text, language, self._voice, audio))
+        if audio.mime_type == self._voice_type:
+            _best_effort("keep", lambda: self._store.keep_voice(text, language, self._voice, audio))
         return audio
 
 

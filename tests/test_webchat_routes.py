@@ -16,8 +16,8 @@ from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.intake import RateLimit, SlowBody
 from angatlo.qr import qr_svg
-from angatlo.runtime.ports import WEB_MAKER, InboundKind, Media, TemporaryError
-from angatlo.runtime.sqlite_store import Database, SqliteCaseStore
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, OutgoingButton, TemporaryError
+from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteIntake
 from angatlo.server import create_app
 from angatlo.settings import Settings
 from angatlo.webchat import (
@@ -55,6 +55,17 @@ class RunNow:
 class Full:
     def submit(self, key, task):
         return False
+
+
+class Later:
+    """Takes each message and runs none of them, as when the laptop stops before they run."""
+
+    def __init__(self) -> None:
+        self.tasks: list = []
+
+    def submit(self, key, task):
+        self.tasks.append(task)
+        return True
 
 
 class Bot:
@@ -98,14 +109,14 @@ class Site:
     """The web chat as she reaches it from her phone."""
 
     def __init__(self, chat: WebChat, worker=None, limiter=None, limits: WebLimits = WebLimits(), bot=None,
-                 clock=None, hosts: tuple[str, ...] = ("testserver", "127.0.0.1")) -> None:
+                 clock=None, hosts: tuple[str, ...] = ("testserver", "127.0.0.1"), journal=None) -> None:
         self.chat, self.bot, self.agreed, self.steps = chat, bot or Bot(chat), set(), {}
         timing = {"clock": clock} if clock else {}
         setup = WebChatSetup(chat, agreed=lambda maker: maker in self.agreed, clean_photo=resave,
                              step=lambda maker: self.steps.get(maker, NOT_STARTED),
                              hosts=hosts, limits=limits, **timing)
         self.app = create_app(Settings(sarvam_api_key="k"), self.bot, worker=worker or RunNow(), limiter=limiter,
-                              web=setup)
+                              journal=journal, web=setup)
         self.client = TestClient(self.app, base_url=SITE)
 
     def visit(self, client: TestClient | None = None) -> str:
@@ -227,13 +238,23 @@ def test_a_line_left_by_an_earlier_try_runs_when_the_page_sends_it_again(chat):
     assert [inbound.text for inbound in site.bot.messages] == ["hi"] and len(site.lines()) == 2
 
 
-def test_a_tap_shows_its_title_and_gives_the_bot_the_buttons_id(chat):
+def test_a_tap_line_kept_before_taps_kept_their_button_runs_the_button_the_page_sends(chat):
     site = Site(chat)
-    site.visit()
+    maker = site.visit()
+    chat.add_line(maker, message_id(maker, "msg-0002"), "tap", "Yes")  # no button: written by an older version
+    assert tap(site.client, "G0:yes:ab12", "Yes").status_code == 200
+    assert [inbound.button_id for inbound in site.bot.messages] == ["G0:yes:ab12"]
+
+
+def test_a_tap_shows_its_title_keeps_its_button_and_gives_the_bot_the_buttons_id(chat):
+    site = Site(chat)
+    maker = site.visit()
     assert tap(site.client, "G0:yes:ab12", "ಹೌದು").status_code == 200
     [inbound] = site.bot.messages
     assert (inbound.kind, inbound.button_id) == (InboundKind.BUTTON, "G0:yes:ab12")
-    assert (site.lines()[0]["kind"], site.lines()[0]["text"]) == ("tap", "ಹೌದು")
+    assert chat.lines(maker).lines[0].buttons == (OutgoingButton("G0:yes:ab12", "ಹೌದು"),)
+    mine = site.lines()[0]
+    assert (mine["kind"], mine["text"], mine["buttons"]) == ("tap", "ಹೌದು", [])  # no button on her page to tap again
 
 
 def test_a_tap_must_carry_a_buttons_id_and_a_short_title(chat):
@@ -380,6 +401,25 @@ def test_photos_and_voice_notes_wait_until_she_has_agreed_to_start(chat):
     assert send(site.client, "/chat/photo", label_photo()).status_code == 200
 
 
+@pytest.mark.parametrize("route, data", [("/chat/photo", None), ("/chat/voice", WEBM)])
+def test_a_file_still_coming_in_when_she_deletes_her_case_is_not_kept(chat, monkeypatch, route, data):
+    """CodeRabbit, 5 Dec: her consent was checked before her file was read, so a delete that finished while it came
+    in left the file stored after it, though deleting her case deletes her files."""
+    site = Site(chat)
+    maker = site.visit()
+    site.agreed.add(maker)
+    write = chat.add_line
+
+    def deleted_meanwhile(*args):
+        site.agreed.discard(maker)  # her "Yes, delete" finished while the file came in
+        return write(*args)
+
+    monkeypatch.setattr(chat, "add_line", deleted_meanwhile)
+    reply = send(site.client, route, data or label_photo())
+    assert (reply.status_code, reply.json()) == (409, {"error": "not_yet"})
+    assert site.bot.messages == [] and chat.lines(maker).lines == () and chat.uploads(maker) == 0
+
+
 def test_her_photo_reaches_the_bot_saved_again_without_where_it_was_taken(chat):
     site = Site(chat)
     maker = site.visit()
@@ -396,7 +436,91 @@ def test_her_photo_reaches_the_bot_saved_again_without_where_it_was_taken(chat):
     assert (served.status_code, served.content, served.headers["content-type"]) == (200, kept.data, "image/jpeg")
 
 
-NOT_PHOTOS = {"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
+def test_a_photo_sent_again_is_kept_for_a_restart_as_the_file_the_bot_was_given(database):
+    """CodeRabbit on #8, 5 Dec: a try the bot did not take left its journal entry (clearing it failed) while its
+    photo was taken back. The page sent the photo again, a new file, and it was queued while the journal still named
+    the old one: a restart before it ran would have run a file that is gone."""
+    chat, journal = WebChat(database), SqliteIntake(database)
+    site = Site(chat, worker=Later(), journal=journal)
+    maker = site.visit()
+    site.agreed.add(maker)
+    journal.add(Inbound(message_id(maker, "msg-0003"), maker, InboundKind.IMAGE, media_id="taken-back"))
+    assert send(site.client, "/chat/photo", phone_photo()).status_code == 200
+    [kept], [photo] = journal.unfinished(), site.lines()
+    assert photo["file"] == f"/chat/media/{kept.media_id}" and chat.fetch_media(kept.media_id).data
+
+
+def test_a_restart_runs_her_messages_in_the_order_she_sent_them_even_one_the_bot_took_again(database):
+    """CodeRabbit's re-checks of #8, 5 Dec. Moving a message the bot took again behind the others (fcb96a4) put it
+    behind a message the last run left with it and the bot had not taken yet: a restart would have run her later
+    answer first, against the wrong question. Each message keeps its place, so a restart runs them as she sent them."""
+    chat, journal = WebChat(database), SqliteIntake(database)
+    site = Site(chat, worker=Later(), journal=journal)
+    maker = site.visit()
+    for message, text in (("msg-0001", "hi"), ("msg-0002", "yes")):  # left by the last run, not taken again yet
+        journal.add(Inbound(message_id(maker, message), maker, InboundKind.TEXT, text=text))
+    assert say(site.client, "no", message="msg-0003").status_code == 200  # a newer one
+    assert say(site.client, "hi", message="msg-0001").status_code == 200  # the page sends the first again
+    assert [kept.text for kept in journal.unfinished()] == ["hi", "yes", "no"]
+
+
+def test_a_message_sent_again_with_other_words_is_refused_and_runs_as_her_chat_shows_it(database):
+    """CodeRabbit's re-checks of a522eed and a7b35b1: the page sends a message again as it first was, but a page
+    changed by hand could send other words under its id. Her chat and the journal keep the first words. Taken, the
+    other words would be counted against the address's spend while the bot ran hers, so the request is refused, and
+    sent again as it was, the message runs as her chat shows it."""
+    chat, journal, later = WebChat(database), SqliteIntake(database), Later()
+    site = Site(chat, worker=later, journal=journal)
+    maker = site.visit()
+    left = message_id(maker, "msg-0001")
+    chat.add_line(maker, left, "text", "hi")  # the last run left her line and the message it kept
+    journal.add(Inbound(left, maker, InboundKind.TEXT, text="hi"))
+    reply = say(site.client, "bye")
+    assert (reply.status_code, reply.json()) == (409, {"error": "another_message"})
+    assert [kept.text for kept in journal.unfinished()] == ["hi"] and later.tasks == []
+    reply = say(site.client, "hi")
+    [line] = site.lines()
+    assert (reply.status_code, reply.json(), line["text"]) == (200, {"line": line["id"]}, "hi")
+    [task] = later.tasks
+    task()
+    assert [inbound.text for inbound in site.bot.messages] == ["hi"]
+
+
+HER_LINE = {  # her line for msg-0001, as an earlier try wrote it
+    "words": lambda chat, maker, mid: chat.add_line(maker, mid, "text", "hi"),
+    "tap": lambda chat, maker, mid: chat.add_line(maker, mid, "tap", "Yes", tapped=OutgoingButton("A:q1:yes", "Yes")),
+    "old tap": lambda chat, maker, mid: chat.add_line(maker, mid, "tap", "Yes"),  # from before taps kept their button
+    "photo": lambda chat, maker, mid: chat.add_line(maker, mid, "file", upload=Media("", "image/jpeg", b"\xff\xd8\xff")),
+}
+SENT_AGAIN_AS = {  # msg-0001 sent again through a route
+    "other words": lambda client: say(client, "bye"),
+    "words": lambda client: say(client, "hi"),
+    "tap": lambda client: tap(client, "A:q1:yes", "Yes", message="msg-0001"),
+    "another button": lambda client: tap(client, "A:q1:no", "No", message="msg-0001"),
+    "another id": lambda client: tap(client, "A:q1:no", "Yes", message="msg-0001"),  # the title her line shows
+    "photo": lambda client: send(client, "/chat/photo", phone_photo(), message="msg-0001"),
+    "voice": lambda client: send(client, "/chat/voice", WEBM, message="msg-0001"),
+}
+
+
+@pytest.mark.parametrize("kept, again", [
+    ("words", "other words"), ("tap", "another button"), ("tap", "another id"), ("old tap", "another button"),
+    ("words", "tap"), ("tap", "words"), ("photo", "words"), ("words", "photo"), ("photo", "voice")])
+def test_a_message_sent_again_as_another_is_refused_and_never_reaches_the_bot(chat, kept, again):
+    """CodeRabbit's re-checks of a522eed and a7b35b1, and the code review of a7b35b1: an id names one of her messages,
+    whatever the route. A page changed by hand could send other words under it, another button, or another kind of
+    message: her chat would show one message, the bot be given another, and the cost counted be for a third. So
+    such a request is refused, and nothing is written."""
+    site = Site(chat)
+    maker = site.visit()
+    site.agreed.add(maker)
+    HER_LINE[kept](chat, maker, message_id(maker, "msg-0001"))
+    reply = SENT_AGAIN_AS[again](site.client)
+    assert (reply.status_code, reply.json()) == (409, {"error": "another_message"})
+    assert site.bot.messages == [] and len(site.lines()) == 1 and chat.uploads(maker) == int(kept == "photo")
+
+
+NOT_PHOTOS ={"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}
 
 
 @pytest.mark.parametrize("make", NOT_PHOTOS.values(), ids=NOT_PHOTOS.keys())

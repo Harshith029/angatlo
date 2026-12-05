@@ -5,10 +5,12 @@ import math
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from test_label_reader import SAMBAR_REPLY
 
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS
-from angatlo.cli.smoke import TO_SPEAK, TO_TRANSLATE, drawn_label, main
+from angatlo.cli.smoke import FSSAI_NUMBER, TO_SPEAK, TO_TRANSLATE, drawn_label, main, misread
+from angatlo.models import LabelReading
 from angatlo.runtime.spend import (
     DOC_AI_PAISE_PER_PAGE,
     STT_PAISE_PER_CALL,
@@ -121,6 +123,18 @@ def test_a_misread_label_fails_and_says_what_was_read(tmp_path, capsys):
     out = capsys.readouterr().out
     assert [status(out, check) for check in CHECKS] == ["ok", "ok", "ok", "FAILED"]
     assert "'20123456789018', not '20123456789012'" in out and "'Net Wt. 250 g', not '200 g'" in out
+
+
+@pytest.mark.parametrize("read", ["200 g", "200g", "Net Wt. 200 g", "NET WT: 200 G", "200 gm"])
+def test_the_net_quantity_reads_right_with_or_without_its_space(read):
+    assert misread(LabelReading(fssai_number=FSSAI_NUMBER, net_quantity=read)) == []
+
+
+@pytest.mark.parametrize("read", ["1200 g", "1,200 g", "200 kg", "20 g"])
+def test_a_net_quantity_that_only_holds_the_right_digits_is_misread(read):
+    """Review, 5 Dec (CodeRabbit): "1200 g" passed, because "200 g" is inside it."""
+    assert misread(LabelReading(fssai_number=FSSAI_NUMBER, net_quantity=read)) == [
+        f"net quantity read as {read!r}, not '200 g'"]
 
 
 def test_once_the_days_cap_is_reached_nothing_is_sent(tmp_path, capsys):

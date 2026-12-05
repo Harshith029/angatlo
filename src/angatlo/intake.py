@@ -13,12 +13,15 @@ Admission and read_capped are shared by the two ways in, Meta's webhook (server.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
@@ -107,6 +110,13 @@ class RateLimit:
             del self._recent[maker]
 
 
+@dataclass(frozen=True)
+class Taken:
+    """One amount taken from a Budget, so exactly that one can be given back."""
+    key: str
+    serial: int
+
+
 class Budget:
     """At most `limit` units per key in any `window` seconds (a sliding window): the bytes one network
     address uploads to the web chat, or the paise its messages may cost. An amount that does not fit takes
@@ -116,35 +126,38 @@ class Budget:
         self._limit = limit
         self._window = window
         self._clock = clock
-        self._recent: dict[str, deque[tuple[float, int]]] = {}  # (when, bytes), oldest first
+        self._recent: dict[str, deque[tuple[float, int, int]]] = {}  # (when, amount, serial), oldest first
+        self._serials = itertools.count()
         self._guard = threading.Lock()
 
-    def take(self, key: str, size: int) -> bool:
+    def take(self, key: str, size: int) -> Taken | None:
+        """What was taken, or None when it does not fit."""
         now = self._clock()
         with self._guard:
             recent = self._recent.get(key, deque())
             while recent and now - recent[0][0] >= self._window:
                 recent.popleft()
-            if sum(taken for _, taken in recent) + size > self._limit:
-                return False
-            recent.append((now, size))
+            if sum(amount for _, amount, _ in recent) + size > self._limit:
+                return None
+            taken = Taken(key, next(self._serials))
+            recent.append((now, size, taken.serial))
             self._recent[key] = recent
             if len(self._recent) > MAX_TRACKED_MAKERS:
                 self._forget_idle(now)
-            return True
+            return taken
 
-    def give_back(self, key: str, size: int) -> None:
-        """Give back the newest amount of this size taken for `key`: a message that was not taken after all."""
+    def give_back(self, taken: Taken) -> None:
+        """Give back what one take took: a message that was not taken after all. Never another request's
+        amount, even one of the same size (CodeRabbit, 5 Dec); nothing, if its window has passed already."""
         with self._guard:
-            recent = self._recent.get(key)
+            recent = self._recent.get(taken.key)
             if not recent:
                 return
-            for at in range(len(recent) - 1, -1, -1):
-                if recent[at][1] == size:
-                    del recent[at]
-                    break
-            if not recent:  # no empty entries: the cleanup reads each key's newest time
-                del self._recent[key]
+            kept = deque(entry for entry in recent if entry[2] != taken.serial)
+            if kept:
+                self._recent[taken.key] = kept
+            else:  # no empty entries: the cleanup reads each key's newest time
+                del self._recent[taken.key]
 
     def _forget_idle(self, now: float) -> None:
         idle = [key for key, taken in self._recent.items() if not taken or now - taken[-1][0] >= self._window]
@@ -174,6 +187,33 @@ class RecentIds:
             self._order.append(message_id)
             if len(self._order) > self._limit:
                 self._ids.discard(self._order.popleft())
+
+
+class OneAtATime:
+    """One turn at a time for each key, among the coroutines of one event loop: the deliveries of one message
+    take turns through the intake, so the second sees what the first did. A key's lock is dropped once nobody
+    holds it or waits for it, so they never pile up."""
+
+    def __init__(self) -> None:
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}  # each key's lock, and how many hold or wait for it
+
+    @asynccontextmanager
+    async def turn(self, key: str) -> AsyncIterator[None]:
+        held = self._locks.get(key)
+        lock, users = held if held is not None else (asyncio.Lock(), 0)
+        self._locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._locks[key]
+            if users == 1:
+                del self._locks[key]
+            else:
+                self._locks[key] = (lock, users - 1)
+
+    def __len__(self) -> int:
+        return len(self._locks)
 
 
 class Worker(Protocol):

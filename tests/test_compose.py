@@ -5,7 +5,7 @@ import pytest
 
 from angatlo.adapters.sarvam import MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.whatsapp import MAX_TEXT
-from angatlo.agent.events import Intent, Say
+from angatlo.agent.events import Button, Intent, Say
 from angatlo.agent.messages import GUIDE, GUIDE_WEB, LANGUAGE_HINTS, MESSAGES
 from angatlo.languages import script_language
 from angatlo.runtime.answers import RuleAnswerParser
@@ -43,6 +43,34 @@ def test_each_language_line_is_written_in_its_own_script():
 def test_a_translation_that_changes_a_command_is_not_sent():
     """She would type the translated "/help", and it would not work: the guide goes in English instead."""
     assert compose(Say(GUIDE), "kn-IN", Rewrites("/help ", "/ಸಹಾಯ ")).body == MESSAGES[GUIDE]
+
+
+class OneWord:
+    """Translates every text into one short word, and notes each text it was given, as Sarvam charges by those."""
+
+    def __init__(self) -> None:
+        self.given: list[str] = []
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        self.given.append(text)
+        return "ಸರಿ"
+
+
+def test_it_counts_the_english_characters_given_to_translation_not_the_translations():
+    """CodeRabbit, 5 Dec: Sarvam charges by the English it is given (runtime/spend.py), so that is what is metered."""
+    say = Say("ask_veg", buttons=(Button("V:yes", "btn_yes"), Button("V:no", "btn_no")))
+    translator = OneWord()
+    composed = compose(say, "kn-IN", translator)
+    assert composed.body == "ಸರಿ" and translator.given == [MESSAGES["ask_veg"], MESSAGES["btn_yes"], MESSAGES["btn_no"]]
+    assert composed.translated_characters == len("Is this food vegetarian?") + len("Yes") + len("No")
+    assert compose(say, "en-IN", translator).translated_characters == 0
+
+
+def test_a_translation_not_sent_still_counts_the_english_it_was_made_from():
+    say = Say("fssai_on_label", {"number": "20123456789012"}, (Button("F:yes", "btn_yes"),))
+    composed = compose(say, "kn-IN", OneWord())  # the number did not come through: her message goes in English
+    assert composed.body == MESSAGES["fssai_on_label"].format(number="20123456789012")
+    assert composed.translated_characters == len(composed.body)  # its button titles were never sent
 
 
 def test_a_translation_that_keeps_every_number_and_command_is_sent():

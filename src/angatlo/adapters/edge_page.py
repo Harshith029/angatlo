@@ -14,7 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from angatlo.adapters.render import CHANNEL, CONTENT_TYPES, LOAD_FONTS, PAGE_TIMEOUT_MS, asset_path
+from angatlo.adapters.render import (
+    CHANNEL,
+    CONTENT_TYPES,
+    FONT_WAIT_MS,
+    LOAD_FONTS,
+    PAGE_TIMEOUT_MS,
+    asset_path,
+    run_in_page,
+)
 from angatlo.label_template import ASSET_ORIGIN, ASSETS_DIR
 from angatlo.runtime.ports import PermanentError, TemporaryError
 
@@ -75,10 +83,10 @@ def _draw(browser: Any, drawing: Drawing, assets: Path, refused: list[str]) -> t
         context.route("**/*", lambda route: _serve(route, drawing.page, assets, refused))
         tab = context.new_page()
         tab.goto(PAGE_URL, wait_until="load")
-        failed = tab.evaluate(LOAD_FONTS)
+        failed = run_in_page(tab, LOAD_FONTS, FONT_WAIT_MS)
         if failed:
             raise PermanentError(f"render: the bundled fonts did not load ({', '.join(sorted(set(failed)))})")
-        if drawing.fits and tab.evaluate(OVERFLOWS, drawing.fits):
+        if drawing.fits and run_in_page(tab, OVERFLOWS, drawing.fits):
             raise PermanentError(f"render: the page does not fit ({drawing.fits})")
         if drawing.jpeg_quality:
             picture = tab.screenshot(type="jpeg", quality=drawing.jpeg_quality)

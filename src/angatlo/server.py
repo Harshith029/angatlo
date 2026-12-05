@@ -41,7 +41,17 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from angatlo.adapters.whatsapp import failed_deliveries, parse_webhook, valid_signature, verify_subscription
-from angatlo.intake import Admission, Admit, KeyedWorker, RateLimit, RecentIds, SlowBody, Worker, read_capped
+from angatlo.intake import (
+    Admission,
+    Admit,
+    KeyedWorker,
+    OneAtATime,
+    RateLimit,
+    RecentIds,
+    SlowBody,
+    Worker,
+    read_capped,
+)
 from angatlo.runtime.ports import Inbound, ServiceError, TemporaryError
 from angatlo.settings import Settings
 from angatlo.webchat import WebChatSetup, add_web_chat
@@ -64,6 +74,8 @@ class Journal(Protocol):
 
     def add(self, inbound: Inbound) -> bool: ...  # False when it is kept already (an earlier run kept it)
 
+    def replace(self, inbound: Inbound) -> None: ...  # kept as the delivery just queued brought it, in its place
+
     def done(self, message_id: str) -> None: ...
 
     def unfinished(self) -> list[Inbound]: ...  # what the last run left; only called at startup
@@ -82,6 +94,9 @@ class _Forgetful:
 
     def add(self, inbound: Inbound) -> bool:
         return True
+
+    def replace(self, inbound: Inbound) -> None:
+        return None
 
     def done(self, message_id: str) -> None:
         return None
@@ -104,6 +119,7 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
     per_maker = limiter if limiter is not None else RateLimit()
     keep: Journal = journal if journal is not None else _Forgetful()
     taken = RecentIds()
+    turns = OneAtATime()  # the deliveries of one message go through admit one at a time
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -154,6 +170,15 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
         except Exception as error:  # it stays kept, so it runs at the next start
             LOG.error("a message could not be cleared from the journal", extra={"error": type(error).__name__})
 
+    def renew(inbound: Inbound) -> None:
+        """A message kept before, kept from now on as the delivery just queued brought it, in its place: a web chat
+        photo sent again after its first try was taken back is a new file, and a restart runs her messages in the
+        order she sent them. Only once it is queued, so a delivery that is refused never changes what is kept."""
+        try:
+            keep.replace(inbound)
+        except Exception as error:  # it stays kept as the earlier delivery brought it
+            LOG.error("a kept message could not be renewed in the journal", extra={"error": type(error).__name__})
+
     def run_or_give_up(inbound: Inbound) -> None:
         """Run her message, again after a passing failure, and tell her if it cannot be done.
 
@@ -180,25 +205,36 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.error("could not ask her to send it again", extra={"error": type(error).__name__})
 
     async def admit(inbound: Inbound) -> Admission:
-        """One message through the intake's steps, the same for every channel."""
+        """One message through the intake's steps, the same for every channel. The deliveries of one message take
+        turns, so the second sees what the first did: queued (a repeat), or refused (it is tried again)."""
+        async with turns.turn(inbound.message_id):
+            return await admit_now(inbound)
+
+    async def admit_now(inbound: Inbound) -> Admission:
+        """The intake's steps for one delivery, while no other delivery of its message is being admitted."""
         if taken.seen(inbound.message_id):
             return Admission.REPEAT  # sent again after a 503 or a dropped connection: queued or done already
         if not per_maker.allow(inbound.maker_id):
             LOG.warning("message dropped: its sender is over the rate limit", extra={"kind": inbound.kind.value})
             return Admission.LIMITED
         try:  # in a thread: the write waits for the disk, and the server must keep answering meanwhile
-            await asyncio.to_thread(keep.add, inbound)  # False only for a message an earlier run kept
+            written = await asyncio.to_thread(keep.add, inbound)
         except ServiceError as error:
             per_maker.refund(inbound.maker_id)
             LOG.error("message deferred: it could not be stored", extra={"error": type(error).__name__})
             return Admission.BUSY
-        # Kept or not, it is not queued in this run (`taken` would have said so), so queue it now.
+        # Kept or not, it is not known to be queued in this run (`taken` would have said so), so queue it now. Kept
+        # already (not `written`): by an earlier run whose work found no room at the start, or so long ago that
+        # `taken` has forgotten it. A second run of it does nothing (the runtime's inbox claims each message once).
         if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
-            await asyncio.to_thread(forget, inbound.message_id)  # not taken after all: it is sent again
+            if written:  # not taken after all: it is sent again. One kept before may hold queued work: it stays
+                await asyncio.to_thread(forget, inbound.message_id)
             per_maker.refund(inbound.maker_id)  # it was not taken, so it must not count against her
             LOG.warning("message deferred: too much work is waiting")
             return Admission.BUSY
         taken.add(inbound.message_id)
+        if not written:  # kept as an earlier delivery brought it: from now on, as this one, the one queued
+            await asyncio.to_thread(renew, inbound)
         return Admission.TAKEN
 
     if settings.channel == "whatsapp":

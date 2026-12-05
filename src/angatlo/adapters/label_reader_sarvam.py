@@ -65,7 +65,7 @@ MAX_NESTING = 8  # levels of an annotation searched for confidences; the schema 
 FIRST_PAUSE, PAUSE_GROWTH, LONGEST_PAUSE = 1.0, 1.5, 5.0  # seconds between status checks
 SCHEMA_VERSION = "angatlo-label-1"  # in the idempotency key: a changed schema must be a new job
 MIN_CONFIDENCE = 0.6  # a part read less surely than this is unsure
-REPEAT_LIKENESS = 0.9  # an unsure list entry this alike to a sure one (difflib's ratio) is a copy of it
+MAX_LETTERS_APART = 2  # an unsure list entry this many letters left out or added from a sure one is a copy
 LISTS = frozenset(field.name for field in FIELDS if field.kind in ("texts", "additives"))
 _JOB_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _ANNOTATION_KEY = re.compile(r"([a-z_]+)(?:\[(\d{1,4})\])?(?:\.([a-z_]+))?")  # "batch", "additives[0].ins"
@@ -362,12 +362,22 @@ def _entry_text(entry: object) -> str:
 
 def _repeated(text: str, sure: list[str]) -> bool:
     """Whether a sure entry is a copy of this one: the same numbers (an INS number, a percentage) and the
-    words alike, give or take a letter or two."""
+    same words, give or take a letter or two left out or added ("Chilli" and "Chili"). A letter changed is
+    never a copy, since it can name another thing: "Sodium nitrite" is not "Sodium nitrate"."""
     if not text:
         return False
     numbers = _NUMBERS.findall(text)
-    alike = [entry for entry in sure if _NUMBERS.findall(entry) == numbers]
-    return text in alike or bool(difflib.get_close_matches(text, alike, n=1, cutoff=REPEAT_LIKENESS))
+    return any(_letters_apart(text, entry) <= MAX_LETTERS_APART
+               for entry in sure if _NUMBERS.findall(entry) == numbers)
+
+
+def _letters_apart(text: str, other: str) -> float:
+    """How many letters must be left out or added to make one entry the other; infinite if one must change."""
+    edits = difflib.SequenceMatcher(None, text, other, autojunk=False).get_opcodes()
+    if any(tag == "replace" for tag, *_ in edits):
+        return math.inf
+    return sum((end - start) + (other_end - other_start)
+               for tag, start, end, other_start, other_end in edits if tag != "equal")
 
 
 def zip_pages(photos: Sequence[Media]) -> bytes:

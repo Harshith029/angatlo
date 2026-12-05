@@ -39,6 +39,7 @@ from angatlo.runtime.ports import (
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 MAKER = "919800000001"
+CHECKED = {"fssai_verified": "yes", "fssai_checked": "20123456789012"}  # as the console closes her FSSAI check
 SAMBAR = LabelReading(food_name_front="Sambar Podi",
                       ingredients=("Coriander", "Red chilli", "Toor dal", "Chana dal", "Cumin", "Asafoetida"),
                       veg_mark="veg", address_prefix="Manufactured by",
@@ -112,7 +113,7 @@ def run_demo(world: FakeWorld) -> Phone:
 
 
 def finish_demo(world: FakeWorld, phone: Phone) -> None:
-    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     phone.tap(phone.last_buttons()[0])  # G1: approve the label she was sent
     phone.text("40")
     phone.tap("RB:yes")
@@ -138,7 +139,7 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert "not_understood" in said and "listing_passes" in said
     assert said[-2:] == ["submitted", "freshness"]
-    assert world.batches.kept == [(MAKER, case.case_id, "SP-261203-1", "2026-12-01", 120, case.label_hash)]
+    assert world.batches.kept == [(MAKER, case.case_id, "SP-261203-1530", "2026-12-01", 120, case.label_hash)]
     assert world.reader.calls == [("p2", "p3")]
     assert [h[1] for h in world.handoffs.opened] == ["verify_fssai"]
     assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
@@ -199,7 +200,7 @@ def test_a_confirmed_answer_leaves_no_read_back_waiting():
     reading her replies as a yes or no to a read-back that was long gone."""
     world = make_world()
     phone = run_demo(world)
-    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     phone.tap(phone.last_buttons()[0])  # G1: approve the label she was sent
     phone.text("40")
     phone.tap("RB:yes")
@@ -320,6 +321,23 @@ def test_label_reader_failing_twice_hands_over_to_a_helper():
     world.runtime.fire_timer(MAKER, "photos_settled")
     assert world.case(MAKER).stage == Stage.WAITING
     assert [h[1] for h in world.handoffs.opened] == ["unreadable_label"]
+    # CodeRabbit, 5 Dec: the guard charges each read before it runs, so a read that failed is metered too
+    assert world.meter.total("label_reader", "photos") == 2
+
+
+def test_photos_that_could_not_be_fetched_are_not_metered_as_read(monkeypatch):
+    def gone(media_id: str) -> Media:
+        raise TemporaryError("media expired")
+
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    monkeypatch.setattr(world.messenger, "fetch_media", gone)  # gone by the time it is read: nothing reached Sarvam
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    assert [h[1] for h in world.handoffs.opened] == ["unreadable_label"]
+    assert world.meter.total("label_reader", "photos") == 0
 
 
 def test_a_failed_whatsapp_send_does_not_lose_her_turn():
@@ -331,6 +349,18 @@ def test_a_failed_whatsapp_send_does_not_lose_her_turn():
     assert world.audit.rows[-1][1:] == ("say_failed", "welcome_consent")
 
 
+def test_the_translation_meter_counts_every_character_given_to_translation():
+    """CodeRabbit, 5 Dec: the meter took each reply's translated length, without its button titles, and nothing for a
+    reply that then failed to send, while Sarvam charges for every English text it is given (runtime/spend.py)."""
+    world = make_world()
+    run_demo(world)  # in Telugu: her words, each reply and its buttons go to translation
+    world.messenger.fail_sends_with = TemporaryError("WhatsApp: 503")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)  # its replies are translated, then not sent
+    assert world.audit.rows[-1][1] == "say_failed"
+    given = sum(len(text) for text, _, _ in world.translator.calls)
+    assert world.meter.total("sarvam_translate", "characters") == given > 0
+
+
 def test_nothing_is_written_or_spent_for_a_maker_this_channel_cannot_reach():
     """A WhatsApp maker while the web chat runs, say. Whatever moves her case on (here a café helper closing
     her task), no reply is translated, spoken or sent, so none costs anything; her timeline says why."""
@@ -339,7 +369,7 @@ def test_nothing_is_written_or_spent_for_a_maker_this_channel_cannot_reach():
     world.messenger.unreachable.add(MAKER)
     sent, translated, audited = len(world.messenger.outbox), len(world.translator.calls), len(world.audit.rows)
     spoken = world.meter.total("sarvam_tts", "characters")
-    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     assert world.case(MAKER).stage == Stage.LABEL_REVIEW  # her case moved on and her label was made...
     assert (len(world.messenger.outbox), len(world.translator.calls)) == (sent, translated)  # ...but not sent
     assert world.meter.total("sarvam_tts", "characters") == spoken
@@ -420,9 +450,9 @@ def test_after_she_says_no_nothing_she_sends_leaves_this_laptop():
 def test_a_helper_resolving_twice_does_not_reset_her_case():
     world = make_world()
     run_demo(world)
-    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     stage = world.case(MAKER).stage
-    world.runtime.resolve_handoff(MAKER, "verify_fssai", {"fssai_verified": "yes"})
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     assert world.case(MAKER).stage == stage == Stage.LABEL_REVIEW
 
 

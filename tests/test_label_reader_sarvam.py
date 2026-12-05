@@ -233,7 +233,9 @@ def test_an_entry_with_nothing_in_it_has_nothing_to_misread():
 
 
 @pytest.mark.parametrize("sure, unsure", [("Rice flour", "Wheat flour"),
-                                          ("Coriander", "Mixed spices (Cumin, Clove, Mustard)")])
+                                          ("Coriander", "Mixed spices (Cumin, Clove, Mustard)"),
+                                          ("Sodium nitrate", "Sodium nitrite"),  # CodeRabbit, 5 Dec: another additive
+                                          ("Potassium metabisulphite", "Potassium metabisulphate")])
 def test_an_unsure_list_entry_that_nothing_repeats_still_makes_the_list_unreadable(sure, unsure):
     reply = {"result": SAMBAR_REPLY | {"ingredients": [sure, unsure]},
              "annotations": {"ingredients": [note(1), note(0.286)]}}

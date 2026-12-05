@@ -104,7 +104,7 @@ def _made(now: datetime, since: date | None) -> str:
 
 
 def _about(read_jobs: int) -> str:
-    return (f"Each cost is at most what Sarvam charged: a voice note is priced as a 30-second one "
+    return (f"Each cost is an upper estimate of what Sarvam charged: a voice note is priced as a 30-second one "
             f"(Rs {price_of(VOICE_NOTES, 1, read_jobs)}), a label photo for every job a read may take "
             f"(Rs {price_of(PHOTOS, 1, read_jobs)}), and a message the bot had kept from before as if it were "
             "paid for again. A time runs from her first step to the first time the bot sent her that message. "

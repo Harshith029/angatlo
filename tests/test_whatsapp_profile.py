@@ -193,6 +193,14 @@ def test_meta_showing_something_else_is_reported(capsys):
     assert code == 1 and "Meta shows a different description" in out
 
 
+def test_a_picture_meta_took_but_does_not_show_is_reported(capsys):
+    """Review, 5 Dec (CodeRabbit): Meta took the upload yet showed no picture, and --apply said all was set."""
+    recorder = Recorder(*applied()[:5], *as_set(picture_url=""))
+    code, out = run(recorder, capsys)
+    assert code == 1 and "Meta shows no picture, though one was uploaded" in out
+    assert "Meta shows everything as it was set" not in out
+
+
 def test_an_upload_session_not_in_metas_form_is_never_followed():
     recorder = Recorder(ok({"id": APP_ID}), ok({"id": "https://elsewhere.example/upload"}))
     with pytest.raises(PermanentError, match="upload session"):

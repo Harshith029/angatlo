@@ -49,6 +49,16 @@ QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litre
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
 # An additive written into the ingredient list: an INS or E number, or a functional class (Reg 5(5)).
 _INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
+# What follows a number that is an amount, not an INS number: a decimal part, which no INS number has ("100.5"), or
+# a unit ("100 ppm", "1000 mg/kg", "250 g", "100 gm", "0.5 %"). A unit is a whole word: the "L" of "L-ascorbic acid"
+# is no litre.
+_AFTER_AMOUNT = re.compile(
+    r"\.\d|\s*(?:%|(?:per\s?cent|ppm|ppb|iu|(?:milli|micro|kilo)?gram(?:me)?s?|kilos?|kgs?|gms?|g|mgs?|mcg|µg|ug|"
+    r"(?:milli)?lit(?:re|er)s?|ltrs?|lt|ml|l)(?![\w-]))", re.IGNORECASE)
+# What stands before a number that is part of an amount: a figure and its decimal point, as the "0." of "0.211".
+_BEFORE_AMOUNT = re.compile(r"(?<=\d\.)")
+# What stands between the INS numbers of one additive: "322, 471", "322/471", "322 & 471", "322 and 471".
+INS_LIST_SEPARATOR = r"\s*(?:,|/|&|and)\s*"
 _CLASS_WORDS = (r"\b(?:preservatives?|colou?rs?|flavou?r enhancers?|acidity regulators?|antioxidants?|"
                 r"emulsifi(?:ers?|ying salts?)|stabili[sz]ers?|thickeners?|anti-?caking agents?|raising agents?|"
                 r"sweeteners?|gelling agents?|humectants?|glazing agents?|firming agents?|bulking agents?|"
@@ -243,21 +253,28 @@ def _unclassed_additives(reading: LabelReading) -> list[str]:
     for match in ADDITIVE_NAME.finditer(text):
         name = _plain(match.group(0))
         covered = any(re.search(rf"\b{re.escape(other)}\b", declared) for other in _OTHER_NAMES.get(name, (name,)))
-        if name not in found and not covered and not _declared_in_place(text, match.start()):
+        if name not in found and not covered and not declared_in_place(text, match.start()):
             found.append(name)
     return found
 
 
-def _declared_in_place(text: str, at: int) -> bool:
-    """Whether the additive named at text[at] has its class or number beside it: in its own entry,
-    as in "Sodium benzoate (INS 211)" or "Raising agent: sodium bicarbonate", or as the heading of
-    the bracket it sits in, as in "Thickener (Guar gum, Xanthan gum)". A compound ingredient's
-    heading, as in "Seasoning (Salt, Citric acid)", is not a class."""
+def declared_in_place(text: str, at: int, declaration: re.Pattern[str] = ADDITIVE_HINT) -> bool:
+    """Whether the additive named at text[at] has its declaration (by default, any class or number) beside it:
+    in its own entry, as in "Sodium benzoate (INS 211)" or "Raising agent: sodium bicarbonate", or as the
+    heading of the bracket it sits in, as in "Thickener (Guar gum, Xanthan gum)". Never one beside another
+    additive further on, and a compound ingredient's heading, as in "Seasoning (Salt, Citric acid)", is not a
+    class."""
     start, end = _entry(text, at)
-    if ADDITIVE_HINT.search(text[start:end]):
+    if declaration.search(text[start:end]):
         return True
     opener = _opening_bracket(text, at)
-    return opener >= 0 and bool(ADDITIVE_HINT.search(text[_entry(text, opener)[0]:opener]))
+    return opener >= 0 and bool(declaration.search(text[_entry(text, opener)[0]:opener]))
+
+
+def is_amount(text: str, start: int, end: int) -> bool:
+    """Whether the number at text[start:end] is an amount, not an INS number: it is the part of a decimal after its
+    point, as in "0.211", or a decimal part or a unit follows it, as in "100.5 ppm" or "Sugar (330 g)"."""
+    return _BEFORE_AMOUNT.match(text, start) is not None or _AFTER_AMOUNT.match(text, end) is not None
 
 
 def _entry(text: str, at: int) -> tuple[int, int]:

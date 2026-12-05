@@ -31,6 +31,8 @@ The dates are in `docs/tasks.md`.
 
 ## Run it
 
+The first time this version runs on a laptop where an older version of the bot has run, stop that bot and copy `%LOCALAPPDATA%\Angatlo\angatlo.db` somewhere safe first: the smoke test and the bot both upgrade that file, and an older bot then refuses it.
+
 The full steps are in `TEAM-SETUP.md`, section 10. In short, in PowerShell from this folder:
 
 ```powershell

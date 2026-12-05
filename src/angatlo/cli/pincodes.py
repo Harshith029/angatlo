@@ -98,8 +98,9 @@ def _client() -> httpx.Client:
 
 def fetch_records(http: httpx.Client, key: str,
                   sleep: Callable[[float], None] = time.sleep) -> tuple[list[Mapping[str, Any]], str]:
-    """Every record of the directory, page by page, and the date data.gov.in last updated it. Errors are the
-    ports' errors, whose messages carry the HTTP status and never the request, so never the key."""
+    """Every record of the directory, page by page, and the date data.gov.in last updated it. Pages that end
+    before the total data.gov.in gives are a directory cut short: that raises, so the kept file stays as it was.
+    Errors are the ports' errors, whose messages carry the HTTP status and never the request, so never the key."""
     records: list[Mapping[str, Any]] = []
     updated = ""
     for _ in range(MAX_PAGES):
@@ -112,6 +113,8 @@ def fetch_records(http: httpx.Client, key: str,
         records.extend(page)
         updated = str(body.get("updated_date") or updated)
         total = _count(body.get("total"))
+        if not page and total is not None and len(records) < total:
+            raise PermanentError(f"{SERVICE}: its pages ended at {len(records)} of the {total} records it gives.")
         if not page or (len(records) >= total if total is not None else len(page) < PAGE_SIZE):
             return records, updated
         if total is not None and math.ceil(total / len(page)) > MAX_PAGES:

@@ -41,7 +41,7 @@ SAMPLE_LISTING = MappingProxyType({
     "maker_name_address": "Savitri Home Masala, 7-3 Arundelpet 4th Line, Guntur 522002",
     "consumer_care": "9876543211", "fssai_number": "20123456789012",
     "ingredients": "Coriander, Red chilli, Toor dal, Chana dal, Cumin, Asafoetida",
-    "nutrition": "NA", "additives": "NA", "batch": "SP-261203-1", "veg_mark": "veg", "radius": "state",
+    "nutrition": "NA", "additives": "NA", "batch": "SP-261203-1530", "veg_mark": "veg", "radius": "state",
 })
 
 

@@ -89,6 +89,32 @@ def test_saving_again_replaces_her_profile(database, shops):
     assert shops.get(MAKER) == moved
 
 
+def test_her_shop_keeps_the_id_ondc_first_knew_it_by(database, shops):
+    """Review, 5 Dec (CodeRabbit): two helpers saving her first profile at once each made a new id, and the later
+    save replaced the one stored first, which a listing may already carry."""
+    case_id = with_case(database)
+    shops.save(MAKER, case_id, SAVED)
+    made_meanwhile = replace(SAVED, std_code="040", shop=replace(SAVED.shop, provider_id="made-meanwhile"))
+    assert shops.save(MAKER, case_id, made_meanwhile) is True
+    assert shops.get(MAKER) == replace(made_meanwhile, shop=SAVED.shop)  # all of the new save, under the first id
+
+
+def test_a_profile_damaged_past_reading_is_replaced_whole(tmp_path):
+    """No id can be read from it, so the helper's save stands as it came, with the id her form gave it."""
+    path = tmp_path / "angatlo.db"
+    database = Database(path)
+    try:
+        shops = SqliteShops(database, clock=lambda: NOW)
+        case_id = with_case(database)
+        shops.save(MAKER, case_id, SAVED)
+        raw_sql(path, "UPDATE shops SET body = '{\"v\": 1}'")
+        fresh = replace(SAVED, shop=replace(SAVED.shop, provider_id="a-new-id"))
+        assert shops.save(MAKER, case_id, fresh) is True
+        assert shops.get(MAKER) == fresh
+    finally:
+        database.close()
+
+
 def test_every_field_of_her_shop_is_stored():
     """Guards the round trip: a field added to the shop or its parts must be stored too."""
     stored = json.loads(encode_profile(SAVED))

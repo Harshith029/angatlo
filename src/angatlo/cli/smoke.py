@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import io
 import logging
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -56,6 +57,8 @@ TO_TRANSLATE = "Your new label is ready to print."
 TO_SPEAK = FIRST_MESSAGES[TELUGU]  # what a Telugu maker's first message says
 FSSAI_NUMBER = "20123456789012"  # the tests' own number, in the 14-digit form FSSAI gives
 NET_QUANTITY = "200 g"
+# NET_QUANTITY read as its own number, spaced or not, in any case: "Net Wt. 200g" is right, "1200 g" is not
+NET_QUANTITY_READ = re.compile(r"(?<![\d,])" + r"\s*".join(map(re.escape, NET_QUANTITY.split())), re.IGNORECASE)
 LABEL_SIZE = (1300, 1200)  # pixels, as large and clear as a good phone photo
 MARGIN, LINE_HEIGHT, TEXT_SIZE = 60, 100, 44
 OK, FAILED, SKIPPED = "ok", "FAILED", "skipped"
@@ -201,11 +204,12 @@ def _read(reader: GuardedReader, drawn_at: datetime) -> Outcome[None]:
 
 
 def misread(reading: LabelReading) -> list[str]:
-    """What the reader got wrong of the two lines checked: the FSSAI number, read exactly, and the net quantity."""
+    """What the reader got wrong of the two lines checked: the FSSAI number, read exactly, and the net quantity
+    (NET_QUANTITY_READ)."""
     wrong = []
     if "".join(reading.fssai_number.split()) != FSSAI_NUMBER:
         wrong.append(f"FSSAI number read as {reading.fssai_number!r}, not {FSSAI_NUMBER!r}")
-    if "".join(NET_QUANTITY.split()) not in "".join(reading.net_quantity.split()):
+    if not NET_QUANTITY_READ.search(reading.net_quantity):
         wrong.append(f"net quantity read as {reading.net_quantity!r}, not {NET_QUANTITY!r}")
     return wrong
 

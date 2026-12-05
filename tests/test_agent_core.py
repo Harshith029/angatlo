@@ -36,6 +36,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
+from angatlo.agent.planner import readback_tag
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Stage, without_facts
 from angatlo.models import LabelReading
@@ -214,13 +215,21 @@ def test_she_is_told_the_batch_number_made_for_her():
     """Live test, 1 Dec: "New batch" moved on to the next question without saying the number it made."""
     _, commands = run(asked_for_batch(), ButtonIn("A:q_batch:new"))
     told = next(c for c in commands if isinstance(c, Say) and c.message == "batch_made")
-    assert told.params["batch"] == "SP-261203-1"
+    assert told.params["batch"] == "SP-261203-1530"  # 10:00 UTC is 3:30 pm in India
 
 
 def test_a_batch_made_after_midnight_in_india_carries_indias_date():
     """At 1:30 am in India on 4 Dec it is still 3 Dec in UTC, the bot's clock."""
     result = step(asked_for_batch(), ButtonIn("A:q_batch:new"), datetime(2026, 12, 3, 20, 0, tzinfo=UTC))
-    assert result.case.fact("batch") == "SP-261204-1"
+    assert result.case.fact("batch") == "SP-261204-0130"
+
+
+def test_two_lots_started_on_one_day_get_their_own_batch_numbers():
+    """CodeRabbit, 5 Dec: each new batch of a day was numbered "-1", so a second lot made that day took the first
+    one's place in her batch log, with its packing date and shelf life."""
+    morning = step(asked_for_batch(), ButtonIn("A:q_batch:new"), datetime(2026, 12, 3, 4, 0, tzinfo=UTC))
+    evening = step(asked_for_batch(), ButtonIn("A:q_batch:new"), datetime(2026, 12, 3, 12, 15, tzinfo=UTC))
+    assert (morning.case.fact("batch"), evening.case.fact("batch")) == ("SP-261203-0930", "SP-261203-1745")
 
 
 def test_a_typed_answer_is_not_read_back_as_heard():
@@ -331,6 +340,20 @@ def test_a_yes_with_nothing_to_confirm_is_not_understood():
     assert said(commands) == ["not_understood", "ask_fssai"]
 
 
+def test_correct_on_an_older_read_back_never_confirms_the_answer_waiting_now():
+    """CodeRabbit, 5 Dec: Correct on an earlier read-back confirmed the answer waiting for its own read-back, which
+    she may never have seen read back (a misheard voice note, say). Now it repeats the read-back waiting."""
+    case, commands = run(read_and_categorised(), answer("20123456789012"))
+    older_correct, older_change = last_buttons(commands)
+    case, _ = run(case, ButtonIn(older_correct), answer("9876543210"))
+    case, commands = run(case, ButtonIn(older_correct))
+    assert ("consumer_care" in case.facts, case.proposed, said(commands)) == (False, "9876543210", ["readback"])
+    case, _ = run(case, ButtonIn(older_change))  # nor does an older Change drop the answer waiting
+    assert ("consumer_care" in case.facts, case.proposed, case.pending) == (False, "9876543210", "q_care")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    assert case.facts["consumer_care"].value == "9876543210"
+
+
 def test_a_reply_not_understood_at_a_read_back_repeats_the_read_back():
     """Live run, 4 Dec: after "Sorry, I did not catch that" she was asked for her FSSAI number again, while the
     number she had given still waited for her yes."""
@@ -341,6 +364,8 @@ def test_a_reply_not_understood_at_a_read_back_repeats_the_read_back():
 # Her label as the reader read it in the live run of 4 Dec: all 14 digits of her FSSAI number, but no FSSAI logo.
 LABELLED = replace(SAMBAR, fssai_number="10015022003936")
 CHECKED_LABEL_NUMBER = HelperResolved("verify_fssai", {"fssai_checked": "10015022003936", "fssai_verified": "yes"})
+# A helper's check of the number she gave, closed as the console closes it: with the number checked.
+CHECKED_GIVEN_NUMBER = HelperResolved("verify_fssai", {"fssai_checked": "20123456789012", "fssai_verified": "yes"})
 
 
 def labelled():
@@ -355,7 +380,8 @@ def test_the_fssai_number_her_label_shows_is_offered_for_her_yes_not_asked_for_a
     offer = [c for c in commands if isinstance(c, Say)][-1]
     assert (offer.message, dict(offer.params), case.proposed) == (
         "fssai_on_label", {"number": "10015022003936"}, "10015022003936")
-    assert [b.id for b in offer.buttons] == ["RB:yes", "RB:no"]
+    tag = readback_tag("q_fssai", "10015022003936")
+    assert [b.id for b in offer.buttons] == [f"RB:yes:{tag}", f"RB:no:{tag}"]
     case, _ = run(case, TextIn(text="Yes", confirms=True))
     assert case.facts["fssai_number"].value == "10015022003936" and merge(case).fssai_logo
 
@@ -389,6 +415,17 @@ def test_the_number_she_confirmed_is_checked_once():
     assert case.facts["fssai_verified"].value == "yes"
 
 
+def test_a_check_closed_without_the_number_it_checked_is_done_again():
+    """CodeRabbit, 5 Dec: a check closed before 4 Dec has no checked number, so it cannot vouch for the number her
+    label prints now; a number she changed after it would have gone onto her label unchecked."""
+    case, _ = run(labelled()[0], ButtonIn("RB:yes"))
+    closed_before_4_dec = HelperResolved("verify_fssai", {"fssai_verified": "yes"})
+    case, commands = run(case, closed_before_4_dec, answer("9876543211"), ButtonIn("RB:yes"))
+    opened = [(c.kind, dict(c.detail)) for c in commands if isinstance(c, OpenHandoff)]
+    assert opened == [("verify_fssai", {"number": "10015022003936"})]
+    assert "fssai_verified" not in case.facts and "verify_fssai" in case.open_handoffs
+
+
 def test_three_misheard_answers_hand_over_to_a_helper():
     misheard = TextIn(text="hmm", answer=None)
     case, commands = run(read_and_categorised(), misheard, misheard, misheard)
@@ -418,7 +455,7 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     assert case.stage == Stage.WAITING
     assert any(isinstance(c, OpenHandoff) and c.kind == "verify_fssai" for c in commands) or \
         "verify_fssai" in case.open_handoffs
-    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
     assert case.stage == Stage.RENDERING
     assert any(isinstance(c, RenderLabel) for c in commands)
 
@@ -433,7 +470,7 @@ def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_c
     case, commands = run(case, ButtonIn("A:q_nutrition:have"))
     assert case.open_handoffs == frozenset({"verify_fssai", "nutrition_report"})
 
-    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
     assert (case.stage, case.pending, said(commands)) == (Stage.WAITING, None, ["waiting"])
 
     values = "Per 100 g: Energy=250 kcal; Protein=2.5 g; Carbohydrate=10 g; Total sugars=1 g; Total fat=22 g"
@@ -443,7 +480,7 @@ def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_c
 
 def _rendered():
     case, _ = _through_label_questions()
-    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_verified": "yes"}))
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
     render = next(c for c in commands if isinstance(c, RenderLabel))
     return run(case, Rendered(render.label_hash, "png1", "pdf1"))
 
@@ -473,7 +510,7 @@ def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_lif
     case, commands = _rendered()
     _, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert [c for c in commands if isinstance(c, RecordBatch)] == [
-        RecordBatch("SP-261203-1", "2026-12-01", 120, case.label_hash or "")]
+        RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")]
 
 
 def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
@@ -522,7 +559,7 @@ def test_once_her_listing_is_saved_she_is_told_until_when_her_batch_may_be_sold_
     30% of the shelf life (36 days) or 45 days still left when it reaches the buyer: 36 days before is 23 Feb."""
     _, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
     [told] = [c for c in commands if isinstance(c, Say) and c.message == "freshness"]
-    assert dict(told.params) == {"batch": "SP-261203-1", "use_by": "31/03/2027", "online_by": "23/02/2027"}
+    assert dict(told.params) == {"batch": "SP-261203-1530", "use_by": "31/03/2027", "online_by": "23/02/2027"}
 
 
 def test_without_the_packing_date_she_gave_she_is_told_only_that_her_listing_is_saved():
@@ -670,7 +707,7 @@ def test_saying_new_for_the_batch_counts_as_the_new_batch_button():
     case, _ = confirmed(case, "9876543210")
     assert case.pending == "q_batch"
     case, _ = run(case, TextIn(text="new one", answer="new"))
-    assert case.fact("batch") == "SP-261203-1"
+    assert case.fact("batch") == "SP-261203-1530"
 
 
 def test_delete_asks_first_then_purges():

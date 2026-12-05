@@ -5,7 +5,8 @@ import threading
 
 import pytest
 
-from angatlo.intake import Budget, KeyedWorker, RateLimit, RecentIds, SlowBody, read_capped
+from angatlo.intake import Budget, KeyedWorker, OneAtATime, RateLimit, RecentIds, SlowBody, read_capped
+from angatlo.runtime.ports import TemporaryError
 
 WAIT = 5.0  # seconds; generous so a slow CI machine never fails these, while a real hang still ends
 
@@ -107,11 +108,36 @@ def test_a_file_bigger_than_what_is_left_takes_nothing():
 def test_an_amount_given_back_can_be_taken_again():
     """A message refused by a later check, or one the bot did not take, gives back what it took."""
     budget = Budget(limit=100, window=60, clock=Clock())
-    assert budget.take("a", 60) and budget.take("a", 40)
-    budget.give_back("a", 60)
-    assert budget.take("a", 60) and not budget.take("a", 1)
-    budget.give_back("b", 10)  # nothing was taken there: nothing changes
-    assert budget.take("b", 100)
+    sixty = budget.take("a", 60)
+    assert sixty is not None and budget.take("a", 40) is not None
+    budget.give_back(sixty)
+    assert budget.take("a", 60) is not None and budget.take("a", 1) is None
+    budget.give_back(sixty)  # given back already: nothing changes
+    assert budget.take("a", 1) is None
+
+
+def test_giving_back_returns_what_that_request_took_and_never_a_later_ones():
+    """CodeRabbit, 5 Dec: give_back took the newest entry of the same size. A at 0 s and B at 1 s took 5 each, and
+    giving back A's freed B's instead, so the address's hour ran out a second early, again and again."""
+    clock = Clock()
+    budget = Budget(limit=10, window=60, clock=clock)
+    first = budget.take("a", 5)
+    clock.now = 1.0
+    assert budget.take("a", 5) is not None
+    clock.now = 2.0
+    budget.give_back(first)
+    clock.now = 60.5  # A's would have run out by now; B's runs until 61 s
+    assert budget.take("a", 5) is not None and budget.take("a", 1) is None
+
+
+def test_what_ran_out_before_it_was_given_back_changes_nothing():
+    clock = Clock()
+    budget = Budget(limit=10, window=60, clock=clock)
+    old = budget.take("a", 10)
+    clock.now = 61.0
+    assert budget.take("a", 10) is not None
+    budget.give_back(old)  # its hour is over: the new one is still counted
+    assert budget.take("a", 1) is None
 
 
 def test_idle_addresses_are_forgotten_once_many_are_tracked(monkeypatch):
@@ -130,6 +156,42 @@ def test_recent_ids_remember_the_newest_and_forget_the_oldest():
     for message_id in ("a", "b", "b", "c"):
         recent.add(message_id)
     assert [recent.seen(message_id) for message_id in ("a", "b", "c")] == [False, True, True]
+
+
+def test_one_message_is_admitted_by_one_delivery_at_a_time_and_others_do_not_wait():
+    turns, order = OneAtATime(), []
+
+    async def deliver(message_id: str, name: str, stay: asyncio.Event) -> None:
+        async with turns.turn(message_id):
+            order.append(f"{name} in")
+            await stay.wait()
+            order.append(f"{name} out")
+
+    async def run() -> None:
+        held, free = asyncio.Event(), asyncio.Event()
+        free.set()
+        first = asyncio.create_task(deliver("m1", "first", held))
+        second = asyncio.create_task(deliver("m1", "second", free))
+        await asyncio.create_task(deliver("m2", "other", free))  # another message never waits for m1
+        assert order == ["first in", "other in", "other out"]  # the second delivery of m1 waits its turn
+        held.set()
+        await asyncio.wait_for(asyncio.gather(first, second), WAIT)
+
+    asyncio.run(run())
+    assert order == ["first in", "other in", "other out", "first out", "second in", "second out"]
+    assert len(turns) == 0  # nothing is left behind once every turn has ended
+
+
+def test_a_turn_that_ends_in_an_error_leaves_nothing_behind():
+    turns = OneAtATime()
+
+    async def fail() -> None:
+        async with turns.turn("m1"):
+            raise TemporaryError("the journal could not be written")
+
+    with pytest.raises(TemporaryError):
+        asyncio.run(fail())
+    assert len(turns) == 0
 
 
 def test_one_makers_messages_run_in_the_order_they_came():

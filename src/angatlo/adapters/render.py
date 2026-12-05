@@ -36,13 +36,24 @@ ASSET_PREFIX = f"{ASSET_ORIGIN}/assets/"
 LABEL_URL, SHEET_URL = f"{ASSET_ORIGIN}/pages/label.html", f"{ASSET_ORIGIN}/pages/sheet.html"
 CONTENT_TYPES = {".ttf": "font/ttf", ".png": "image/png"}
 REFUSED_KEPT = 50
-LOAD_FONTS = """async () => {
+FONT_WAIT_MS = 10_000  # a font still loading after this counts as not loaded, so one stuck load never holds Edge
+LOAD_FONTS = """async waitMs => {
   const faces = [...document.fonts];
-  await Promise.allSettled(faces.map(face => face.load()));
+  const waited = new Promise(done => setTimeout(done, waitMs));
+  await Promise.race([Promise.allSettled(faces.map(face => face.load())), waited]);
   return faces.filter(face => face.status !== "loaded").map(face => face.family);
 }"""
 OVERFLOWS = """() => [...document.querySelectorAll(".label")].some(
   label => label.scrollHeight > label.clientHeight + 1 || label.scrollWidth > label.clientWidth + 1)"""
+
+
+def run_in_page(page: Any, script: str, arg: Any = None, timeout_ms: float = PAGE_TIMEOUT_MS) -> Any:
+    """What a script (a function, maybe async) returns in the page, or Playwright's TimeoutError after timeout_ms,
+    even if the page has stopped answering. page.evaluate has no time limit, so one page stuck in it would hold
+    the drawer for good; wait_for_function's limit is kept by Playwright, outside the page. The answer is wrapped,
+    as wait_for_function waits for a truthy one."""
+    answer = page.wait_for_function(f"async arg => ({{ value: await ({script})(arg) }})", arg=arg, timeout=timeout_ms)
+    return answer.json_value()["value"]
 
 
 def css_px(mm: float) -> int:
@@ -160,8 +171,13 @@ class EdgeLabelDrawer:
         return None
 
     def _launch(self, playwright: Any, playwright_error: type[Exception]) -> Any:
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout  # there for sure: _work imported Playwright
+
         try:
             browser = playwright.chromium.launch(channel=self._channel, headless=True)
+        except PlaywrightTimeout as error:  # Edge is there but was slow, as on a busy laptop: worth trying again
+            LOG.warning("Edge was slow to start for labels", extra={"error": type(error).__name__})
+            raise TemporaryError("render: Edge was slow to start") from error
         except playwright_error as error:
             LOG.warning("Edge could not start for labels", extra={"error": type(error).__name__})
             raise PermanentError(f"render: Edge could not start ({type(error).__name__}); "
@@ -187,10 +203,10 @@ class EdgeLabelDrawer:
     def _open(page: Any, url: str) -> None:
         """Load one of the job's pages and check it: every bundled font loaded, and every label fits."""
         page.goto(url, wait_until="load")
-        failed = page.evaluate(LOAD_FONTS)
+        failed = run_in_page(page, LOAD_FONTS, FONT_WAIT_MS)
         if failed:
             raise PermanentError(f"render: the bundled fonts did not load ({', '.join(sorted(set(failed)))})")
-        if page.evaluate(OVERFLOWS):
+        if run_in_page(page, OVERFLOWS):
             raise PermanentError("render: her label does not fit on A6")
 
     def _serve(self, route: Any, job: _Job) -> None:

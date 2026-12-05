@@ -171,11 +171,13 @@ class Phone:
         self._sent(self.client.post("/chat/text", json={"id": self._next(), "text": text}, headers=FROM_THE_PAGE))
 
     def tap(self, button: str) -> None:
-        """She taps one of the buttons in her chat; the page sends its id and the title she saw."""
+        """She taps the newest button in her chat that this names ("RB:yes" names each read-back's Correct, whose
+        id ends in the answer it reads back); the page sends its id and the title she saw."""
         titles = {shown["id"]: shown["title"] for line in self.lines() for shown in line["buttons"]}
-        assert button in titles, f"no {button} button in her chat"
-        self._sent(self.client.post("/chat/button", json={"id": self._next(), "button": button,
-                                                          "title": titles[button]}, headers=FROM_THE_PAGE))
+        named = [shown for shown in titles if shown == button or shown.startswith(f"{button}:")]
+        assert named, f"no {button} button in her chat"
+        self._sent(self.client.post("/chat/button", json={"id": self._next(), "button": named[-1],
+                                                          "title": titles[named[-1]]}, headers=FROM_THE_PAGE))
 
     def upload(self, route: str, data: bytes) -> httpx.Response:
         return self.client.post(route, content=data, headers=FROM_THE_PAGE | {

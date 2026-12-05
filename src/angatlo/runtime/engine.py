@@ -309,13 +309,14 @@ class Runtime:
                 self._s.audit.record(case.case_id, "say_unreachable", say.message)
             return False
         composed = compose(say, case.language, self._s.translator, web=case.maker_id.startswith(WEB_MAKER))
+        if composed.translated_characters:  # paid for whether or not the message then goes out
+            self._s.meter.record(case.case_id, "sarvam_translate", "characters", composed.translated_characters)
         if composed.buttons:
             sent = self._quietly("send", lambda: self._s.messenger.send_buttons(case.maker_id, composed.body,
                                                                                composed.buttons))
         else:
             sent = self._quietly("send", lambda: self._s.messenger.send_text(case.maker_id, composed.body))
         if sent and not is_english(case.language):
-            self._s.meter.record(case.case_id, "sarvam_translate", "characters", len(composed.body))
             self._quietly("voice", lambda: self._speak(case, composed.body))
         if audit:
             self._s.audit.record(case.case_id, "say" if sent else "say_failed", say.message)
@@ -338,13 +339,18 @@ class Runtime:
                 case.maker_id, self._s.renderer.load(case.maker_id, m)))
 
     def _read(self, case: Case, command: ReadLabel) -> Event:
+        """Her label, read from her photos; on a failure the core reads again once, then hands it to a helper.
+        A read is metered before it runs, as the spend guard charges it then: one that fails may still be paid
+        for, and the figures err high (runtime/costs.py). Photos that could not be fetched reached no one."""
         try:
-            reading = self._s.reader.read([self._s.messenger.fetch_media(m) for m in command.photo_ids])
-        except ServiceError as error:  # the core reads again once, then hands it to a helper
-            LOG.warning("label read failed", extra={"error": type(error).__name__, "photos": len(command.photo_ids)})
-            return ReadFailed(type(error).__name__)
-        self._s.meter.record(case.case_id, "label_reader", "photos", len(command.photo_ids))
-        return LabelRead(reading)
+            photos = [self._s.messenger.fetch_media(m) for m in command.photo_ids]
+        except ServiceError as error:
+            return _read_failed(error, len(command.photo_ids))
+        self._s.meter.record(case.case_id, "label_reader", "photos", len(photos))
+        try:
+            return LabelRead(self._s.reader.read(photos))
+        except ServiceError as error:
+            return _read_failed(error, len(photos))
 
     def _render(self, case: Case, command: RenderLabel) -> Event:
         try:
@@ -368,6 +374,11 @@ class Runtime:
         except ServiceError as error:  # the core hands her listing to a café helper
             LOG.warning("listing submit failed", extra={"error": type(error).__name__})
             return SubmitFailed(type(error).__name__)
+
+
+def _read_failed(error: ServiceError, photos: int) -> ReadFailed:
+    LOG.warning("label read failed", extra={"error": type(error).__name__, "photos": photos})
+    return ReadFailed(type(error).__name__)
 
 
 def _where(error: BaseException) -> str:

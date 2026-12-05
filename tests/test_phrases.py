@@ -20,10 +20,11 @@ KANNADA_VEG = "ಇದು ಸಸ್ಯಾಹಾರಿ ಆಹಾರವೇ?"  # "Is
 class FakeSarvam:
     """Translates by tagging the text with the language, speaks it as bytes, and notes every paid call."""
 
-    def __init__(self, translation=lambda text, target: f"[{target}] {text}") -> None:
+    def __init__(self, translation=lambda text, target: f"[{target}] {text}", voice_type: str = "audio/mpeg") -> None:
         self.translations: list[tuple[str, str]] = []
         self.voices: list[tuple[str, str]] = []
         self._translation = translation
+        self._voice_type = voice_type
 
     def translate(self, text: str, source: str, target: str) -> str:
         if source == target:
@@ -33,7 +34,7 @@ class FakeSarvam:
 
     def speak(self, text: str, language: str) -> Media:
         self.voices.append((text, language))
-        return Media("", "audio/mpeg", f"{language}:{text}".encode())
+        return Media("", self._voice_type, f"{language}:{text}".encode())
 
     def transcribe(self, audio: Media):
         raise AssertionError("not used here")
@@ -94,6 +95,29 @@ def test_its_voice_note_is_made_once_for_each_language_and_voice(database):
     assert sarvam.voices == [(words, "kn-IN")]
     kept_with(database, sarvam, voice="bulbul:v3/priya/opus").speak(words, "kn-IN")  # WhatsApp's voice: made anew
     assert len(sarvam.voices) == 2
+
+
+def test_an_mp3_made_when_opus_was_asked_for_is_not_kept_under_the_opus_voice(database):
+    """CodeRabbit, 5 Dec: Sarvam's opus can fall back to mp3 (adapters/sarvam.py). Kept under the opus voice, that mp3
+    would go out in place of WhatsApp's voice note in every chat after, even once opus worked again."""
+    sarvam = FakeSarvam()  # speaks mp3 only, as Sarvam does once its opus has failed
+    kept = kept_with(database, sarvam, voice="bulbul:v3/priya/opus")
+    words = kept.translate(MESSAGES["ask_veg"], "en-IN", "kn-IN")
+    assert kept.speak(words, "kn-IN").mime_type == "audio/mpeg"  # she still hears it
+    kept.speak(words, "kn-IN")
+    assert len(sarvam.voices) == 2 and count(database, "phrase_voices") == 0
+
+
+def test_an_mp3_kept_under_the_opus_voice_before_that_check_is_made_again_in_opus_and_replaced(database):
+    """CodeRabbit on #8, 5 Dec: a voice note kept before the check above may be an mp3 under the opus voice, and it
+    was still sent in every chat. It now counts as not kept: opus is made once more and takes its place."""
+    opus, sarvam = "bulbul:v3/priya/opus", FakeSarvam(voice_type="audio/ogg")  # Sarvam's opus works again
+    kept, store = kept_with(database, sarvam, voice=opus), SqlitePhrases(database)
+    words = kept.translate(MESSAGES["ask_veg"], "en-IN", "kn-IN")
+    store.keep_voice(words, "kn-IN", opus, Media("", "audio/mpeg", b"an mp3 kept before 5 Dec"))
+    assert kept.speak(words, "kn-IN").mime_type == kept.speak(words, "kn-IN").mime_type == "audio/ogg"
+    assert len(sarvam.voices) == 1  # made once, then kept in the old one's place
+    assert store.voice(words, "kn-IN", opus).mime_type == "audio/ogg" and count(database, "phrase_voices") == 1
 
 
 def test_kept_phrases_outlast_a_restart(tmp_path):

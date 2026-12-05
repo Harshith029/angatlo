@@ -1,6 +1,7 @@
 """Her corrected label as HTML: everything she approved at G1, sized as the labelling laws require."""
 import re
 from dataclasses import replace
+from html import escape
 
 import pytest
 
@@ -147,7 +148,9 @@ def test_her_copied_nutrition_table_is_printed_as_a_table():
     "Nutrition | Per 100 g | Per Serve | Energy (kcal) | 200 | Protein (g) | 3.4 | 0.5",  # a cell is missing
     "Nutrition | Per 100 g | Energy (kcal) | * | Protein (g) | 3.4",  # no value per 100 g
     "Energy 320 kcal, Protein 12 g, per 100 g",  # not a table at all
-], ids=["no-per-100", "missing-cell", "starred-per-100", "plain-text"])
+    "Nutrition | Per 100 g | Energy (kcal) | 200 | Protein (g) | 5 | Vitamin A (IU) | 100",  # a row it cannot read
+    "Nutrition | Per 100 g | Energy (kcal) | 200 | Protein (g) | 1,5 | Fat (g) | 3",  # a comma that is no thousands
+], ids=["no-per-100", "missing-cell", "starred-per-100", "plain-text", "unknown-unit", "decimal-comma"])
 def test_nutrition_text_that_is_not_a_clear_table_is_printed_as_she_approved_it(approved):
     assert nutrition_table(approved) is None
     assert approved in text_of(label(replace(READING, nutrition_text=approved)))
@@ -166,6 +169,75 @@ def test_an_additive_already_named_in_her_ingredients_is_not_listed_twice():
     words = text_of(label(reading))
     assert words.lower().count("guar gum") == 1
     assert "Ingredients: Rice flour, Thickener (Guar gum), Preservative (INS 211)" in words
+
+
+def test_a_value_written_with_thousands_commas_is_kept_whole():
+    """CodeRabbit, 5 Dec: "1,200" was read as "1"."""
+    table = nutrition_table("Nutrition | Per 100 g | Energy (kcal) | 1,200 | Sodium (mg) | 1,050.5")
+    assert table.rows == (("Energy (kcal)", "1,200"), ("Sodium (mg)", "1,050.5"))
+
+
+def test_an_additive_her_ingredients_name_without_its_class_gets_its_class_in_place():
+    """CodeRabbit, 5 Dec: an additive her ingredients named alone was printed with no class (Reg 5(5))."""
+    reading = replace(READING, ingredients=("Mango", "Salt", "Sodium benzoate"),
+                      ingredients_text="Mango, Salt, Sodium benzoate",
+                      additives=(Additive("Preservative", "sodium benzoate", "211"),))
+    words = text_of(label(reading))
+    assert "Ingredients: Mango, Salt, Preservative (Sodium benzoate)" in words
+    assert words.lower().count("sodium benzoate") == 1
+
+
+def test_an_additive_number_in_her_ingredients_text_gets_its_class_in_place():
+    reading = replace(READING, ingredients=(), ingredients_text="Mango, salt, INS 211, oil",
+                      additives=(Additive("Preservative", "", "211"),))
+    assert "Ingredients: Mango, salt, Preservative (INS 211), oil" in text_of(label(reading))
+
+
+@pytest.mark.parametrize(("text", "additive", "printed"), [
+    ("Mango, Preservative (potassium sorbate), sodium benzoate", Additive("Preservative", "sodium benzoate", ""),
+     "Mango, Preservative (potassium sorbate), Preservative (sodium benzoate)"),  # another's class is not its own
+    ("Mango, Preservatives (INS 211, INS 202)", Additive("Preservative", "", "211"),
+     "Mango, Preservatives (INS 211, INS 202)"),  # the heading of its bracket declares it
+    ("Oil, Emulsifiers and stabilisers (INS 322, 471)", Additive("Emulsifier", "", "322, 471"),
+     "Oil, Emulsifiers and stabilisers (INS 322, 471)"),
+], ids=["class-of-another", "plural-heading", "joint-heading"])
+def test_an_additive_is_classed_by_its_own_declaration_not_by_another_one_in_her_text(text, additive, printed):
+    """CodeRabbit on #8, 5 Dec: with no ingredient list, her whole text is one entry, and the class of another
+    additive anywhere in it kept this one from getting its own."""
+    reading = replace(READING, ingredients=(), ingredients_text=text, additives=(additive,))
+    assert f"Ingredients: {printed}" in text_of(label(reading))
+
+
+@pytest.mark.parametrize(("ingredients", "additive", "printed"), [
+    (("Sugar (330 g)", "citric acid"), Additive("Acidity regulator", "citric acid", "330"),
+     "Sugar (330 g), Acidity regulator (citric acid)"),  # found by its name, not by an amount with its number
+    (("Sugar (330 g)", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Sugar (330 g), Salt, Acidity regulator (INS 330)"),  # only an amount has its number: it is added at the end
+    (("Mango", "330", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Mango, Acidity regulator (330), Salt"),  # a bare INS number still names it
+    (("Sugar (330.5 g)", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Sugar (330.5 g), Salt, Acidity regulator (INS 330)"),  # nor does a decimal amount (CodeRabbit on #8)
+    (("Sugar (0.330)", "Salt"), Additive("Acidity regulator", "", "330"),
+     "Sugar (0.330), Salt, Acidity regulator (INS 330)"),  # nor the part of a decimal (CodeRabbit's re-check)
+    (("Sugar", "5.E330"), Additive("Acidity regulator", "", "330"),
+     "Sugar, 5.Acidity regulator (E330)"),  # a marked number is one even right after "5.", as her answer reads it
+], ids=["name-over-amount", "only-an-amount", "bare-number", "decimal-amount", "decimal-part", "marked-after-a-point"])
+def test_an_amount_in_her_ingredients_is_never_taken_for_an_additive_number(ingredients, additive, printed):
+    """CodeRabbit on #8, 5 Dec: "Sugar (330 g)" was taken for citric acid's INS 330, and her label printed
+    "Sugar (Acidity regulator (330) g)"."""
+    reading = replace(READING, ingredients=ingredients, ingredients_text=", ".join(ingredients),
+                      additives=(additive,))
+    assert f"Ingredients: {printed}" in text_of(label(reading))
+
+
+@pytest.mark.parametrize("written", ["INS 322,E471", "INS 322, E471", "E322 & E471", "322/471", "INS 322 and INS 471"])
+def test_an_additives_numbers_are_found_in_her_ingredients_however_she_listed_them(written):
+    """CodeRabbit on #8, 5 Dec: "Emulsifier (INS 322,E471)" is read as the numbers "322, 471", which were then
+    looked for written just so, and her label printed the emulsifier a second time at the end."""
+    reading = replace(READING, ingredients=("Oil", f"Emulsifier ({written})"),
+                      ingredients_text=f"Oil, Emulsifier ({written})", additives=(Additive("Emulsifier", "", "322, 471"),))
+    words = text_of(label(reading))  # her label's words as its page has them: "&" is "&amp;"
+    assert f"Ingredients: Oil, Emulsifier ({escape(written)})" in words and words.count("Emulsifier") == 1
 
 
 @pytest.mark.parametrize(("number", "word"), [("10012011000123", "Lic. No."), ("20123456789012", "Reg. No.")])

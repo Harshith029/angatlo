@@ -40,7 +40,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.hashing import short
-from angatlo.agent.india_time import india_date
+from angatlo.agent.india_time import india_time
 from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
     CHECKED_NUMBER,
@@ -58,6 +58,8 @@ from angatlo.agent.planner import (
     printed_answer,
     printed_say,
     question_say,
+    readback_buttons,
+    readback_tag,
     submit_key,
     summary_counts,
 )
@@ -217,7 +219,7 @@ def _photos(case: Case, event: Event, now: datetime, policy: Policy) -> StepResu
 def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     if isinstance(event, LabelRead):
         read = replace(case, reading=event.reading if case.reading is None else
-                       combine_readings(case.reading, event.reading))  # a retake's photos settle only their parts
+                       combine_readings(case.reading, event.reading))  # a retake fills only what was unreadable
         planned = advance(read, policy)
         return StepResult(planned.case, (Say("summary", MappingProxyType(summary_counts(read))), *planned.commands))
     if isinstance(event, ReadFailed):
@@ -235,8 +237,7 @@ def _readback(question: Question, value: str) -> Say:
             shown = date.fromisoformat(value).strftime("%d/%m/%Y")
     elif question.field in READBACK_UNITS:
         shown = READBACK_UNITS[question.field].format(_indian_grouping(shown))
-    buttons = (Button("RB:yes", "btn_correct"), Button("RB:no", "btn_change"))
-    return Say("readback", MappingProxyType({"value": shown}), buttons)
+    return Say("readback", MappingProxyType({"value": shown}), readback_buttons(question.id, value))
 
 
 def _waiting_readback(case: Case, question: Question, value: str) -> Say:
@@ -259,7 +260,8 @@ def _indian_grouping(number: str) -> str:
 def _choice_value(case: Case, question: Question, choice: Choice, now: datetime, policy: Policy) -> tuple[str, Source]:
     if question.id == "q_batch" and choice.value == "new":
         code = BATCH_CODES.get(case.fact("category") or "", "AN")
-        return f"{code}-{india_date(now):%y%m%d}-1", Source.ANGATLO  # the day it was made, in India
+        made = india_time(now)  # the day and minute she started it, in India: two lots of one day keep apart
+        return f"{code}-{made:%y%m%d}-{made:%H%M}", Source.ANGATLO
     if question.id == "q_storage" and choice.value == "yes":
         return policy.default_storage, Source.ANGATLO
     if question.id == "q_allergens" and choice.value == "yes":
@@ -303,9 +305,13 @@ def _misread(case: Case, question: Question, policy: Policy) -> StepResult:
 def _readback_reply(case: Case, event: Event) -> bool | None:
     """Her reply to "Is that correct?": True for Correct, False for Change, None for anything else. A plain yes or
     no, typed or spoken, counts as its button, and comes before her words are read as an answer: a "yes" to her
-    food name's read-back would otherwise become her food name (live run, 4 Dec)."""
-    if isinstance(event, ButtonIn) and event.button_id in ("RB:yes", "RB:no"):
-        return event.button_id == "RB:yes"
+    food name's read-back would otherwise become her food name (live run, 4 Dec). A button of another read-back
+    than the one waiting is neither; a button with no tag was sent before buttons had one (5 Dec)."""
+    if isinstance(event, ButtonIn) and event.button_id.startswith("RB:"):
+        said, _, tag = event.button_id.removeprefix("RB:").partition(":")
+        if said not in ("yes", "no") or (tag and tag != readback_tag(case.pending, case.proposed)):
+            return None
+        return said == "yes"
     if isinstance(event, TextIn) and case.proposed is not None:
         return event.confirms
     return None

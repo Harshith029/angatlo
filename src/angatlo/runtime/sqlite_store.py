@@ -336,6 +336,14 @@ class SqliteIntake:
                                "ON CONFLICT DO NOTHING",
                                (inbound.message_id, _encode_inbound(inbound), _stamp(self._clock()))) == 1
 
+    def replace(self, inbound: Inbound) -> None:
+        """A kept message, kept from now on as this delivery brought it, in its place: the server has just queued this
+        one. A web chat photo sent again after its first try was taken back is a new file, and a restart must run that
+        one (CodeRabbit on #8, 5 Dec). In its place, so a restart runs her messages in the order she sent them: moved
+        behind the others, it could fall behind a message she sent after it (CodeRabbit's re-check of fcb96a4). A
+        message no longer kept, as it was handled meanwhile, is not kept again."""
+        self._db.change("UPDATE intake SET body = ? WHERE message_id = ?", (_encode_inbound(inbound), inbound.message_id))
+
     def done(self, message_id: str) -> None:
         self._db.change("DELETE FROM intake WHERE message_id = ?", (message_id,))
 
@@ -345,7 +353,7 @@ class SqliteIntake:
         return int(waiting)
 
     def unfinished(self) -> list[Inbound]:
-        """The messages taken but not finished before the last stop, oldest first.
+        """The messages taken but not finished before the last stop, in the order they first came.
 
         Their inbox claims are released, so the runtime runs them again instead of dropping them as
         repeats. Call it only at startup, before any worker runs: a message running now would run twice.
@@ -530,15 +538,29 @@ class SqliteShops:
 
         A profile is kept only while that case is still hers: deleting her case deletes it in the same step
         (SqliteCaseStore.purge). The case is checked under the write lock, so a helper's save that began
-        before the delete cannot bring her profile back, not even once she has started a new case."""
+        before the delete cannot bring her profile back, not even once she has started a new case.
+
+        Her shop keeps the id ONDC first knew it by. It is read under the same lock, so a save built before
+        another was stored (two helpers saving her first profile at once) takes the stored id, not its own. A
+        stored profile damaged past reading gives no id: then the save's own stands."""
         with self._db.transaction() as connection:
             if not connection.execute("SELECT 1 FROM cases WHERE maker_id = ? AND case_id = ?",
                                       (maker_id, case_id)).fetchall():
                 return False
+            stored = connection.execute("SELECT body FROM shops WHERE maker_id = ?", (maker_id,)).fetchall()
+            kept = self._provider_id(stored[0][0]) if stored else None
+            to_store = replace(profile, shop=replace(profile.shop, provider_id=kept)) if kept else profile
             connection.execute("INSERT INTO shops (maker_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT (maker_id) "
                                "DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
-                               (maker_id, encode_profile(profile), _stamp(self._clock())))
+                               (maker_id, encode_profile(to_store), _stamp(self._clock())))
         return True
+
+    def _provider_id(self, body: str) -> str | None:
+        """The id ONDC knows her stored shop by; None when the stored profile is damaged past reading."""
+        try:
+            return decode_profile(body, self._seller_app).shop.provider_id
+        except ValueError:
+            return None
 
 
 @dataclass(frozen=True)
@@ -788,8 +810,12 @@ class SqlitePhrases:
         return Media("", rows[0][0], bytes(rows[0][1])) if rows else None
 
     def keep_voice(self, text: str, language: str, voice: str, audio: Media) -> None:
+        """The first voice note kept stays; one kept in another format under this voice (an mp3 kept under opus
+        before 5 Dec) is replaced, so it is never sent again."""
         self._db.change("INSERT INTO phrase_voices (text_sha, language, voice, mime_type, audio, kept_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (text_sha, language, voice) DO UPDATE SET "
+                        "mime_type = excluded.mime_type, audio = excluded.audio, kept_at = excluded.kept_at "
+                        "WHERE phrase_voices.mime_type <> excluded.mime_type",
                         (_sha(text), language, voice, audio.mime_type, audio.data, _stamp(self._clock())))
 
 

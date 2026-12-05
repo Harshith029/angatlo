@@ -44,6 +44,7 @@
     sending: false,
     outbox: [], // her messages not yet read back from the server, oldest first
     take: null, // the voice note being recorded
+    starting: null, // her mic while the phone starts it: { cancelled } until it answers
     noticeTimer: 0,
     pinned: true, // she is at the end of her chat, so new lines, and a smaller chat area, keep the end in view
   };
@@ -325,12 +326,16 @@
   }
 
   function settleChips() {
-    // a question she has answered, with anything of hers after it, takes no more taps
+    // a question takes taps until she answers it: anything of hers after it, sent or on its way. A message
+    // the server refused for good answers nothing, so the question before it takes taps again
     let answered = state.outbox.length > 0;
     const lines = view.log.children;
     for (let at = lines.length - 1; at >= 0; at -= 1) {
       if (lines[at].dataset.side === "her") answered = true;
-      else if (answered) lines[at].querySelectorAll(".chip").forEach((chip) => { chip.disabled = true; });
+      else lines[at].querySelectorAll(".chip").forEach((chip) => {
+        chip.disabled = answered;
+        if (!answered) chip.classList.remove("chosen");
+      });
     }
   }
 
@@ -470,6 +475,7 @@
     showStatus(item, "dropped", failure.key);
     item.node.dataset.side = "dropped";
     view.log.append(item.node);
+    settleChips(); // it answered nothing: the question before it takes taps again
   }
 
   function showStatus(item, status, key = "") {
@@ -547,16 +553,24 @@
   // ---------- voice notes: at most LIMITS.record_seconds, in the phone's own format ----------
 
   async function record() {
-    if (state.take) return;
+    if (state.take || state.starting) return; // one voice note at a time, also while her mic is starting
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       notify("voice_failed");
       return;
     }
+    const starting = { cancelled: false };
+    state.starting = starting;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (error) {
       notify(error && (error.name === "NotAllowedError" || error.name === "SecurityError") ? "no_mic" : "voice_failed");
+      return;
+    } finally {
+      state.starting = null;
+    }
+    if (starting.cancelled) { // she left the page while it started: her mic goes off, and nothing is recorded
+      stream.getTracks().forEach((track) => track.stop());
       return;
     }
     const type = VOICE_TYPES.find((candidate) => MediaRecorder.isTypeSupported(candidate));
@@ -589,6 +603,7 @@
   }
 
   function stopRecording(keep) {
+    if (state.starting) state.starting.cancelled = true; // a mic still starting goes off as soon as it starts
     const take = state.take;
     if (!take) return;
     take.keep = keep;

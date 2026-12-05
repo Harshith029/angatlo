@@ -68,6 +68,28 @@ def test_a_long_chat_is_read_a_page_at_a_time(database):
     rest = chat.lines(SAVITRI, after=first.lines[-1].id, limit=3)
     assert [line.text for line in rest.lines] == ["line 3", "line 4"] and not rest.more
     assert rest.first == first.first
+    assert chat.lines(SAVITRI, after=rest.lines[-1].id) == type(rest)(first.first, (), more=False)  # none after
+
+
+def test_a_page_and_her_chats_first_line_are_read_at_one_moment(database, monkeypatch):
+    """CodeRabbit, 5 Dec: read one after the other, a page of her deleted chat could come with her new chat's first
+    line; a page that knew no first line yet then showed the deleted lines, and kept them."""
+    chat, cases = WebChat(database), SqliteCaseStore(database)
+    cases.save(Case("c1", SAVITRI), 0)
+    chat.send_text(SAVITRI, "Send a photo of your label.")
+    read, replaced = database.rows, []
+
+    def replaced_after_the_first_read(sql, parameters=()):
+        found = read(sql, parameters)
+        if not replaced:
+            replaced.append(True)
+            cases.purge(SAVITRI)  # she deletes her case, and the goodbye starts a new chat
+            chat.send_text(SAVITRI, "Your data is deleted. Goodbye.")
+        return found
+
+    monkeypatch.setattr(database, "rows", replaced_after_the_first_read)
+    page = chat.lines(SAVITRI)
+    assert page.first == page.lines[0].id  # the page and its first line belong to one chat
 
 
 def test_a_message_sent_again_is_written_once(database):
@@ -88,6 +110,19 @@ def test_a_file_sent_again_brings_back_the_file_kept_the_first_time(database):
     first = chat.add_line(SAVITRI, "web-1", FILE, upload=PHOTO).line
     assert first.media_id and first.mime_type == "image/jpeg" and first == chat.lines(SAVITRI).lines[0]
     assert chat.add_line(SAVITRI, "web-1", FILE, upload=PHOTO).line.media_id == first.media_id
+
+
+def test_her_tap_keeps_the_button_she_tapped_and_brings_it_back_when_sent_again(database):
+    """CodeRabbit's re-check of a522eed: the bot must be given what her chat shows, and a tap's line shows only the
+    button's title, so the line keeps the button too. Only a tap keeps one."""
+    chat, yes = WebChat(database), OutgoingButton("G0:yes", "Yes")
+    first = chat.add_line(SAVITRI, "web-1", TAP, "Yes", tapped=yes).line
+    assert first.buttons == (yes,) and first == chat.lines(SAVITRI).lines[0]
+    assert chat.add_line(SAVITRI, "web-1", TAP, "No", tapped=OutgoingButton("G0:no", "No")).line == first
+    for kind, upload in ((TEXT, None), (FILE, PHOTO)):
+        with pytest.raises(ValueError):
+            chat.add_line(SAVITRI, "web-2", kind, upload=upload, tapped=yes)
+    assert chat.lines(SAVITRI).lines == (first,)
 
 
 def test_a_chat_has_started_once_it_has_any_line(database):

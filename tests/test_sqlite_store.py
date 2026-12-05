@@ -162,6 +162,24 @@ def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(databas
     assert [inbound.message_id for inbound in intake.unfinished()] == ["wamid.2"]
 
 
+def test_a_kept_message_is_replaced_in_its_place_and_never_kept_again_once_cleared(database):
+    """CodeRabbit on #8, 5 Dec: the journal kept a message's first delivery while the server queued a later one. A
+    web chat photo sent again after its first try was taken back is a new file, so a restart ran a file that was
+    gone. The server now replaces it once the later one is queued. In its place, so a restart still runs her
+    messages in the order she sent them (CodeRabbit's re-check of fcb96a4)."""
+    intake = SqliteIntake(database)
+    first = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="taken-back")
+    newer = Inbound("web-2", MAKER, InboundKind.TEXT, text="hi")
+    sent_again = Inbound("web-1", MAKER, InboundKind.IMAGE, media_id="sent-again")
+    assert intake.add(first) and intake.add(newer)
+    assert not intake.add(sent_again) and intake.unfinished() == [first, newer]  # adding it again changes nothing
+    intake.replace(sent_again)
+    assert intake.unfinished() == [sent_again, newer]  # in its place, ahead of the one she sent after it
+    intake.done("web-1")
+    intake.replace(sent_again)  # handled meanwhile
+    assert intake.unfinished() == [newer]
+
+
 def test_handoffs_wait_for_a_helper_and_purging_a_case_removes_only_its_own(database):
     handoffs = SqliteHandoffs(database, clock=lambda: T0)
     handoffs.open("c1", "verify_fssai", {"fssai_number": "20123456789012"})
@@ -216,11 +234,14 @@ def test_the_meter_adds_up_one_cases_usage(database):
 def test_the_meter_lists_each_cases_usage_by_its_first_use_and_keeps_it_after_her_case_goes(database):
     hours = [T0 + timedelta(hours=n) for n in (2, 0, 1, 3)]
     meter = SqliteMeter(database, clock=ticking(*hours))
+    cases = SqliteCaseStore(database)
+    cases.save(Case("c1", MAKER), expected_version=0)
     meter.record("c2", "sarvam_stt", "calls", 1)
     meter.record("c1", "label_reader", "photos", 2)
     meter.record("c1", "sarvam_stt", "calls", 1)
     meter.record("c2", "sarvam_stt", "calls", 1)
-    SqliteCaseStore(database).purge(MAKER)
+    cases.purge(MAKER)
+    assert cases.load(MAKER) is None  # her case is gone; what it used stays, with nothing of hers in it
     first = CaseUsage("c1", "2026-12-03T04:00:00.000+00:00", {("label_reader", "photos"): 2.0,
                                                               ("sarvam_stt", "calls"): 1.0})
     second = CaseUsage("c2", "2026-12-03T06:00:00.000+00:00", {("sarvam_stt", "calls"): 2.0})
@@ -367,7 +388,7 @@ def test_the_demo_conversation_runs_on_sqlite_and_survives_a_restart_halfway(pat
     assert (case.stage, case.submission_ref) == (Stage.SUBMITTED, "SANDBOX-1")
     assert said[:4] == ["guide", "welcome_consent", "ask_photos", "photo_problem"]
     assert said[-2:] == ["submitted", "freshness"]
-    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1"]
+    assert [kept.batch for kept in SqliteBatches(again).for_case(case.case_id)] == ["SP-261203-1530"]
     assert [handoff.kind for handoff in SqliteHandoffs(again).waiting()] == ["verify_fssai"]
     assert SqliteMeter(again).totals(since=datetime(2000, 1, 1, tzinfo=UTC))[("sarvam_stt", "calls")] == 3
     again.close()
