@@ -464,10 +464,11 @@ def test_a_restart_runs_her_messages_in_the_order_she_sent_them_even_one_the_bot
     assert [kept.text for kept in journal.unfinished()] == ["hi", "yes", "no"]
 
 
-def test_a_message_sent_again_with_other_words_gives_the_bot_the_words_her_chat_shows(database):
-    """CodeRabbit's re-check of a522eed: the page sends a message again as it first was, but a page changed by hand
-    could send other words under its id. Her chat keeps the first words, so the bot gets those, and so does the
-    journal, which keeps what was queued (15381af): never words her chat does not show."""
+def test_a_message_sent_again_with_other_words_is_refused_and_runs_as_her_chat_shows_it(database):
+    """CodeRabbit's re-checks of a522eed and a7b35b1: the page sends a message again as it first was, but a page
+    changed by hand could send other words under its id. Her chat and the journal keep the first words. Taken, the
+    other words would be counted against the address's spend while the bot ran hers, so the request is refused, and
+    sent again as it was, the message runs as her chat shows it."""
     chat, journal, later = WebChat(database), SqliteIntake(database), Later()
     site = Site(chat, worker=later, journal=journal)
     maker = site.visit()
@@ -475,48 +476,41 @@ def test_a_message_sent_again_with_other_words_gives_the_bot_the_words_her_chat_
     chat.add_line(maker, left, "text", "hi")  # the last run left her line and the message it kept
     journal.add(Inbound(left, maker, InboundKind.TEXT, text="hi"))
     reply = say(site.client, "bye")
+    assert (reply.status_code, reply.json()) == (409, {"error": "another_message"})
+    assert [kept.text for kept in journal.unfinished()] == ["hi"] and later.tasks == []
+    reply = say(site.client, "hi")
     [line] = site.lines()
     assert (reply.status_code, reply.json(), line["text"]) == (200, {"line": line["id"]}, "hi")
-    assert [kept.text for kept in journal.unfinished()] == ["hi"]
     [task] = later.tasks
     task()
     assert [inbound.text for inbound in site.bot.messages] == ["hi"]
 
 
-def test_a_tap_sent_again_with_another_button_gives_the_bot_the_button_her_chat_shows(database):
-    """As above, for a tap: her line shows the title of the button she tapped and keeps the button."""
-    chat, journal, later = WebChat(database), SqliteIntake(database), Later()
-    site = Site(chat, worker=later, journal=journal)
-    maker = site.visit()
-    left = message_id(maker, "msg-0002")
-    chat.add_line(maker, left, "tap", "Yes", tapped=OutgoingButton("A:q1:yes", "Yes"))
-    journal.add(Inbound(left, maker, InboundKind.BUTTON, button_id="A:q1:yes"))
-    assert tap(site.client, "A:q1:no", "No").status_code == 200
-    assert [kept.button_id for kept in journal.unfinished()] == ["A:q1:yes"]
-    [task] = later.tasks
-    task()
-    assert [inbound.button_id for inbound in site.bot.messages] == ["A:q1:yes"]
-
-
 HER_LINE = {  # her line for msg-0001, as an earlier try wrote it
     "words": lambda chat, maker, mid: chat.add_line(maker, mid, "text", "hi"),
     "tap": lambda chat, maker, mid: chat.add_line(maker, mid, "tap", "Yes", tapped=OutgoingButton("A:q1:yes", "Yes")),
+    "old tap": lambda chat, maker, mid: chat.add_line(maker, mid, "tap", "Yes"),  # from before taps kept their button
     "photo": lambda chat, maker, mid: chat.add_line(maker, mid, "file", upload=Media("", "image/jpeg", b"\xff\xd8\xff")),
 }
 SENT_AGAIN_AS = {  # msg-0001 sent again through a route
+    "other words": lambda client: say(client, "bye"),
     "words": lambda client: say(client, "hi"),
     "tap": lambda client: tap(client, "A:q1:yes", "Yes", message="msg-0001"),
+    "another button": lambda client: tap(client, "A:q1:no", "No", message="msg-0001"),
+    "another id": lambda client: tap(client, "A:q1:no", "Yes", message="msg-0001"),  # the title her line shows
     "photo": lambda client: send(client, "/chat/photo", phone_photo(), message="msg-0001"),
     "voice": lambda client: send(client, "/chat/voice", WEBM, message="msg-0001"),
 }
 
 
-@pytest.mark.parametrize("kept, again", [("words", "tap"), ("tap", "words"), ("photo", "words"), ("words", "photo"),
-                                         ("photo", "voice")])
-def test_a_message_sent_again_as_another_kind_is_refused_and_never_reaches_the_bot(chat, kept, again):
-    """The code review of the fix above: an id names one of her messages, whatever the route, so a page changed by
-    hand could send her tap's id again as words, or her photo's as a voice note. Her chat would show one message and
-    the bot get another, so such a request is refused, and nothing is written."""
+@pytest.mark.parametrize("kept, again", [
+    ("words", "other words"), ("tap", "another button"), ("tap", "another id"), ("old tap", "another button"),
+    ("words", "tap"), ("tap", "words"), ("photo", "words"), ("words", "photo"), ("photo", "voice")])
+def test_a_message_sent_again_as_another_is_refused_and_never_reaches_the_bot(chat, kept, again):
+    """CodeRabbit's re-checks of a522eed and a7b35b1, and the code review of a7b35b1: an id names one of her messages,
+    whatever the route. A page changed by hand could send other words under it, another button, or another kind of
+    message: her chat would show one message, the bot be given another, and the cost counted be for a third. So
+    such a request is refused, and nothing is written."""
     site = Site(chat)
     maker = site.visit()
     site.agreed.add(maker)

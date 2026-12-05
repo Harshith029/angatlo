@@ -313,8 +313,8 @@ class _Routes:
         return Response(found.data, media_type=found.kind, headers=headers)
 
     async def text(self, request: Request) -> Response:
-        """What she typed. The bot gets the words of her line: for a message the page sends again, the words it
-        first came with, whatever comes this time (CodeRabbit's re-check of a522eed)."""
+        """What she typed. The bot gets the words of her line, which a message sent again must repeat
+        (`_same_message`)."""
         maker, address = self._caller(request)
         body = await _json(request)
         client_id = _client_id(body.get("id"))
@@ -324,7 +324,7 @@ class _Routes:
 
     async def button(self, request: Request) -> Response:
         """One of Angatlo's buttons, tapped: the bot gets its id, her chat shows its title. Her line keeps the
-        button, so a tap the page sends again gives the bot the button her chat shows."""
+        button, which a tap sent again must repeat (`_same_message`)."""
         maker, address = self._caller(request)
         body = await _json(request)
         client_id = _client_id(body.get("id"))
@@ -750,12 +750,17 @@ def _shown(line: Line) -> dict[str, Any]:
 
 
 def _same_message(line: Line, message: _Message) -> bool:
-    """Whether her line, found under this request's id, is the message it sends: the same kind of line, and for a file
-    the same kind of file. Her page sends a message again only as it first was, so any other is a page changed by
-    hand: her chat would show one message and the bot be given another."""
+    """Whether her line, found under this request's id, is the message it sends: the same words, the same button, or
+    for a file the same kind of file. Her page sends a message again only as it first was, so any other is a page
+    changed by hand: her chat would show one message, the bot be given another, and the cost counted against her
+    address be for a third (CodeRabbit's re-checks of a522eed and a7b35b1). A tap line from before taps kept their
+    button has only its title to compare."""
     if line.kind != message.kind:
         return False
-    return message.upload is None or line.mime_type.partition("/")[0] == message.upload.mime_type.partition("/")[0]
+    if message.upload is not None:
+        return line.mime_type.partition("/")[0] == message.upload.mime_type.partition("/")[0]
+    kept = line.buttons[0] if line.buttons else message.tapped
+    return line.text == message.text and kept == message.tapped
 
 
 def _button_of(line: Line, sent: OutgoingButton) -> str:
