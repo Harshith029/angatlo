@@ -152,7 +152,7 @@ def _dates(case: Case, reading: LabelReading) -> LabelReading:
         return reading
     days = case.fact("shelf_life_days")
     use_by = (f"Use by: {day_month_year(packed + timedelta(days=int(days)))}"
-              if days and days.isdigit() else reading.use_by_or_expiry)
+              if days and days.isdecimal() else reading.use_by_or_expiry)  # isdigit() lets "²" through
     return replace(reading, mfg_or_pack_date=f"Pkd: {day_month_year(packed)}", use_by_or_expiry=use_by)
 
 
@@ -211,7 +211,7 @@ def product_of(case: Case) -> Product | None:
         return None
     name = case.fact("food_name") or (case.reading.food_name_front if case.reading else "") or "Product"
     days = case.fact("shelf_life_days")
-    return Product(name=name, category=category, shelf_life_days=int(days) if days and days.isdigit() else None)
+    return Product(name=name, category=category, shelf_life_days=int(days) if days and days.isdecimal() else None)
 
 
 def contains_line(groups: frozenset[str]) -> str:

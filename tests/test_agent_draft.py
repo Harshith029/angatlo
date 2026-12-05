@@ -134,6 +134,15 @@ def test_product_uses_her_shelf_life():
     assert product_of(case_with(FACTS)) == Product(name="Sambar Podi", category="spice_mix", shelf_life_days=120)
 
 
+@pytest.mark.parametrize("days", ["²", "3²"])
+def test_a_shelf_life_that_is_not_plain_digits_is_left_out_instead_of_crashing(days):
+    """Code review, 6 Dec: "²" passes str.isdigit(), but int() refuses it."""
+    case = case_with({**FACTS, "shelf_life_days": days})
+    without = case_with({name: value for name, value in FACTS.items() if name != "shelf_life_days"})
+    assert product_of(case).shelf_life_days is None
+    assert merge(case).use_by_or_expiry == merge(without).use_by_or_expiry
+
+
 def test_contains_line_declares_every_group_it_names():
     for group in ALLERGEN_WORDS:
         assert declared_groups(contains_line(frozenset({group}))) == frozenset({group})

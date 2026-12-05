@@ -36,9 +36,9 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
-from angatlo.agent.planner import readback_tag
+from angatlo.agent.planner import batch_of, readback_tag
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Case, Stage, without_facts
+from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.models import LabelReading
 from angatlo.rules.items import ITEM_KEYS
 
@@ -518,6 +518,13 @@ def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
     case, commands = _rendered()
     _, commands = run(without_facts(case, ("packing_date",)), ButtonIn(last_buttons(commands)[0]))
     assert not any(isinstance(c, RecordBatch) for c in commands)
+
+
+@pytest.mark.parametrize("days", ["²", "3²"])
+def test_a_shelf_life_that_is_not_plain_digits_keeps_no_batch_instead_of_crashing(days):
+    """Code review, 6 Dec: "²" passes str.isdigit(), but int() refuses it."""
+    case, _ = _rendered()
+    assert batch_of(with_fact(case, "shelf_life_days", days, Source.MAKER)) is None
 
 
 def test_price_below_the_lowest_safe_price_warns_and_asks_again():

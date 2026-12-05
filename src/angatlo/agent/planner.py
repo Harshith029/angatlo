@@ -349,7 +349,7 @@ def batch_of(case: Case) -> RecordBatch | None:
         packed = date.fromisoformat(case.fact("packing_date") or "")
     except ValueError:
         return None
-    if not batch or not days.isdigit() or int(days) < 1:
+    if not batch or not days.isdecimal() or int(days) < 1:
         return None
     return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
 
