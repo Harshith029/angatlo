@@ -1,12 +1,15 @@
 """The webhook server: Meta's handshake, signature checks, intake limits and handing messages to the
 runtime; and the settings it starts from. The webhook exists in WhatsApp mode only."""
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_whatsapp import MAKER, TEXT, receipt, signed, webhook
@@ -453,6 +456,52 @@ def test_a_message_that_found_no_room_is_not_kept():
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 503
     assert journal.added == [TEXT["id"]] and journal.kept == {}
+
+
+def test_one_message_delivered_twice_at_once_stays_kept_for_the_delivery_that_was_queued():
+    """CodeRabbit, 5 Dec: both deliveries passed the seen check while the first was being written. The second found
+    it kept, then no room, and cleared the journal entry the first one's queued work needed: a crash before that
+    work ran would have lost her message."""
+
+    class SlowFirstWrite(MemoryJournal):
+        def __init__(self) -> None:
+            super().__init__()
+            self.writing, self.finish = threading.Event(), threading.Event()
+
+        def add(self, inbound):
+            written = super().add(inbound)
+            if written:  # the first delivery's write is slow; the second runs meanwhile
+                self.writing.set()
+                self.finish.wait(5)
+            return written
+
+    class NoRoomForTheFirstOffer:
+        def __init__(self) -> None:
+            self.offered, self.queued = 0, []
+
+        def submit(self, key, task):
+            self.offered += 1
+            if self.offered == 1:  # the second delivery gets here first
+                return False
+            self.queued.append(task)  # the first delivery's work waits its turn
+            return True
+
+    journal, queue = SlowFirstWrite(), NoRoomForTheFirstOffer()
+    app = create_app(SETTINGS, Broken(), worker=queue, journal=journal)
+    body = json.dumps(webhook(TEXT)).encode()
+    headers = {"Content-Type": "application/json", "X-Hub-Signature-256": signed(body)}
+
+    async def twice_at_once():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            first = asyncio.create_task(client.post("/webhook", content=body, headers=headers))
+            assert await asyncio.to_thread(journal.writing.wait, 5)
+            second = await client.post("/webhook", content=body, headers=headers)
+            journal.finish.set()
+            return await first, second
+
+    first, second = asyncio.run(twice_at_once())
+    assert (first.status_code, second.status_code) == (200, 503)
+    assert len(queue.queued) == 1 and TEXT["id"] in journal.kept  # kept until its queued work has run
 
 
 def test_messages_left_unfinished_at_the_last_stop_run_when_the_server_starts():

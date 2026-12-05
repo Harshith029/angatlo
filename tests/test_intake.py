@@ -107,11 +107,36 @@ def test_a_file_bigger_than_what_is_left_takes_nothing():
 def test_an_amount_given_back_can_be_taken_again():
     """A message refused by a later check, or one the bot did not take, gives back what it took."""
     budget = Budget(limit=100, window=60, clock=Clock())
-    assert budget.take("a", 60) and budget.take("a", 40)
-    budget.give_back("a", 60)
-    assert budget.take("a", 60) and not budget.take("a", 1)
-    budget.give_back("b", 10)  # nothing was taken there: nothing changes
-    assert budget.take("b", 100)
+    sixty = budget.take("a", 60)
+    assert sixty is not None and budget.take("a", 40) is not None
+    budget.give_back(sixty)
+    assert budget.take("a", 60) is not None and budget.take("a", 1) is None
+    budget.give_back(sixty)  # given back already: nothing changes
+    assert budget.take("a", 1) is None
+
+
+def test_giving_back_returns_what_that_request_took_and_never_a_later_ones():
+    """CodeRabbit, 5 Dec: give_back took the newest entry of the same size. A at 0 s and B at 1 s took 5 each, and
+    giving back A's freed B's instead, so the address's hour ran out a second early, again and again."""
+    clock = Clock()
+    budget = Budget(limit=10, window=60, clock=clock)
+    first = budget.take("a", 5)
+    clock.now = 1.0
+    assert budget.take("a", 5) is not None
+    clock.now = 2.0
+    budget.give_back(first)
+    clock.now = 60.5  # A's would have run out by now; B's runs until 61 s
+    assert budget.take("a", 5) is not None and budget.take("a", 1) is None
+
+
+def test_what_ran_out_before_it_was_given_back_changes_nothing():
+    clock = Clock()
+    budget = Budget(limit=10, window=60, clock=clock)
+    old = budget.take("a", 10)
+    clock.now = 61.0
+    assert budget.take("a", 10) is not None
+    budget.give_back(old)  # its hour is over: the new one is still counted
+    assert budget.take("a", 1) is None
 
 
 def test_idle_addresses_are_forgotten_once_many_are_tracked(monkeypatch):

@@ -380,6 +380,25 @@ def test_photos_and_voice_notes_wait_until_she_has_agreed_to_start(chat):
     assert send(site.client, "/chat/photo", label_photo()).status_code == 200
 
 
+@pytest.mark.parametrize("route, data", [("/chat/photo", None), ("/chat/voice", WEBM)])
+def test_a_file_still_coming_in_when_she_deletes_her_case_is_not_kept(chat, monkeypatch, route, data):
+    """CodeRabbit, 5 Dec: her consent was checked before her file was read, so a delete that finished while it came
+    in left the file stored after it, though deleting her case deletes her files."""
+    site = Site(chat)
+    maker = site.visit()
+    site.agreed.add(maker)
+    write = chat.add_line
+
+    def deleted_meanwhile(*args):
+        site.agreed.discard(maker)  # her "Yes, delete" finished while the file came in
+        return write(*args)
+
+    monkeypatch.setattr(chat, "add_line", deleted_meanwhile)
+    reply = send(site.client, route, data or label_photo())
+    assert (reply.status_code, reply.json()) == (409, {"error": "not_yet"})
+    assert site.bot.messages == [] and chat.lines(maker).lines == () and chat.uploads(maker) == 0
+
+
 def test_her_photo_reaches_the_bot_saved_again_without_where_it_was_taken(chat):
     site = Site(chat)
     maker = site.visit()

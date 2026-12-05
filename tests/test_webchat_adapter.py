@@ -68,6 +68,28 @@ def test_a_long_chat_is_read_a_page_at_a_time(database):
     rest = chat.lines(SAVITRI, after=first.lines[-1].id, limit=3)
     assert [line.text for line in rest.lines] == ["line 3", "line 4"] and not rest.more
     assert rest.first == first.first
+    assert chat.lines(SAVITRI, after=rest.lines[-1].id) == type(rest)(first.first, (), more=False)  # none after
+
+
+def test_a_page_and_her_chats_first_line_are_read_at_one_moment(database, monkeypatch):
+    """CodeRabbit, 5 Dec: read one after the other, a page of her deleted chat could come with her new chat's first
+    line; a page that knew no first line yet then showed the deleted lines, and kept them."""
+    chat, cases = WebChat(database), SqliteCaseStore(database)
+    cases.save(Case("c1", SAVITRI), 0)
+    chat.send_text(SAVITRI, "Send a photo of your label.")
+    read, replaced = database.rows, []
+
+    def replaced_after_the_first_read(sql, parameters=()):
+        found = read(sql, parameters)
+        if not replaced:
+            replaced.append(True)
+            cases.purge(SAVITRI)  # she deletes her case, and the goodbye starts a new chat
+            chat.send_text(SAVITRI, "Your data is deleted. Goodbye.")
+        return found
+
+    monkeypatch.setattr(database, "rows", replaced_after_the_first_read)
+    page = chat.lines(SAVITRI)
+    assert page.first == page.lines[0].id  # the page and its first line belong to one chat
 
 
 def test_a_message_sent_again_is_written_once(database):

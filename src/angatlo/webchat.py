@@ -77,7 +77,7 @@ from angatlo.adapters.sarvam import MAX_SPEECH_SECONDS, MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.webchat import FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
 from angatlo.agent import progress
 from angatlo.agent.messages import FIRST_MESSAGES
-from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, read_capped
+from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, Taken, read_capped
 from angatlo.qr import qr_svg
 from angatlo.runtime.engine import BEFORE_CONSENT
 from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, ServiceError
@@ -414,10 +414,11 @@ class _Routes:
             raise _Refused(413, "too_large")
         if not data:
             raise _Refused(400, "bad_request")
-        if not self._uploads_today.take(address, len(data)):
+        today = self._uploads_today.take(address, len(data))
+        if today is None:
             raise _Refused(429, "limited")
-        if not self._uploads.take(address, len(data)):
-            self._uploads_today.give_back(address, len(data))
+        if self._uploads.take(address, len(data)) is None:
+            self._uploads_today.give_back(today)
             raise _Refused(429, "limited")
         return data
 
@@ -435,27 +436,29 @@ class _Routes:
         mid = message_id(maker, client_id)
         async with self._turns.of(maker):
             first = not await self._stored(self._chat.started, maker)
-            self._count(address, first, message.paise)
+            spent = self._count(address, first, message.paise)
             try:
                 line, again = await self._write_and_admit(maker, mid, message)
             except Exception:
-                self._uncount(address, first, message.paise)  # not taken: it costs nothing and starts no chat
+                self._uncount(address, first, spent)  # not taken: it costs nothing and starts no chat
                 raise
             if again:
-                self._uncount(address, first, message.paise)  # the bot runs it once, so it counts once
+                self._uncount(address, first, spent)  # the bot runs it once, so it counts once
         return JSONResponse({"line": line.id if line else 0})
 
-    def _count(self, address: str, first: bool, paise: int) -> None:
+    def _count(self, address: str, first: bool, paise: int) -> Taken:
         """The message against its address's spend, and a chat's first one against its new chats."""
         if first and not self._new_chats.allow(address):
             raise _Refused(429, "limited")
-        if not self._spend.take(address, paise):
+        spent = self._spend.take(address, paise)
+        if spent is None:
             if first:
                 self._new_chats.refund(address)
             raise _Refused(429, "limited")
+        return spent
 
-    def _uncount(self, address: str, first: bool, paise: int) -> None:
-        self._spend.give_back(address, paise)
+    def _uncount(self, address: str, first: bool, spent: Taken) -> None:
+        self._spend.give_back(spent)
         if first:
             self._new_chats.refund(address)
 
@@ -465,6 +468,8 @@ class _Routes:
         so the page can offer to send it again. One taken before her chat was deleted (it was her "Yes,
         delete") comes back out too: her chat keeps only the goodbye, and there is no line (None)."""
         written = await self._stored(self._chat.add_line, maker, mid, message.kind, message.text, message.upload)
+        if message.upload is not None and written.new:
+            await self._still_agreed(maker, mid)
         admission = await self._admit(message.inbound(mid, written.line))
         if admission is Admission.TAKEN:
             return written.line, False
@@ -475,6 +480,19 @@ class _Routes:
         if admission is Admission.BUSY:
             raise _Refused(503, "busy")
         raise _Refused(429, "limited")
+
+    async def _still_agreed(self, maker: str, mid: str) -> None:
+        """Her file is kept only if she still agrees once it is written: her consent was checked before it came in,
+        and a delete that finished meanwhile would leave it behind (CodeRabbit, 5 Dec). Written first, then
+        checked, so a delete at any moment either wipes it or is seen here, and it is taken back."""
+        try:
+            agreed = await self._stored(self._setup.agreed, maker)
+        except _Refused:
+            await self._take_back(maker, mid)
+            raise
+        if not agreed:
+            await self._take_back(maker, mid)
+            raise _Refused(409, "not_yet")
 
     async def _take_back(self, maker: str, mid: str) -> None:
         try:

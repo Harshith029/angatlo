@@ -30,6 +30,26 @@ FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-medi
 READ_MS = 15_000  # a line the page reads on its own comes within its 2-second poll; this allows a slow laptop
 SPEAK_MS = 3_000
 WEBM_START = b"\x1aE\xdf\xa3"
+SLOW_MIC = """(() => {
+  // her mic starts only when the test calls startMics(), so a tap can come while it is starting
+  const devices = navigator.mediaDevices;
+  const start = devices.getUserMedia.bind(devices);
+  const waiting = [];
+  window.micStreams = [];
+  devices.getUserMedia = (constraints) => new Promise((resolve, reject) => waiting.push(() =>
+    start(constraints).then((stream) => { window.micStreams.push(stream); resolve(stream); }, reject)));
+  window.startMics = () => waiting.splice(0).map((go) => go()).length;
+})();"""
+MICS_OFF = ("() => micStreams.length > 0"
+            " && micStreams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended'))")
+LEAVE_PAGE = """() => {
+  Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+}"""
+COME_BACK = """() => {
+  delete document.hidden;
+  document.dispatchEvent(new Event("visibilitychange"));
+}"""
 
 
 class Served:
@@ -56,10 +76,12 @@ class Served:
 class Watched:
     """A page in a browser context of its own, keeping every problem it reports."""
 
-    def __init__(self, browser: Browser, address: str, device: dict) -> None:
+    def __init__(self, browser: Browser, address: str, device: dict, before: str = "") -> None:
         self.address = address
         self.context = browser.new_context(**device)
         self.context.grant_permissions(["microphone"], origin=address)
+        if before:
+            self.context.add_init_script(before)  # runs in the page ahead of the page's own script
         self.page = self.context.new_page()
         self.page.set_default_timeout(READ_MS)
         self.problems: list[str] = []
@@ -135,13 +157,18 @@ def fits_the_screen(page: Page) -> bool:
     return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
 
 
-def agree_and_send_her_label(phone: Watched, web: Web) -> None:
-    """In Kannada, from the page's own button: yes to start, then a photo from her gallery, which is read."""
-    page = phone.page
+def agree(page: Page) -> None:
+    """In Kannada, from the page's own button: yes to start, which shows her the camera and the mic."""
     page.locator(f'.language[data-language="{KANNADA}"]').click()
     angatlo_says(page, f"{MARK}Namaste! I am Angatlo")
     tap(page, f"{MARK}Yes")
     expect(page.locator("#tools")).to_be_visible()
+
+
+def agree_and_send_her_label(phone: Watched, web: Web) -> None:
+    """She agrees (agree), then sends a photo from her gallery, which is read."""
+    page = phone.page
+    agree(page)
     on_step(page, 1)  # her label photos
     page.locator("#gallery-input").set_input_files(files=[{
         "name": "label.jpg", "mimeType": "image/jpeg", "buffer": phone_photo(width=4000, height=3000)}])
@@ -284,3 +311,51 @@ def test_on_a_laptop_the_page_fits_and_enter_sends_what_she_typed(served, edge):
     assert web.sarvam.asked("translate") == []  # English needs no translation
     assert fits_the_screen(page)
     assert laptop.close() == []
+
+
+def test_at_phone_size_a_second_tap_on_the_mic_while_it_starts_opens_no_second_mic(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE, before=SLOW_MIC)
+    page = phone.page
+    agree(page)
+    page.locator("#speak").click()
+    page.locator("#speak").click()  # again, before her mic has started
+    assert page.evaluate("startMics()") == 1  # the page asked the phone for her mic once
+    expect(page.locator("#recording")).to_be_visible()
+    page.locator("#cancel").click()
+    page.wait_for_function(MICS_OFF)  # every mic the page opened is off: the phone's mic light goes out
+    expect(page.locator("#tools")).to_be_visible()
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_mic_that_starts_after_she_left_the_page_is_turned_off_at_once(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE, before=SLOW_MIC)
+    page = phone.page
+    agree(page)
+    page.locator("#speak").click()
+    page.evaluate(LEAVE_PAGE)  # another app, or the lock screen, before her mic has started
+    assert page.evaluate("startMics()") == 1
+    page.wait_for_function(MICS_OFF)  # it started after she left: it is off at once, and nothing is recorded
+    page.evaluate(COME_BACK)
+    expect(page.locator("#recording")).to_be_hidden()
+    expect(page.locator("#tools")).to_be_visible()
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_tap_the_bot_refuses_for_good_leaves_her_question_open(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator(f'.language[data-language="{KANNADA}"]').click()
+    angatlo_says(page, f"{MARK}Namaste! I am Angatlo")
+    page.route("**/chat/button", lambda route: route.fulfill(status=400, json={"error": "bad_request"}))
+    tap(page, f"{MARK}Yes")
+    expect(page.locator("#log .line-her.dropped")).to_have_count(1)  # her tap stays, with why it was not sent
+    expect(page.locator("#log .chip.chosen")).to_have_count(0)  # and none of the buttons is her answer
+    page.unroute("**/chat/button")
+    tap(page, f"{MARK}Yes")  # so the question still takes a tap
+    expect(page.locator("#tools")).to_be_visible()
+    assert sorted(phone.close()) == [  # the one refusal the test made, as the page and Edge report it
+        f"400 {address}/chat/button",
+        "console: Failed to load resource: the server responded with a status of 400 (Bad Request)"]

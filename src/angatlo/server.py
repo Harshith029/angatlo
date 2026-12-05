@@ -187,14 +187,17 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.warning("message dropped: its sender is over the rate limit", extra={"kind": inbound.kind.value})
             return Admission.LIMITED
         try:  # in a thread: the write waits for the disk, and the server must keep answering meanwhile
-            await asyncio.to_thread(keep.add, inbound)  # False only for a message an earlier run kept
+            written = await asyncio.to_thread(keep.add, inbound)
         except ServiceError as error:
             per_maker.refund(inbound.maker_id)
             LOG.error("message deferred: it could not be stored", extra={"error": type(error).__name__})
             return Admission.BUSY
-        # Kept or not, it is not queued in this run (`taken` would have said so), so queue it now.
+        # Kept or not, it is not known to be queued in this run (`taken` would have said so), so queue it now. Kept
+        # already (not `written`): by an earlier run, or by this message delivered twice at once, the first still
+        # being written. A second run of it does nothing (the runtime's inbox claims each message once).
         if not queue.submit(inbound.maker_id, partial(handle_safely, inbound)):
-            await asyncio.to_thread(forget, inbound.message_id)  # not taken after all: it is sent again
+            if written:  # not taken after all: it is sent again. One kept before may hold queued work: it stays
+                await asyncio.to_thread(forget, inbound.message_id)
             per_maker.refund(inbound.maker_id)  # it was not taken, so it must not count against her
             LOG.warning("message deferred: too much work is waiting")
             return Admission.BUSY
