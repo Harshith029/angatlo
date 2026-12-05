@@ -130,11 +130,14 @@ Good to know:
   - 120 messages and 600 page reads a minute;
   - 20 new chats an hour;
   - 100 MB of uploads an hour, and 300 MB a day;
-  - about ₹100 of Sarvam work an hour, which is about five full cases. Each message is counted at what it may cost before the bot takes it.
+  - about ₹100 of Sarvam work an hour, which is about five full cases. Each message is counted at an estimate of what it may cost before the bot takes it.
 
-  Past a limit, she sees "Too many messages at once. Please wait a minute." Each maker may upload 200 files and 50 MB in all: photos up to 5 MB each, and voice notes up to 2 MB each. Uploads stop when all web chat files together reach 2 GB; the console's top bar shows the total.
+  Past a limit, she sees "Too many messages at once. Please wait a minute." Each maker may upload 200 files and 50 MB in all: photos up to 5 MB each, and voice notes up to 2 MB each. Uploads stop when all web chat files together reach 2 GB; the console's top bar shows the total. The bot also serves at most 100 connections at once, for everyone together. Past that, her page says the message was not sent and offers to send it again.
+
+  ₹100 an hour is more than the day's usual cap of ₹25, so one address alone can use up the day's Sarvam spending. Then voice, translation and label reading stop for every maker until the next day. So share the link only with makers, never in a public group.
 - **Her photos** are saved again without their hidden data, such as the phone's name and the GPS position of her kitchen.
 - **Delete my data** removes her case, her chat and her files. Only the goodbye stays on her screen.
+- **Idle web chats are deleted after 30 days.** A web chat with no new line, no new file and no change to her case or shop for 30 days is deleted the same way. This runs when the bot starts, then once a day. Opening the chat only to read it does not count. WhatsApp makers are never deleted this way. The bot's log says how many chats were deleted, never whose.
 - **Spending.** Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language and then reused, so only the first chat in each language pays for them. A full case costs about ₹10 to ₹15 of Sarvam. Raising `SARVAM_DAILY_RUPEES` for the user-test days is the team leader's decision. If the console's spend keeps rising while nobody is testing, someone else may have the link: close the tunnel and start a new one. Every maker then starts over, but her case stays in the console.
 
 ## 11. The accuracy run (9 December)

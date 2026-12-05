@@ -1,7 +1,7 @@
 # ADR 0004: Chat on a web page while Meta keeps WhatsApp restricted
 
 - **Status:** Accepted
-- **Date:** 3 Dec 2026, with the approved web chat plan
+- **Date:** 3 Dec 2026, with the approved web chat plan; updated 6 Dec 2026 after the code and security reviews
 - **Related:** [Architecture](../architecture.md) · [PRD](../PRD.md) · [Team setup](../../TEAM-SETUP.md), section 10
 
 ## Context
@@ -37,15 +37,19 @@
    - 120 messages and 600 page reads a minute;
    - 20 new chats an hour;
    - 100 MB of uploads an hour, and 300 MB a day;
-   - ₹100 of Sarvam work an hour. Each message is counted, high, at what it may cost before the bot takes it, and given back when the bot does not take it.
+   - ₹100 of Sarvam work an hour. Each message is counted at an estimate of what it may cost before the bot takes it, and given back when the bot does not take it. The estimate is a limit, not a bill: one long reply costs more than it counts, though over a whole case the estimate is above the cost. The day's spend guard is what caps the money.
 
-   Each maker also has the intake's 20 messages a minute, and at most 200 files and 50 MB of uploads. Uploads stop when all web chat files together reach 2 GB.
+   Each maker also has the intake's 20 messages a minute, and at most 200 files and 50 MB of uploads. Uploads stop when all web chat files together reach 2 GB. The server takes at most 100 connections at once, for everyone together (`app.MAX_CONNECTIONS`). Past that it answers 503, and her page offers to send again. An upload is held whole until it ends, so slow uploads can take at most about 500 MB of memory.
 8. **Voice.** Her voice notes are recorded in the phone's own format, which Sarvam takes, and stop at 28 s, inside Sarvam's 30 s limit. In web mode, replies are spoken as MP3 (`SarvamConfig.voice_codec`).
 9. **Saving credit, on both channels.**
    - Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language, then kept (`runtime/phrases.py`). A message that carries her details is never kept.
    - The spend guard checks Sarvam's own limits before it charges (`runtime/spend.py`), so a call Sarvam would refuse costs nothing.
+   - A Sarvam call that may already have been worked on, after a timeout or an HTTP 500, is not sent again at once, because Sarvam may have charged for it (`adapters/http.py`). The failure goes back to the bot's own retries, and the spend guard counts each try. Before 6 Dec, one charge in the guard could hide up to three charges by Sarvam.
 10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. The console stays on 127.0.0.1:8001, never on the tunnel.
 11. **Delete.** Her chat and her files go with her case, in one transaction (`SqliteCaseStore.purge`). Only the goodbye stays on her screen.
+    - **Idle web chats.** A web chat left idle for 30 days is deleted the same way, when the bot starts and then once a day (`runtime/idle_chats.py`). Idle means no new line in her chat, no new file, and no change to her case or her shop. Opening her chat to read it does not count. A WhatsApp maker is never deleted for being idle.
+    - Each run deletes at most 100 chats, each through her own queue, so a deletion never runs at the same time as a message of hers. If she wrote something since the check, her chat is kept. The log gives counts only, never whose chat.
+    - SQLite overwrites deleted rows (`secure_delete`), so her words do not stay in the database file's free space. Older copies can stay a while in its write-ahead file (`angatlo.db-wal`) until newer writes replace them.
 
 ## Consequences
 
@@ -61,7 +65,10 @@
 
 - **No notifications.** A reply that comes later, such as after a helper's FSSAI check, waits until she opens the page. Web push could come later.
 - **The address changes.** A quick tunnel's address changes each time it starts, and her cookie belongs to the old address. So every maker starts over, though her case stays in the console. A fixed address needs a named tunnel and a domain, or another tunnel service with an account. That is the team leader's decision.
-- **Anyone with the link can open a chat.** The limits make abuse slow and visible, not impossible: many addresses, or a phone that changes its IPv6 block, can still reach the day's Sarvam cap. Everyone on one Wi-Fi shares one address, which allows about five full cases an hour. There is no CAPTCHA and no proof of work.
+- **Anyone with the link can open a chat.** The limits make abuse slow and visible, not impossible.
+  - One address alone can use up the day's Sarvam cap. Its ₹100 an hour is more than the usual cap of ₹25 a day, and as much as the user-test days' cap of ₹100. The spend guard then refuses every Sarvam call until the next day, for every maker. The money stays capped, but voice, translation and label reading stop.
+  - Everyone on one Wi-Fi shares one address, which allows about five full cases an hour. A lower limit per address would stall a group of makers on one café's Wi-Fi. So the team shares the link only with makers, watches the console's spend, and starts a new tunnel if spend climbs while nobody is testing ([Team setup](../../TEAM-SETUP.md), section 10).
+  - There is no CAPTCHA and no proof of work.
 - **The Origin check needs the public name.** It relies on the quick tunnel passing its `trycloudflare.com` name through as the Host header. Cloudflare's docs give `httpHostHeader` an empty default, which leaves the Host header as it came. The live run on 4 Dec confirmed it: through a quick tunnel, the page's own requests passed the Origin check, and a request with another site's Origin got 403.
 - **iPhone.** Edge cannot stand in for iPhone Safari, so one check on a real iPhone is needed.
 - **Known limits from the code and security reviews of 3 Dec.** Four were fixed on 4 Dec:
@@ -77,7 +84,13 @@
   - Voice notes are kept with their container's own data, such as the recording app's name. Only photos are cleaned, as a photo can carry the place it was taken.
   - On the laptop, `__Host-` cookies for localhost are shared by every port. Through the tunnel, each address has its own.
   - The translation model is not part of a kept translation's key. After Sarvam changes the model, the team runs `forget` for each language.
-  - Web chats are not deleted after a time; she deletes hers from the menu. Her cookie lasts 30 days from her last visit, so no chat goes unreachable before 3 January 2027, after the finale. Deleting chats left idle that long is the next step after the finale.
+- **From the code and security reviews of 6 Dec**, fixed the same day:
+  - Web chats left idle for 30 days are deleted, and deleted rows are overwritten in the database file (decision 11).
+  - The server takes at most 100 connections at once (decision 7).
+  - A Sarvam call that may have been charged is not sent again at once (decision 9).
+  - When Sarvam is busy for a moment, her voice note is heard again a little later, instead of the bot saying it did not understand.
+
+  Left: one address can use up the day's Sarvam cap (see above).
 
 ## Sources
 
