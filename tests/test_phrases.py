@@ -96,6 +96,17 @@ def test_its_voice_note_is_made_once_for_each_language_and_voice(database):
     assert len(sarvam.voices) == 2
 
 
+def test_an_mp3_made_when_opus_was_asked_for_is_not_kept_under_the_opus_voice(database):
+    """CodeRabbit, 5 Dec: Sarvam's opus can fall back to mp3 (adapters/sarvam.py). Kept under the opus voice, that mp3
+    would go out in place of WhatsApp's voice note in every chat after, even once opus worked again."""
+    sarvam = FakeSarvam()  # speaks mp3 only, as Sarvam does once its opus has failed
+    kept = kept_with(database, sarvam, voice="bulbul:v3/priya/opus")
+    words = kept.translate(MESSAGES["ask_veg"], "en-IN", "kn-IN")
+    assert kept.speak(words, "kn-IN").mime_type == "audio/mpeg"  # she still hears it
+    kept.speak(words, "kn-IN")
+    assert len(sarvam.voices) == 2 and count(database, "phrase_voices") == 0
+
+
 def test_kept_phrases_outlast_a_restart(tmp_path):
     sarvam = FakeSarvam()
     for _ in range(2):  # the second database is the bot after a restart

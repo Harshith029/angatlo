@@ -2,7 +2,7 @@
 
 Made on 4 Dec 2026, 15:21 India time by `python -m angatlo.cli.cost_report`, from the bot's database. It counts every case that used a paid service.
 
-Each cost is at most what Sarvam charged: a voice note is priced as a 30-second one (Rs 0.25), a label photo for every job a read may take (Rs 2.00), and a message the bot had kept from before as if it were paid for again. A time runs from her first step to the first time the bot sent her that message. A deleted case keeps only what it used, so its times are gone. No maker is named: each case appears by its case id only.
+Each cost is an upper estimate of what Sarvam charged: a voice note is priced as a 30-second one (Rs 0.25), a label photo for every job a read may take (Rs 2.00), and a message the bot had kept from before as if it were paid for again. A time runs from her first step to the first time the bot sent her that message. A deleted case keeps only what it used, so its times are gone. No maker is named: each case appears by its case id only.
 
 | Case | First paid use (India time) | Photos read | Voice notes | Characters translated | Characters spoken | Label ready after | Listing passed after | Cost, at most |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- | ---: |

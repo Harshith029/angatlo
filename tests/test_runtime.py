@@ -321,6 +321,23 @@ def test_label_reader_failing_twice_hands_over_to_a_helper():
     world.runtime.fire_timer(MAKER, "photos_settled")
     assert world.case(MAKER).stage == Stage.WAITING
     assert [h[1] for h in world.handoffs.opened] == ["unreadable_label"]
+    # CodeRabbit, 5 Dec: the guard charges each read before it runs, so a read that failed is metered too
+    assert world.meter.total("label_reader", "photos") == 2
+
+
+def test_photos_that_could_not_be_fetched_are_not_metered_as_read(monkeypatch):
+    def gone(media_id: str) -> Media:
+        raise TemporaryError("media expired")
+
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    monkeypatch.setattr(world.messenger, "fetch_media", gone)  # gone by the time it is read: nothing reached Sarvam
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    assert [h[1] for h in world.handoffs.opened] == ["unreadable_label"]
+    assert world.meter.total("label_reader", "photos") == 0
 
 
 def test_a_failed_whatsapp_send_does_not_lose_her_turn():
@@ -330,6 +347,18 @@ def test_a_failed_whatsapp_send_does_not_lose_her_turn():
     case = world.case(MAKER)
     assert case.stage == Stage.CONSENT
     assert world.audit.rows[-1][1:] == ("say_failed", "welcome_consent")
+
+
+def test_the_translation_meter_counts_every_character_given_to_translation():
+    """CodeRabbit, 5 Dec: the meter took each reply's translated length, without its button titles, and nothing for a
+    reply that then failed to send, while Sarvam charges for every English text it is given (runtime/spend.py)."""
+    world = make_world()
+    run_demo(world)  # in Telugu: her words, each reply and its buttons go to translation
+    world.messenger.fail_sends_with = TemporaryError("WhatsApp: 503")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)  # its replies are translated, then not sent
+    assert world.audit.rows[-1][1] == "say_failed"
+    given = sum(len(text) for text, _, _ in world.translator.calls)
+    assert world.meter.total("sarvam_translate", "characters") == given > 0
 
 
 def test_nothing_is_written_or_spent_for_a_maker_this_channel_cannot_reach():

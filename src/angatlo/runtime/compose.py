@@ -27,6 +27,7 @@ class _KeepUnknown(dict[str, str]):
 class Composed:
     body: str
     buttons: tuple[OutgoingButton, ...]
+    translated_characters: int = 0  # the English given to translation, which Sarvam charges by, whatever came back
 
 
 def is_english(language: str) -> bool:
@@ -43,9 +44,11 @@ def compose(say: Say, language: str, translator: Translator, web: bool = False) 
     if is_english(language):
         return Composed(body, buttons)
     translated = _translate(body, language, translator)
+    # Never risk a changed price, date, FSSAI number or command in her language: she gets the English instead.
     if translated is None or not keeps_fixed(body, translated):
-        return Composed(body, buttons)  # never risk a changed price, date, FSSAI number or command in her language
-    return Composed(translated, tuple(_translated_title(b, language, translator) for b in buttons))
+        return Composed(body, buttons, len(body))
+    titles = tuple(_translated_title(b, language, translator) for b in buttons)
+    return Composed(translated, titles, len(body) + sum(len(b.title) for b in buttons))
 
 
 def _translate(text: str, language: str, translator: Translator) -> str | None:

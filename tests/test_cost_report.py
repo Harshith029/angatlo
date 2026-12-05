@@ -57,6 +57,13 @@ def test_the_summary_gives_the_middle_the_average_and_the_highest_case(path):
     assert "median Rs 13.13, mean Rs 13.13, highest Rs 25.75" in written  # (25.75 + 0.50) / 2, rounded up
 
 
+def test_each_cost_is_called_an_upper_estimate_of_what_sarvam_charged(path):
+    """CodeRabbit, 5 Dec: "each cost is at most what Sarvam charged" said the reverse of what the figures are."""
+    written = report(path)
+    assert "Each cost is an upper estimate of what Sarvam charged:" in written
+    assert "at most what Sarvam charged" not in written
+
+
 def test_the_spend_guards_ledger_is_shown_beside_from_the_first_case_on(path):
     assert "The spend guard charged Rs 8.41 from 3 Dec, 09:30 to now" in report(path)
 

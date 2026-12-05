@@ -10,9 +10,20 @@ from types import SimpleNamespace
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+from playwright.sync_api import sync_playwright
 from test_label_template import COPIED_TABLE, HASH, PRODUCT, READING
 
-from angatlo.adapters.render import LABEL_URL, LOAD_FONTS, SHEET_URL, EdgeLabelDrawer, _Job, asset_path, css_px
+from angatlo.adapters.render import (
+    LABEL_URL,
+    LOAD_FONTS,
+    SHEET_URL,
+    EdgeLabelDrawer,
+    _Job,
+    asset_path,
+    css_px,
+    run_in_page,
+)
 from angatlo.label_template import ASSET_ORIGIN, ASSETS_DIR, LABEL_MM, label_html, sheet_html
 from angatlo.models import LabelReading
 from angatlo.runtime.ports import PermanentError, TemporaryError
@@ -73,8 +84,9 @@ class StandInPage:
     def goto(self, url, wait_until):
         pass
 
-    def evaluate(self, script):
-        return list(self.fonts_missing) if script == LOAD_FONTS else False
+    def wait_for_function(self, expression, arg=None, timeout=None):  # the drawer's only way to run a script
+        value = list(self.fonts_missing) if LOAD_FONTS in expression else False
+        return SimpleNamespace(json_value=lambda: {"value": value})
 
     def locator(self, selector):
         return self
@@ -165,6 +177,20 @@ def test_edge_that_cannot_start_sends_her_label_to_a_helper(monkeypatch):
         drawer.close()
 
 
+def test_edge_slow_to_start_is_worth_trying_again(monkeypatch):
+    """CodeRabbit, 5 Dec: a start that only timed out was taken for Edge missing, so her label went to a helper."""
+    playwright = StandInPlaywright(PlaywrightTimeout("Timeout 180000ms exceeded."), StandInBrowser())
+    playwright_as(monkeypatch, playwright)
+    drawer = EdgeLabelDrawer(wait_seconds=5)
+    try:
+        with pytest.raises(TemporaryError, match="slow to start"):
+            drawer.draw(*pages())
+        assert drawer.draw(*pages()) == (PNG, PDF)
+        assert playwright.launched == 2
+    finally:
+        drawer.close()
+
+
 def test_when_playwright_cannot_start_a_waiting_label_is_told_at_once(monkeypatch):
     """Review, 1 Dec: a start-up error other than Playwright's own left callers waiting the full minute."""
     playwright_as(monkeypatch, OSError("the driver could not start"))
@@ -242,6 +268,44 @@ def test_edge_draws_her_label_as_a_sharp_picture_and_her_sheet_as_one_a4_page(ed
 def test_every_bundled_font_loads_and_her_own_script_draws(edge):
     png, _ = edge.draw(*pages(replace(READING, food_name_front="సాంబార్ పొడి / सांबार पोडी / ಸಾಂಬಾರ್ ಪುಡಿ")))
     assert png_size(png)[0] > 0  # the drawer refuses a label whose fonts did not all load
+
+
+@pytest.mark.render
+def test_a_font_that_never_arrives_counts_as_not_loaded_instead_of_holding_edge():
+    """CodeRabbit, 5 Dec: evaluate has no time limit, so one font load that never ended held the drawer for good."""
+    held_for_5_s = (f"async waitMs => Promise.race([({LOAD_FONTS})(waitMs), "
+                    "new Promise(done => setTimeout(done, 5000, 'held'))])")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        try:
+            page = browser.new_page()
+            page.route("**/held.ttf", lambda route: None)  # never answered, like a load that hangs
+            page.set_content("<style>@font-face { font-family: Held; src: url(https://fonts.example/held.ttf); }"
+                             "</style><p>x</p>")
+            assert page.evaluate(held_for_5_s, 500) == ["Held"]
+        finally:
+            browser.close()
+
+
+@pytest.mark.render
+def test_a_page_that_stops_answering_is_given_up_on_at_its_time_limit():
+    """CodeRabbit, 5 Dec: page.evaluate has no time limit, so a page stuck in a script held the drawer for good. The
+    drawer runs its checks through run_in_page, whose limit Playwright keeps outside the page; the error that ends
+    it closes that Edge, and the next label starts a fresh one (test_a_crash_while_drawing_...)."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        try:
+            page = browser.new_page()
+            assert run_in_page(page, "async n => [n, 'answered']", 7, timeout_ms=5000) == [7, "answered"]
+            assert run_in_page(page, "() => false", timeout_ms=5000) is False
+            page.evaluate("() => { setTimeout(() => { for (;;) {} }, 100); }")  # the page stops answering
+            time.sleep(0.5)
+            started = time.monotonic()
+            with pytest.raises(PlaywrightTimeout):
+                run_in_page(page, "() => true", timeout_ms=1000)
+            assert time.monotonic() - started < 5
+        finally:
+            browser.close()
 
 
 @pytest.mark.render
