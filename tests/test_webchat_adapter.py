@@ -112,6 +112,19 @@ def test_a_file_sent_again_brings_back_the_file_kept_the_first_time(database):
     assert chat.add_line(SAVITRI, "web-1", FILE, upload=PHOTO).line.media_id == first.media_id
 
 
+def test_her_tap_keeps_the_button_she_tapped_and_brings_it_back_when_sent_again(database):
+    """CodeRabbit's re-check of a522eed: the bot must be given what her chat shows, and a tap's line shows only the
+    button's title, so the line keeps the button too. Only a tap keeps one."""
+    chat, yes = WebChat(database), OutgoingButton("G0:yes", "Yes")
+    first = chat.add_line(SAVITRI, "web-1", TAP, "Yes", tapped=yes).line
+    assert first.buttons == (yes,) and first == chat.lines(SAVITRI).lines[0]
+    assert chat.add_line(SAVITRI, "web-1", TAP, "No", tapped=OutgoingButton("G0:no", "No")).line == first
+    for kind, upload in ((TEXT, None), (FILE, PHOTO)):
+        with pytest.raises(ValueError):
+            chat.add_line(SAVITRI, "web-2", kind, upload=upload, tapped=yes)
+    assert chat.lines(SAVITRI).lines == (first,)
+
+
 def test_a_chat_has_started_once_it_has_any_line(database):
     chat = WebChat(database)
     assert not chat.started(SAVITRI)

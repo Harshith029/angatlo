@@ -63,7 +63,7 @@ class Line:
     side: str  # HER, ANGATLO or HELPER
     kind: str  # TEXT, TAP, BUTTONS or FILE
     text: str = field(repr=False)  # the words; for a file, its caption
-    buttons: tuple[OutgoingButton, ...] = ()
+    buttons: tuple[OutgoingButton, ...] = ()  # Angatlo's choices; on her tap, the one she tapped, for the bot
     media_id: str = ""
     mime_type: str = ""
     written_at: str = ""
@@ -122,11 +122,13 @@ class WebChat:
     # ---------- her side, for the routes ----------
 
     def add_line(self, maker_id: str, message_id: str, kind: str, text: str = "",
-                 upload: Media | None = None) -> Written:
-        """Her line, with the file she sent if any, written together. When her chat has a line for this message
-        already (the page sent it again), that line, and nothing is written. UploadRefused past a cap."""
-        if kind not in HER_KINDS or (kind == FILE) != (upload is not None) or not self.reaches(maker_id):
-            raise ValueError("her line is words, a tap or a file, from a web chat maker")
+                 upload: Media | None = None, tapped: OutgoingButton | None = None) -> Written:
+        """Her line, with the file she sent if any, written together. A tap's line shows only the title, so it keeps
+        the button she tapped too. When her chat has a line for this message already (the page sent it again), that
+        line, and nothing is written: the bot is given what it says. UploadRefused past a cap."""
+        if (kind not in HER_KINDS or (kind == FILE) != (upload is not None) or (tapped is not None and kind != TAP)
+                or not self.reaches(maker_id)):
+            raise ValueError("her line is words, a tap (with its button) or a file, from a web chat maker")
         with self._db.transaction() as connection:
             found = connection.execute(f"{_LINE_COLUMNS} WHERE line.maker_id = ? AND line.message_id = ?",
                                        (maker_id, message_id)).fetchone()
@@ -136,10 +138,10 @@ class WebChat:
             if upload is not None:
                 self._check_room(connection, maker_id, len(upload.data))
                 media_id, mime_type = self._keep(connection, maker_id, HER, upload), upload.mime_type
-            written_at = self._now()
-            line_id = self._insert(connection, maker_id, HER, kind, text, written_at, media_id=media_id,
-                                   message_id=message_id)
-        return Written(Line(line_id, HER, kind, text, (), media_id, mime_type, written_at), new=True)
+            written_at, buttons = self._now(), () if tapped is None else (tapped,)
+            line_id = self._insert(connection, maker_id, HER, kind, text, written_at, buttons=buttons,
+                                   media_id=media_id, message_id=message_id)
+        return Written(Line(line_id, HER, kind, text, buttons, media_id, mime_type, written_at), new=True)
 
     def take_back(self, maker_id: str, message_id: str) -> None:
         """Her line out of her chat again, with its file: the bot did not take her message."""

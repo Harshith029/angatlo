@@ -16,7 +16,7 @@ from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.intake import RateLimit, SlowBody
 from angatlo.qr import qr_svg
-from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, OutgoingButton, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteIntake
 from angatlo.server import create_app
 from angatlo.settings import Settings
@@ -238,13 +238,23 @@ def test_a_line_left_by_an_earlier_try_runs_when_the_page_sends_it_again(chat):
     assert [inbound.text for inbound in site.bot.messages] == ["hi"] and len(site.lines()) == 2
 
 
-def test_a_tap_shows_its_title_and_gives_the_bot_the_buttons_id(chat):
+def test_a_tap_line_kept_before_taps_kept_their_button_runs_the_button_the_page_sends(chat):
     site = Site(chat)
-    site.visit()
+    maker = site.visit()
+    chat.add_line(maker, message_id(maker, "msg-0002"), "tap", "Yes")  # no button: written by an older version
+    assert tap(site.client, "G0:yes:ab12", "Yes").status_code == 200
+    assert [inbound.button_id for inbound in site.bot.messages] == ["G0:yes:ab12"]
+
+
+def test_a_tap_shows_its_title_keeps_its_button_and_gives_the_bot_the_buttons_id(chat):
+    site = Site(chat)
+    maker = site.visit()
     assert tap(site.client, "G0:yes:ab12", "ಹೌದು").status_code == 200
     [inbound] = site.bot.messages
     assert (inbound.kind, inbound.button_id) == (InboundKind.BUTTON, "G0:yes:ab12")
-    assert (site.lines()[0]["kind"], site.lines()[0]["text"]) == ("tap", "ಹೌದು")
+    assert chat.lines(maker).lines[0].buttons == (OutgoingButton("G0:yes:ab12", "ಹೌದು"),)
+    mine = site.lines()[0]
+    assert (mine["kind"], mine["text"], mine["buttons"]) == ("tap", "ಹೌದು", [])  # no button on her page to tap again
 
 
 def test_a_tap_must_carry_a_buttons_id_and_a_short_title(chat):
@@ -452,6 +462,68 @@ def test_a_restart_runs_her_messages_in_the_order_she_sent_them_even_one_the_bot
     assert say(site.client, "no", message="msg-0003").status_code == 200  # a newer one
     assert say(site.client, "hi", message="msg-0001").status_code == 200  # the page sends the first again
     assert [kept.text for kept in journal.unfinished()] == ["hi", "yes", "no"]
+
+
+def test_a_message_sent_again_with_other_words_gives_the_bot_the_words_her_chat_shows(database):
+    """CodeRabbit's re-check of a522eed: the page sends a message again as it first was, but a page changed by hand
+    could send other words under its id. Her chat keeps the first words, so the bot gets those, and so does the
+    journal, which keeps what was queued (15381af): never words her chat does not show."""
+    chat, journal, later = WebChat(database), SqliteIntake(database), Later()
+    site = Site(chat, worker=later, journal=journal)
+    maker = site.visit()
+    left = message_id(maker, "msg-0001")
+    chat.add_line(maker, left, "text", "hi")  # the last run left her line and the message it kept
+    journal.add(Inbound(left, maker, InboundKind.TEXT, text="hi"))
+    reply = say(site.client, "bye")
+    [line] = site.lines()
+    assert (reply.status_code, reply.json(), line["text"]) == (200, {"line": line["id"]}, "hi")
+    assert [kept.text for kept in journal.unfinished()] == ["hi"]
+    [task] = later.tasks
+    task()
+    assert [inbound.text for inbound in site.bot.messages] == ["hi"]
+
+
+def test_a_tap_sent_again_with_another_button_gives_the_bot_the_button_her_chat_shows(database):
+    """As above, for a tap: her line shows the title of the button she tapped and keeps the button."""
+    chat, journal, later = WebChat(database), SqliteIntake(database), Later()
+    site = Site(chat, worker=later, journal=journal)
+    maker = site.visit()
+    left = message_id(maker, "msg-0002")
+    chat.add_line(maker, left, "tap", "Yes", tapped=OutgoingButton("A:q1:yes", "Yes"))
+    journal.add(Inbound(left, maker, InboundKind.BUTTON, button_id="A:q1:yes"))
+    assert tap(site.client, "A:q1:no", "No").status_code == 200
+    assert [kept.button_id for kept in journal.unfinished()] == ["A:q1:yes"]
+    [task] = later.tasks
+    task()
+    assert [inbound.button_id for inbound in site.bot.messages] == ["A:q1:yes"]
+
+
+HER_LINE = {  # her line for msg-0001, as an earlier try wrote it
+    "words": lambda chat, maker, mid: chat.add_line(maker, mid, "text", "hi"),
+    "tap": lambda chat, maker, mid: chat.add_line(maker, mid, "tap", "Yes", tapped=OutgoingButton("A:q1:yes", "Yes")),
+    "photo": lambda chat, maker, mid: chat.add_line(maker, mid, "file", upload=Media("", "image/jpeg", b"\xff\xd8\xff")),
+}
+SENT_AGAIN_AS = {  # msg-0001 sent again through a route
+    "words": lambda client: say(client, "hi"),
+    "tap": lambda client: tap(client, "A:q1:yes", "Yes", message="msg-0001"),
+    "photo": lambda client: send(client, "/chat/photo", phone_photo(), message="msg-0001"),
+    "voice": lambda client: send(client, "/chat/voice", WEBM, message="msg-0001"),
+}
+
+
+@pytest.mark.parametrize("kept, again", [("words", "tap"), ("tap", "words"), ("photo", "words"), ("words", "photo"),
+                                         ("photo", "voice")])
+def test_a_message_sent_again_as_another_kind_is_refused_and_never_reaches_the_bot(chat, kept, again):
+    """The code review of the fix above: an id names one of her messages, whatever the route, so a page changed by
+    hand could send her tap's id again as words, or her photo's as a voice note. Her chat would show one message and
+    the bot get another, so such a request is refused, and nothing is written."""
+    site = Site(chat)
+    maker = site.visit()
+    site.agreed.add(maker)
+    HER_LINE[kept](chat, maker, message_id(maker, "msg-0001"))
+    reply = SENT_AGAIN_AS[again](site.client)
+    assert (reply.status_code, reply.json()) == (409, {"error": "another_message"})
+    assert site.bot.messages == [] and len(site.lines()) == 1 and chat.uploads(maker) == int(kept == "photo")
 
 
 NOT_PHOTOS ={"words": lambda: b"just some words", "gif": gif, "a-jpeg-start-then-junk": lambda: b"\xff\xd8\xff" + bytes(500)}

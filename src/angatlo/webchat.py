@@ -74,13 +74,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from angatlo.adapters.label_reader_sarvam import ATTEMPTS as READ_JOBS
 from angatlo.adapters.sarvam import MAX_SPEECH_SECONDS, MAX_TRANSLATE_CHARACTERS
-from angatlo.adapters.webchat import FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
+from angatlo.adapters.webchat import BUTTONS, FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
 from angatlo.agent import progress
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, Taken, read_capped
 from angatlo.qr import qr_svg
 from angatlo.runtime.engine import BEFORE_CONSENT
-from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, ServiceError
+from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, OutgoingButton, ServiceError
 from angatlo.runtime.spend import (
     DOC_AI_PAISE_PER_PAGE,
     STT_PAISE_PER_CALL,
@@ -268,6 +268,7 @@ class _Message:
     paise: int  # what it may cost on Sarvam, counted high
     inbound: Callable[[str, Line], Inbound]  # the bot's message, from its id and her line
     upload: Media | None = None
+    tapped: OutgoingButton | None = None  # for a tap, the button, which her line keeps
 
 
 class _Routes:
@@ -312,23 +313,26 @@ class _Routes:
         return Response(found.data, media_type=found.kind, headers=headers)
 
     async def text(self, request: Request) -> Response:
-        """What she typed."""
+        """What she typed. The bot gets the words of her line: for a message the page sends again, the words it
+        first came with, whatever comes this time (CodeRabbit's re-check of a522eed)."""
         maker, address = self._caller(request)
         body = await _json(request)
         client_id = _client_id(body.get("id"))
         words = self._words(body.get("text"))
         return await self._deliver(maker, address, client_id, _Message(
-            TEXT, words, text_paise(words), lambda mid, line: Inbound(mid, maker, InboundKind.TEXT, text=words)))
+            TEXT, words, text_paise(words), lambda mid, line: Inbound(mid, maker, InboundKind.TEXT, text=line.text)))
 
     async def button(self, request: Request) -> Response:
-        """One of Angatlo's buttons, tapped: the bot gets its id, her chat shows its title."""
+        """One of Angatlo's buttons, tapped: the bot gets its id, her chat shows its title. Her line keeps the
+        button, so a tap the page sends again gives the bot the button her chat shows."""
         maker, address = self._caller(request)
         body = await _json(request)
         client_id = _client_id(body.get("id"))
-        button_id = _plain(body.get("button"), MAX_BUTTON_ID)
-        title = _plain(body.get("title"), MAX_TITLE)
+        tapped = OutgoingButton(_plain(body.get("button"), MAX_BUTTON_ID), _plain(body.get("title"), MAX_TITLE))
         return await self._deliver(maker, address, client_id, _Message(
-            TAP, title, REPLY_PAISE, lambda mid, line: Inbound(mid, maker, InboundKind.BUTTON, button_id=button_id)))
+            TAP, tapped.title, REPLY_PAISE,
+            lambda mid, line: Inbound(mid, maker, InboundKind.BUTTON, button_id=_button_of(line, tapped)),
+            tapped=tapped))
 
     async def photo(self, request: Request) -> Response:
         """A photo she took or chose, saved again without its hidden data."""
@@ -464,10 +468,14 @@ class _Routes:
 
     async def _write_and_admit(self, maker: str, mid: str, message: _Message) -> tuple[Line | None, bool]:
         """Her line, written (or found, when the page sent it again), and her message admitted: the line, and
-        whether the bot had taken the message before. When the bot does not take it, the line comes back out,
-        so the page can offer to send it again. One taken before her chat was deleted (it was her "Yes,
-        delete") comes back out too: her chat keeps only the goodbye, and there is no line (None)."""
-        written = await self._stored(self._chat.add_line, maker, mid, message.kind, message.text, message.upload)
+        whether the bot had taken the message before. A line found that is not this message is refused (409). When
+        the bot does not take it, the line comes back out, so the page can offer to send it again. One taken before
+        her chat was deleted (it was her "Yes, delete") comes back out too: her chat keeps only the goodbye, and there
+        is no line (None)."""
+        written = await self._stored(self._chat.add_line, maker, mid, message.kind, message.text, message.upload,
+                                     message.tapped)
+        if not written.new and not _same_message(written.line, message):
+            raise _Refused(409, "another_message")
         if message.upload is not None and written.new:
             await self._still_agreed(maker, mid)
         admission = await self._admit(message.inbound(mid, written.line))
@@ -732,11 +740,28 @@ def _after(value: str) -> int:
 # ---------- answering ----------
 
 def _shown(line: Line) -> dict[str, Any]:
-    """A line as her page reads it."""
+    """A line as her page reads it. Only Angatlo's choices are buttons there: the one her tap's line keeps is for the
+    bot, and on her page she could tap it again."""
+    choices = line.buttons if line.kind == BUTTONS else ()
     return {"id": line.id, "side": line.side, "kind": line.kind, "text": line.text,
-            "buttons": [{"id": button.id, "title": button.title} for button in line.buttons],
+            "buttons": [{"id": button.id, "title": button.title} for button in choices],
             "file": f"/chat/media/{line.media_id}" if line.media_id else "", "type": line.mime_type,
             "at": line.written_at}
+
+
+def _same_message(line: Line, message: _Message) -> bool:
+    """Whether her line, found under this request's id, is the message it sends: the same kind of line, and for a file
+    the same kind of file. Her page sends a message again only as it first was, so any other is a page changed by
+    hand: her chat would show one message and the bot be given another."""
+    if line.kind != message.kind:
+        return False
+    return message.upload is None or line.mime_type.partition("/")[0] == message.upload.mime_type.partition("/")[0]
+
+
+def _button_of(line: Line, sent: OutgoingButton) -> str:
+    """The id of the button her tap's line keeps. A line written before taps kept theirs has none, so the one sent:
+    only a page changed by hand would send another button under its id, and only for a line from before this version."""
+    return line.buttons[0].id if line.buttons else sent.id
 
 
 def _file_response(media: Media, wanted: str) -> Response:
