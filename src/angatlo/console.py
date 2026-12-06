@@ -431,9 +431,11 @@ def _write(chat: WebChat, handoffs: SqliteHandoffs, audit: SqliteAudit, task: Ha
            outcome: _Outcome) -> None:
     """In her queue, so the helper's words land after whatever the bot is still sending her. Her task is looked up
     again there: a delete ahead of the words in her queue (hers, or the idle clean-up's) took her task and her chat,
-    and writing would start her chat again (CodeRabbit on #9)."""
+    and writing would start her chat again (CodeRabbit on #9). It must still be her task, with the same case and
+    kind, as in _close: SQLite can give a deleted task's number to the next task opened, another maker's."""
     try:
-        if handoffs.get(task.id) is None:
+        current = handoffs.get(task.id)
+        if current is None or (current.case_id, current.kind) != (task.case_id, task.kind):
             outcome.gone = True
             return
         chat.send_from_helper(maker_id, text)

@@ -149,6 +149,25 @@ def test_words_queued_behind_her_idle_delete_never_land_in_her_deleted_chat(data
     assert desk.chat.lines(HER).lines == () and desk.audit.rows("c1") == []
 
 
+def test_words_queued_behind_her_delete_check_her_task_is_still_hers_not_a_new_one_with_its_number(database):
+    """CodeRabbit on #9: SQLite gives a new row the highest number plus one, so once her task (the highest) was
+    deleted, another maker's new task took its number while her words waited. The words found a task under that
+    number and started her deleted chat again. They now check that it is still her task: the same case and kind."""
+    desk = web_desk(database, queue=HerDeleteFirst())
+    task_id = her_task(desk)
+
+    def her_delete_then_another_makers_task() -> None:
+        desk.cases.purge_if_idle(HER, datetime.now(UTC) + timedelta(minutes=1))
+        desk.cases.save(Case("c2", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+        desk.handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
+
+    desk.queue.delete = her_delete_then_another_makers_task
+    page = write(desk, task_id, "Checking now")
+    assert desk.handoffs.get(task_id).case_id == "c2"  # her task's number now names the other maker's task
+    assert page.status_code == 404 and "Nothing was sent" in page.text
+    assert desk.chat.lines(HER).lines == () and desk.audit.rows("c1") == [] and desk.audit.rows("c2") == []
+
+
 def test_a_message_still_waiting_in_her_queue_says_so_then_lands(database):
     desk = web_desk(database, queue=Later(), wait_seconds=0.05)
     task_id = her_task(desk)
