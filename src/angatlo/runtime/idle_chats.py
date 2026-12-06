@@ -7,8 +7,9 @@
   with a message still kept in the intake journal (the last run took it but did not finish it): it runs at the next
   start in web mode, and only after that can her chat be idle.
 - What goes: all that "Delete my data" deletes. That is her case, her chat and its files, her shop profile, her
-  labels, her batch log, her test listings, her waiting timers, and her case's helper tasks and timeline. What her
-  case cost stays in the usage table, with nothing of hers in it.
+  labels, her batch log, her test listings, her waiting timers, and her case's helper tasks and timeline, with a task
+  that asked a helper to reach her before any case of hers was saved. What her case cost stays in the usage table,
+  with nothing of hers in it.
 - When: as the bot starts, then once a day. Each delete waits in her own queue, behind anything of hers already
   there, and checks again as it deletes, in one step, so a line she wrote meanwhile keeps everything. If she comes
   back after the delete, she starts a new chat.

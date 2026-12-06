@@ -363,8 +363,8 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and in the same step all else kept for her: her case's helper tasks and timeline, her
-        waiting timers, her shop profile (her address, location pin and phone), her drawn labels, her batch log, the
+        """Her case goes, and in the same step all else kept for her: her case's helper tasks and timeline (and a
+        task that asked a helper to reach her before any case of hers was saved), her waiting timers, her shop profile (her address, location pin and phone), her drawn labels, her batch log, the
         test listings she approved, and on the web chat her chat and its files. Then, with nothing of hers left, the
         older copies of them are erased, once (CodeRabbit on #9)."""
         with self._db.transaction() as connection:
@@ -951,7 +951,7 @@ def _sha(text: str) -> str:
 
 # All that is kept under her id. "Delete my data" (purge) and the idle web chat clean-up (purge_if_idle) both use this
 # one list, so a table added here is deleted by both. Her case's helper tasks and timeline, kept under her case's id
-# instead, go in the same step (_HER_CASE_ROWS).
+# instead, go in the same step (_HER_CASE_ROWS), and so do those of a task that names her (_CASES_OF_TASKS_NAMING).
 _HER_ROWS = (
     "DELETE FROM cases WHERE maker_id = ?",
     "DELETE FROM timers WHERE maker_id = ?",
@@ -976,11 +976,17 @@ _KEPT_MESSAGE_OF = "SELECT 1 FROM intake WHERE CASE WHEN json_valid(body) THEN j
 
 
 _HER_CASE_ROWS = ("DELETE FROM handoffs WHERE case_id = ?", "DELETE FROM audit WHERE case_id = ?")
+# The cases of the helper tasks that name her. When her first message is lost and even "send it again" cannot reach her,
+# a café helper is asked to contact her (Runtime.give_up) under a case id that was never saved, so only the task's
+# details lead to her (CodeRabbit on #9). Ends with the maker to match; a damaged row matches no one.
+_CASES_OF_TASKS_NAMING = ("SELECT case_id FROM handoffs WHERE "
+                          "CASE WHEN json_valid(detail) THEN json_extract(detail, '$.maker_id') END = ")
 
 
 def _delete_her_rows(connection: sqlite3.Connection, maker_id: str) -> None:
     """Everything of hers, in the caller's one transaction: a crash cannot leave her tasks without her case."""
-    found = connection.execute("SELECT case_id FROM cases WHERE maker_id = ?", (maker_id,)).fetchall()
+    found = connection.execute(f"SELECT case_id FROM cases WHERE maker_id = ? UNION {_CASES_OF_TASKS_NAMING}?",
+                               (maker_id, maker_id)).fetchall()
     for statement in _HER_ROWS:
         connection.execute(statement, (maker_id,))
     for (case_id,) in found:

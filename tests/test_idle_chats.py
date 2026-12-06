@@ -9,7 +9,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+from test_runtime import make_world
 from test_shops import SAVED
+from test_sqlite_store import sqlite_runtime
 
 from angatlo.adapters.webchat import FILE, TEXT, WebChat
 from angatlo.agent.state import Case
@@ -91,6 +93,40 @@ def test_a_web_chat_idle_for_30_days_goes_whole_as_delete_my_data_would(database
     assert kept_for(database, SAVITRI, "c1") == GONE
     assert kept_for(database, LAKSHMI, "c2") == FULL
     assert cases.idle_web_makers(CUTOFF, limit=10) == []
+
+
+def _delete_my_data(cases: SqliteCaseStore) -> bool:
+    cases.purge(SAVITRI)
+    return True
+
+
+def _idle(cases: SqliteCaseStore) -> bool:
+    return cases.purge_if_idle(SAVITRI, CUTOFF)
+
+
+@pytest.mark.parametrize("delete", [_delete_my_data, _idle], ids=["delete my data", "idle for 30 days"])
+def test_a_helper_task_opened_before_her_case_was_saved_goes_with_her(database, delete):
+    """CodeRabbit on #9: her first message was lost, and "send it again" could not reach her either, so a café helper
+    was asked to contact her (Runtime.give_up): a task with her id in it, under a case id that no saved case has. A
+    delete found her tasks only through her saved case, so this one stayed behind with her id."""
+    world = make_world()
+    world.runtime = sqlite_runtime(world, database)
+    WebChat(database, clock=at(LONG_AGO)).add_line(SAVITRI, "web-1", TEXT, "hi")
+    world.messenger.fail_sends_with = TemporaryError("web chat: database busy")
+    world.runtime.give_up(Inbound("web-1", SAVITRI, InboundKind.TEXT, text="hi"))
+    [task] = SqliteHandoffs(database).waiting()
+    assert (task.kind, task.detail["maker_id"]) == ("message_lost", SAVITRI)
+    assert SqliteCaseStore(database).load(SAVITRI) is None  # no case of hers was saved
+
+    def kept_under_its_case() -> list[int]:  # the task, and the timeline of the reply that failed
+        return [database.rows(f"SELECT COUNT(*) FROM {table} WHERE case_id = ?", (task.case_id,))[0][0]
+                for table in ("handoffs", "audit")]
+
+    assert kept_under_its_case() == [1, 1]
+    her_chat(database, LAKSHMI, "c2", LONG_AGO)  # idle too, but not deleted here
+    assert delete(SqliteCaseStore(database))
+    assert kept_under_its_case() == [0, 0]
+    assert kept_for(database, LAKSHMI, "c2") == FULL
 
 
 def _reply(database: Database) -> None:
