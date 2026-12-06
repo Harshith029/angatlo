@@ -2,6 +2,7 @@
 never a WhatsApp maker's, never one with anything new in the last 30 days, and never one she comes back to while
 its delete waits in her queue."""
 import logging
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -211,6 +212,27 @@ def test_she_comes_back_while_her_delete_waits_in_her_queue_and_keeps_her_chat(d
     WebChat(database, clock=at(NOW)).add_line(SAVITRI, "web-back", TEXT, "hello again")
     queue.run_all()
     assert kept_for(database, SAVITRI, "c1") == FULL | {"web_lines": 3}
+
+
+def test_each_run_first_finishes_erasing_what_an_earlier_delete_left_in_the_wal(tmp_path):
+    """CodeRabbit on #9: a delete that met a busy database leaves older copies of her chat in the -wal file. Each run,
+    as the bot starts and then once a day, finishes the job, even with no chat to delete."""
+    path = tmp_path / "angatlo.db"
+    database = Database(path, busy_seconds=0.05)
+    reader = sqlite3.connect(path, isolation_level=None)
+    try:
+        WebChat(database, clock=at(LONG_AGO)).send_text(SAVITRI, "Gongura pickle by Lakshmi")
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM web_lines").fetchall()  # its snapshot keeps the checkpoint waiting
+        assert SqliteCaseStore(database).purge_if_idle(SAVITRI, CUTOFF)
+        reader.execute("COMMIT")
+        wal = path.with_name(f"{path.name}-wal")
+        assert b"Gongura" in wal.read_bytes()
+        assert IdleChatCleanup(SqliteCaseStore(database), Queue(), clock=at(NOW)).run() == 0
+        assert b"Gongura" not in path.read_bytes() and (not wal.exists() or b"Gongura" not in wal.read_bytes())
+    finally:
+        reader.close()
+        database.close()
 
 
 def test_a_run_takes_only_its_share_of_the_queue_and_a_full_queue_ends_it(database, caplog):

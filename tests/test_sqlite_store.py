@@ -13,7 +13,7 @@ from angatlo.agent.state import Case, Source, Stage, with_fact
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import (
     CaseUsage,
     Database,
@@ -115,15 +115,62 @@ def test_purging_her_case_leaves_other_makers_alone(database):
     assert store.save(Case("c3", MAKER), 0).version == 1  # she can start again
 
 
-def test_a_purged_case_leaves_none_of_her_words_in_the_database_file(database, path):
+def files_holding(path, words: bytes) -> list[str]:
+    """Which of the database's files hold these bytes, as anyone who copies them could read them."""
+    return [kept.name for kept in (path, path.with_name(f"{path.name}-wal")) if kept.exists() and words in kept.read_bytes()]
+
+
+def her_case(store: SqliteCaseStore, maker: str = MAKER) -> None:
+    store.save(with_fact(Case("c1", maker), "food_name", "Gongura pickle by Lakshmi", Source.MAKER), 0)
+
+
+def test_a_purged_case_leaves_none_of_her_words_in_the_database_files(database, path):
     """Security review, 6 Dec: SQLite only marks a deleted row's space as free, so her words stayed in the
-    file until something else was written over them."""
+    file until something else was written over them. CodeRabbit on #9: in WAL mode her older copies stay in the
+    -wal file, and the zeroed page reaches the database file only at a checkpoint, so the purge itself checkpoints."""
     store = SqliteCaseStore(database)
-    store.save(with_fact(Case("c1", MAKER), "food_name", "Gongura pickle by Lakshmi", Source.MAKER), 0)
+    her_case(store)
+    assert files_holding(path, b"Gongura")  # in the -wal file, as on the live bot
     store.purge(MAKER)
-    database.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")  # copy every change into the file
-    for kept in (path, path.with_name(f"{path.name}-wal")):
-        assert not kept.exists() or b"Gongura" not in kept.read_bytes()
+    assert files_holding(path, b"Gongura") == []
+
+
+def test_an_idle_web_chat_deleted_leaves_none_of_her_words_in_the_database_files(database, path):
+    maker = f"{WEB_MAKER}0123456789abcdef01234567"
+    store = SqliteCaseStore(database, clock=lambda: T0 - timedelta(days=40))
+    her_case(store, maker)
+    assert store.purge_if_idle(maker, T0 - timedelta(days=30))
+    assert files_holding(path, b"Gongura") == []
+
+
+def test_a_purged_helper_task_leaves_none_of_her_number_in_the_database_files(database, path):
+    handoffs = SqliteHandoffs(database)
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    handoffs.purge("c1")
+    assert files_holding(path, b"20123456789012") == []
+
+
+def test_a_purge_too_busy_to_erase_still_deletes_and_the_next_erase_finishes(path, caplog):
+    """A reader holding an older snapshot keeps the checkpoint from finishing. Her case is gone all the same, the
+    warning says nothing of hers, and the next erase (the idle clean-up's run each day) finishes the job."""
+    database = Database(path, busy_seconds=0.05)
+    reader = sqlite3.connect(path, isolation_level=None)
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # its snapshot still has her case
+        store.purge(MAKER)
+        assert store.load(MAKER) is None
+        assert files_holding(path, b"Gongura")
+        [warning] = [record for record in caplog.records if "not yet erased" in record.getMessage()]
+        assert MAKER not in f"{warning.getMessage()} {vars(warning)}"
+        reader.execute("COMMIT")
+        assert store.erase_deleted()
+        assert files_holding(path, b"Gongura") == []
+    finally:
+        reader.close()
+        database.close()
 
 
 def test_a_damaged_case_is_a_permanent_error_not_a_crash(database, path):

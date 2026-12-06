@@ -191,6 +191,22 @@ class Database:
             self._close_finished()
             return len(self._open)
 
+    def erase_deleted(self) -> bool:
+        """Overwrite the older copies deleted rows leave behind (CodeRabbit on #9). secure_delete zeroes a deleted row
+        in the page written to the -wal file, but the database file keeps the old page, and the -wal file the older
+        copies, until a checkpoint. A TRUNCATE checkpoint copies every page into the database file and empties the
+        -wal file. False if a reader or writer kept it from finishing, or it failed, with a warning that names no one:
+        the next erase finishes the job (each purge, and the idle clean-up's run each day)."""
+        try:
+            with _sql_errors():
+                [(busy, _, _)] = self.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except (TemporaryError, PermanentError) as error:
+            LOG.warning("deleted rows not yet erased from the database files", extra={"error": type(error).__name__})
+            return False
+        if busy:
+            LOG.warning("deleted rows not yet erased from the database files: it was busy")
+        return not busy
+
     def rows(self, sql: str, parameters: Sequence[object] = ()) -> list[tuple[Any, ...]]:
         with _sql_errors():
             return self.connection().execute(sql, parameters).fetchall()
@@ -304,9 +320,14 @@ class SqliteCaseStore:
     def purge(self, maker_id: str) -> None:
         """Her case goes, and in the same step all else kept under her id: her waiting timers, her shop
         profile (her address, location pin and phone), her drawn labels, her batch log, the test listings she
-        approved, and on the web chat her chat and its files."""
+        approved, and on the web chat her chat and its files. Then the older copies of them are erased."""
         with self._db.transaction() as connection:
             _delete_her_rows(connection, maker_id)
+        self._db.erase_deleted()
+
+    def erase_deleted(self) -> bool:
+        """Database.erase_deleted, for the idle clean-up's run each day."""
+        return self._db.erase_deleted()
 
     def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
         """The web chat makers with nothing new since `before`: no line in her chat, no file, and no change to her
@@ -332,6 +353,7 @@ class SqliteCaseStore:
             for (case_id,) in found:
                 connection.execute("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
                 connection.execute("DELETE FROM audit WHERE case_id = ?", (case_id,))
+        self._db.erase_deleted()
         return True
 
 
@@ -424,7 +446,9 @@ class SqliteHandoffs:
                          _stamp(self._clock())))
 
     def purge(self, case_id: str) -> None:
+        """Her case's tasks go, and the older copies of them are erased: a task can hold her number."""
         self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
+        self._db.erase_deleted()
 
     def waiting(self) -> list[Handoff]:
         """The open tasks, oldest first."""

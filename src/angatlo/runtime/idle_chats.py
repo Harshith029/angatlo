@@ -10,8 +10,10 @@
 - When: as the bot starts, then once a day. Each delete waits in her own queue, behind anything of hers already
   there, and checks again as it deletes, in one step, so a line she wrote meanwhile keeps everything. If she comes
   back after the delete, she starts a new chat.
-- A run queues 100 deletes at most; the rest wait for the next day. A delete that fails is logged and tried again
-  the next day.
+- A run queues 100 deletes at most; the rest wait for the next day, so a backlog of more than 100 takes more than a
+  day to clear. A delete that fails is logged and tried again the next day.
+- Each delete erases the older copies of her rows from the database files (Database.erase_deleted). One the
+  database was too busy for is finished at the start of the next run.
 - The logs hold counts and error types only: never her id, her words or her files.
 """
 from __future__ import annotations
@@ -60,7 +62,9 @@ class IdleChatCleanup:
             self._thread.join()
 
     def run(self) -> int:
-        """Queue a delete for each web chat idle long enough, the longest idle first; the number queued."""
+        """Finish erasing what earlier deletes left, then queue a delete for each web chat idle long enough, the
+        longest idle first; the number queued."""
+        self._cases.erase_deleted()
         before, queued = self._clock() - self._idle, 0
         for maker_id in self._cases.idle_web_makers(before, self._per_run):
             if not self._queue.submit(maker_id, partial(self._delete, maker_id, before)):
