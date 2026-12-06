@@ -218,13 +218,18 @@ def test_an_erase_that_did_not_finish_is_kept_apart_from_the_delete_until_one_do
         assert store.load(MAKER) is None and store.unerased_since() == T0
         assert not store.erase_deleted() and not store.erase_deleted()
         assert store.unerased_since() == T0  # since the first that failed
-        logged = [record.levelname for record in caplog.records if "erased from the database" in record.getMessage()]
-        assert logged == ["WARNING", "WARNING", "ERROR"]
+        logged = [(record.levelname, record.getMessage(), record.reason) for record in caplog.records
+                  if "erased from the database" in record.getMessage()]
+        assert logged == [("WARNING", NOT_YET, "busy"), ("WARNING", NOT_YET, "busy"), ("ERROR", STILL_NOT, "busy")]
         reader.execute("COMMIT")
         assert store.erase_deleted() and store.unerased_since() is None
     finally:
         reader.close()
         database.close()
+
+
+NOT_YET = "deleted rows not yet erased from the database files"
+STILL_NOT = "deleted rows still not erased from the database files after a day"  # the reason says why
 
 
 class SlowToSayErased(Database):

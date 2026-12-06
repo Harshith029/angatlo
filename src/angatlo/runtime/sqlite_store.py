@@ -54,7 +54,7 @@ BUSY_SECONDS = 5.0
 # How long an erase (Database.erase_deleted) waits for a reader or writer to finish. A waiting TRUNCATE checkpoint
 # holds back every other writer, so it waits only a moment: older copies can wait for the next erase, makers cannot.
 ERASE_WAIT_SECONDS = 0.25
-ERASE_OVERDUE = timedelta(days=1)  # erases failing this long are logged as errors: something holds the database
+ERASE_OVERDUE = timedelta(days=1)  # an erase still failing this long after the first failure is an error
 KEPT_LABELS = 3  # her latest drawn labels; an older one is never sent again
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -248,8 +248,7 @@ class Database:
         with self._guard:
             since = self._unerased_since = self._unerased_since or now
         if now - since >= ERASE_OVERDUE:
-            LOG.error("deleted rows still not erased from the database files after a day: something holds the "
-                      "database", extra={"reason": reason})
+            LOG.error("deleted rows still not erased from the database files after a day", extra={"reason": reason})
         else:
             LOG.warning("deleted rows not yet erased from the database files", extra={"reason": reason})
 
