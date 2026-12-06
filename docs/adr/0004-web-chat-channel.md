@@ -94,7 +94,7 @@
 
   Left:
   - One address can use up the day's Sarvam cap (see above).
-  - The spend guard gives nothing back when Sarvam turns a call away: it counts high, never low. So while Sarvam is down, each voice note counts up to three times against the day's cap, even when Sarvam charged nothing (decision 9). A long outage can use up the cap, and then voice, translation and label reading stop until the next day.
+  - The spend guard gives nothing back when Sarvam turns a call away, so it counts high: while Sarvam is down, each voice note counts up to three times against the day's cap, even when Sarvam charged nothing (decision 9). A long outage can use up the cap, and then voice, translation and label reading stop until the next day. It could count low only if Sarvam bills a call it turned away, which decision 9 assumes it does not: the up to three sends inside one charge would then count as one.
   - Whether Sarvam bills a request it turned away is not confirmed (decision 9). Only Sarvam can say, and a refund for such calls would rest on the same answer.
   - The 100 connections are shared by everyone. A flood can fill them, and then every maker's page says "not sent, send again" until it passes. The cap is there so that a flood cannot use up the laptop's memory and stop the bot. Keeping a share for each address would need a new limiter, which is left for after judging. Until then the team starts a new tunnel ([Team setup](../../TEAM-SETUP.md), section 10).
 
