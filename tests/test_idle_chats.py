@@ -247,21 +247,29 @@ def test_a_line_she_writes_after_her_chat_was_listed_keeps_everything(database):
 # ---------- the clean-up: when it runs, and through her queue ----------
 
 class Queue:
-    """Her queue as the bot's (intake.KeyedWorker): each task waits until run_all, and a full queue refuses more."""
+    """Her queue as the bot's (intake.KeyedWorker): each task waits until it is run, and with `room` tasks waiting it
+    refuses more."""
 
     def __init__(self, room: int = 100) -> None:
-        self.tasks: list[tuple[str, Callable[[], None]]] = []
+        self.tasks: list[tuple[str, Callable[[], None]]] = []  # every task queued, in order
         self.room = room
+        self._ran = 0
 
     def submit(self, key: str, task: Callable[[], None]) -> bool:
-        if len(self.tasks) >= self.room:
+        if len(self.tasks) - self._ran >= self.room:
             return False
         self.tasks.append((key, task))
         return True
 
+    def run_next(self) -> None:
+        _, task = self.tasks[self._ran]
+        self._ran += 1
+        task()
+
     def run_all(self) -> None:
-        for _, task in self.tasks:
-            task()
+        """Every task, with any that those queue as they run."""
+        while self._ran < len(self.tasks):
+            self.run_next()
 
 
 def test_each_idle_chat_is_deleted_from_her_own_queue(database):
@@ -307,12 +315,49 @@ def test_each_run_first_finishes_erasing_what_an_earlier_delete_left_in_the_wal(
         database.close()
 
 
-def test_a_run_takes_only_its_share_of_the_queue_and_a_full_queue_ends_it(database, caplog):
-    for n in range(4):
-        WebChat(database, clock=at(LONG_AGO)).send_text(f"{WEB_MAKER}{n:024d}", "Namaste")
+def idle_makers(database: Database, count: int) -> list[str]:
+    """`count` web chats idle long enough, the longest idle first."""
+    makers = [f"{WEB_MAKER}{n:024d}" for n in range(count)]
+    for maker in makers:
+        WebChat(database, clock=at(LONG_AGO)).send_text(maker, "Namaste")
+    return makers
+
+
+def test_a_runs_deletes_wait_in_the_queue_one_at_a_time(database):
+    """CodeRabbit on #9: a run queued all its deletes at once, up to 100, and each waits its turn to erase, as one
+    erase runs at a time. So they could hold all four of the bot's workers, and a message, a timer or a helper's work
+    queued after them waited behind them all. Now each delete is queued once the one before it has run: the clean-up
+    holds one worker at most, and other work waits behind one delete at most."""
+    makers, queue = idle_makers(database, 3), Queue()
+    assert IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW)).run() == 3
+    for done in range(3):
+        assert [key for key, _ in queue.tasks] == makers[:done + 1]  # the next comes once this one has run
+        queue.run_next()
+    assert [key for key, _ in queue.tasks] == makers
+    assert SqliteCaseStore(database).idle_web_makers(CUTOFF, limit=10) == []
+
+
+def test_once_stopped_a_run_queues_no_more_deletes(database):
+    """The delete already in the queue still runs as the bot stops; the rest wait for the next start."""
+    makers, queue = idle_makers(database, 2), Queue()
+    cleanup = IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW))
+    cleanup.run()
+    cleanup.stop()
+    queue.run_all()
+    assert [key for key, _ in queue.tasks] == makers[:1]
+    assert SqliteCaseStore(database).idle_web_makers(CUTOFF, limit=10) == makers[1:]
+
+
+def test_a_run_deletes_only_its_share_and_a_full_queue_ends_it(database, caplog):
+    makers, queue = idle_makers(database, 4), Queue()
     cases = SqliteCaseStore(database)
-    assert IdleChatCleanup(cases, Queue(), clock=at(NOW), per_run=3).run() == 3  # the rest go the next day
-    assert IdleChatCleanup(cases, Queue(room=1), clock=at(NOW)).run() == 1
+    assert IdleChatCleanup(cases, queue, clock=at(NOW), per_run=3).run() == 3
+    queue.run_all()
+    assert cases.idle_web_makers(CUTOFF, limit=10) == makers[3:]  # the rest go the next day
+    full = Queue(room=1)
+    assert full.submit(WHATSAPP, lambda: None)  # a maker's message waits already
+    assert IdleChatCleanup(cases, full, clock=at(NOW)).run() == 1
+    assert [key for key, _ in full.tasks] == [WHATSAPP]  # her delete waits for the next run
     assert "too much work is waiting" in caplog.text
 
 
@@ -389,6 +434,6 @@ def test_its_logs_hold_counts_never_her_id(database, caplog):
     IdleChatCleanup(SqliteCaseStore(database), queue, clock=at(NOW)).run()
     queue.run_all()
     assert [record.getMessage() for record in caplog.records if record.name == "angatlo.runtime.idle_chats"] == [
-        "idle web chats queued for deleting", "idle web chat deleted"]
+        "idle web chats to delete", "idle web chat deleted"]
     secret_part = SAVITRI.removeprefix(WEB_MAKER)
     assert not [record for record in caplog.records if secret_part in f"{record.getMessage()} {vars(record)}"]

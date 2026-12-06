@@ -14,8 +14,12 @@
 - When: as the bot starts, then once a day. Each delete waits in her own queue, behind anything of hers already
   there, and checks again as it deletes, in one step, so a line she wrote meanwhile keeps everything. If she comes
   back after the delete, she starts a new chat.
-- A run queues 100 deletes at most; the rest wait for the next day, so a backlog of more than 100 takes more than a
-  day to clear. A delete that fails is logged and tried again the next day.
+- One after another: each delete is queued once the one before it has run, so the clean-up holds one of the bot's
+  workers at most, and a maker's message waits behind one delete at most. Queued all at once, a run's deletes could
+  hold every worker, each waiting its turn to erase (CodeRabbit on #9).
+- A run deletes 100 chats at most; the rest wait for the next day, so a backlog of more than 100 takes more than a
+  day to clear. A delete that fails is logged and tried again the next day. Once the bot stops, no more deletes are
+  queued, and the rest wait for the next start.
 - Each delete erases the older copies of her rows from the database files (Database.erase_deleted), waiting at most
   a quarter of a second for a reader or writer. One the database was too busy for is tried again by the next delete,
   and at the start of the next run.
@@ -25,7 +29,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from functools import partial
 
@@ -36,7 +40,7 @@ from angatlo.runtime.sqlite_store import SqliteCaseStore, utc_now
 LOG = logging.getLogger(__name__)
 IDLE_DAYS = 30  # as long as her cookie lasts (adapters/webchat.py)
 EVERY_SECONDS = 24 * 60 * 60.0
-CHATS_PER_RUN = 100  # a small share of the queue's places, so makers' messages always find room
+CHATS_PER_RUN = 100  # a day's deletes at most; the rest wait for the next day
 
 
 class IdleChatCleanup:
@@ -67,26 +71,33 @@ class IdleChatCleanup:
             self._thread.join()
 
     def run(self) -> int:
-        """Finish erasing what earlier deletes left, then queue a delete for each web chat idle long enough, the
-        longest idle first; the number queued."""
+        """Finish erasing what earlier deletes left, then delete each web chat idle long enough, the longest idle
+        first, one after another; the number found."""
         self._cases.erase_deleted()
-        before, queued = self._clock() - self._idle, 0
-        for maker_id in self._cases.idle_web_makers(before, self._per_run):
-            if not self._queue.submit(maker_id, partial(self._delete, maker_id, before)):
-                LOG.warning("idle web chats wait for the next run: too much work is waiting")
-                break
-            queued += 1
-        if queued:
-            LOG.info("idle web chats queued for deleting", extra={"count": queued})
-        return queued
+        before = self._clock() - self._idle
+        idle = self._cases.idle_web_makers(before, self._per_run)
+        if idle:
+            LOG.info("idle web chats to delete", extra={"count": len(idle)})
+            self._queue_next(iter(idle), before)
+        return len(idle)
 
-    def _delete(self, maker_id: str, before: datetime) -> None:
+    def _queue_next(self, makers: Iterator[str], before: datetime) -> None:
+        """Queue the next delete, if any, unless the clean-up was stopped."""
+        maker_id = next(makers, None)
+        if maker_id is None or self._stop.is_set():
+            return
+        if not self._queue.submit(maker_id, partial(self._delete, maker_id, before, makers)):
+            LOG.warning("idle web chats wait for the next run: too much work is waiting")
+
+    def _delete(self, maker_id: str, before: datetime, makers: Iterator[str]) -> None:
         try:
             deleted = self._cases.purge_if_idle(maker_id, before)
         except ServiceError as error:  # left in place; the next day's run tries again
             LOG.error("an idle web chat was not deleted", extra={"error": type(error).__name__})
-            return
-        LOG.info("idle web chat deleted" if deleted else "idle web chat kept: she came back")
+        else:
+            LOG.info("idle web chat deleted" if deleted else "idle web chat kept: she came back")
+        finally:  # even after a failure, so one chat cannot hold up the rest
+            self._queue_next(makers, before)
 
     def _loop(self) -> None:
         while True:
