@@ -212,11 +212,12 @@ class Database:
         how it went before the next starts, so one that finished can never clear a later one's failure (CodeRabbit on
         #9).
 
-        True if the erase finished here. False if it did not: a reader or writer kept it from finishing, it failed, or
-        the erase already running does it. The delete stands either way, and the older copies stay in the files until
-        a later erase finishes (that next round, the next delete, or the idle clean-up's run each day). Until then
-        unerased_since says since when, for the console's top bar, and each failure is logged with nothing of hers: a
-        warning, or an error once the first failure is ERASE_OVERDUE old."""
+        True if the erase finished here. False if it did not: a reader or writer kept it from finishing, it failed (on
+        any error, one no one expected too), or the erase already running does it. The delete stands either way, so no
+        error goes up to it (CodeRabbit on #9), and the older copies stay in the files until a later erase finishes
+        (that next round, the next delete, or the idle clean-up's run each day). Until then unerased_since says since
+        when, for the console's top bar, and each failure is logged with nothing of hers: a warning, or an error once
+        the first failure is ERASE_OVERDUE old."""
         with self._guard:
             self._erase_again = True
             if self._erasing:
@@ -225,17 +226,26 @@ class Database:
         erased = False
         try:
             while self._another_round():
-                failure = self._checkpoint()
-                if failure is None:
-                    self._erased()
-                else:
-                    self._not_erased(failure)
-                erased = failure is None
-        except BaseException:  # an error no one expected ends it all the same, so the next call runs its own erase
+                erased = self._round()
+        except BaseException:  # stopped (Ctrl+C, say): it ends all the same, so the next call runs its own erase
             with self._guard:
                 self._erasing = False
             raise
         return erased
+
+    def _round(self) -> bool:
+        """One checkpoint, and how it went said before the next round starts: whether it finished. Any error is one
+        more reason it did not: the delete before it stands, so it must not look like a delete that failed, which
+        would ask her to send her "Yes, delete" again with nothing of hers left (CodeRabbit on #9)."""
+        try:
+            failure = self._checkpoint()
+        except Exception as error:  # SQLite's own (TemporaryError, PermanentError) or one no one expected
+            failure = type(error).__name__
+        if failure is None:
+            self._erased()
+        else:
+            self._not_erased(failure)
+        return failure is None
 
     def _another_round(self) -> bool:
         """Whether a call asked for an erase since the last round began. If none did, the erase ends here, in the same
@@ -245,17 +255,15 @@ class Database:
             return self._erasing
 
     def _checkpoint(self) -> str | None:
-        """One TRUNCATE checkpoint, with the short wait: None if it finished, else why it did not."""
-        try:
-            with _sql_errors():
-                connection = self.connection()
-                connection.execute(f"PRAGMA busy_timeout = {round(min(ERASE_WAIT_SECONDS, self._busy_seconds) * 1000)}")
-                try:
-                    [(busy, _, _)] = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-                finally:
-                    connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
-        except (TemporaryError, PermanentError) as error:
-            return type(error).__name__
+        """One TRUNCATE checkpoint, with the short wait: None if it finished, "busy" if a reader or writer kept it from
+        finishing. SQLite's own errors go up as TemporaryError or PermanentError."""
+        with _sql_errors():
+            connection = self.connection()
+            connection.execute(f"PRAGMA busy_timeout = {round(min(ERASE_WAIT_SECONDS, self._busy_seconds) * 1000)}")
+            try:
+                [(busy, _, _)] = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
         return "busy" if busy else None
 
     def unerased_since(self) -> datetime | None:

@@ -306,25 +306,48 @@ def test_an_erase_never_waits_for_another_and_the_one_running_goes_again_for_it(
 
 
 class FailsOnceUnexpectedly(Database):
-    """Its first erase meets an error no one expected."""
+    """Its first erase meets an error no one expected, or is stopped (Ctrl+C, say)."""
 
-    def __init__(self, path) -> None:
+    def __init__(self, path, error: BaseException) -> None:
         super().__init__(path, busy_seconds=0.05)
-        self.failed = False
+        self.error: BaseException | None = error
 
     def _checkpoint(self) -> str | None:
-        if not self.failed:
-            self.failed = True
-            raise RuntimeError("unexpected")
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
         return super()._checkpoint()
 
 
-def test_an_erase_that_meets_an_unexpected_error_lets_the_next_one_run(path):
-    """The erase that meets it ends all the same, so the next erase runs its own round instead of leaving the work to
-    one that is no longer running."""
-    database = FailsOnceUnexpectedly(path)
+class Stopped(BaseException):
+    """What Ctrl+C or the program's exit raises: not an error, so it goes on up."""
+
+
+def test_an_erase_that_meets_an_unexpected_error_leaves_her_delete_standing_and_says_so(path, caplog):
+    """CodeRabbit on #9: an error no one expected in the erase went on up to "Delete my data" after her rows were
+    gone, so her delete took the path of a failed message (asking her to send it again), and the console's top bar
+    showed nothing. It is now one more reason an erase did not finish: her delete stands, the log and the top bar say
+    so, and the next erase finishes the job."""
+    database = FailsOnceUnexpectedly(path, RuntimeError("unexpected"))
     try:
-        with pytest.raises(RuntimeError):
+        store = SqliteCaseStore(database)
+        her_case(store)
+        store.purge(MAKER)  # nothing goes up to her delete
+        assert store.load(MAKER) is None and store.unerased_since() is not None
+        [warning] = [record for record in caplog.records if "not yet erased" in record.getMessage()]
+        assert warning.reason == "RuntimeError" and MAKER not in f"{warning.getMessage()} {vars(warning)}"
+        assert store.erase_deleted() and store.unerased_since() is None
+        assert files_holding(path, b"Gongura") == []
+    finally:
+        database.close()
+
+
+def test_an_erase_that_is_stopped_lets_the_next_one_run(path):
+    """Stopped midway (Ctrl+C, say), the erase goes on up and ends all the same, so the next erase runs its own round
+    instead of leaving the work to one that is no longer running."""
+    database = FailsOnceUnexpectedly(path, Stopped())
+    try:
+        with pytest.raises(Stopped):
             database.erase_deleted()
         assert database.erase_deleted()
     finally:
