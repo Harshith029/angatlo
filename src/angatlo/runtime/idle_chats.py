@@ -2,8 +2,10 @@
 
 - Who: a web chat maker (her id starts "web:") with nothing new for 30 days: no line in her chat from her, the bot or
   a helper, no file, and no change to her case or her shop profile. Reading her chat writes nothing, so it does not
-  count, but a message her page sends again does, as its line's time moves on (adapters/webchat.py). Her cookie lasts
-  30 days from her last visit too, so most of these chats could no longer be opened anyway.
+  count, but a message her page sends again does, as its line's time moves on (adapters/webchat.py). It counts even
+  if the bot then turns the message away (too busy, or another message under the same id), as her page is in use:
+  one the bot was too busy for stays in her page, marked not sent, for her to send again. Her cookie lasts 30 days
+  from her last visit too, so most of these chats could no longer be opened anyway.
 - Never: a WhatsApp maker. Her chat lives on WhatsApp, and her case waits for WhatsApp to come back. Nor a web maker
   with a message still kept in the intake journal (the last run took it but did not finish it): it runs at the next
   start in web mode, and only after that can her chat be idle.
