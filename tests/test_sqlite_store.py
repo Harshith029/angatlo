@@ -2,6 +2,7 @@
 import gc
 import sqlite3
 import threading
+import time
 import warnings
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -170,6 +171,70 @@ def test_a_purge_too_busy_to_erase_still_deletes_and_the_next_erase_finishes(pat
         assert files_holding(path, b"Gongura") == []
     finally:
         reader.close()
+        database.close()
+
+
+def test_an_erase_waits_only_briefly_and_writes_after_it_still_wait_their_full_time(path):
+    """CodeRabbit on #9: a waiting TRUNCATE checkpoint holds back every writer, and it waited the full busy time (5 s)
+    in her queue. It now waits a moment only; her older copies can wait for the next erase. The busy time it
+    shortened is put back, so a write after it still waits out another writer instead of failing."""
+    database = Database(path)
+    reader = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    release = threading.Timer(0.6, reader.execute, ("COMMIT",))
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the checkpoint back
+        started = time.monotonic()
+        store.purge(MAKER)
+        assert time.monotonic() - started < 2
+        reader.execute("COMMIT")
+        reader.execute("BEGIN IMMEDIATE")  # another writer, for a moment
+        release.start()
+        store.save(Case("c2", "919800000002"), 0)  # waits for it, as every write does
+    finally:
+        release.cancel()
+        if release.ident is not None:  # started
+            release.join()
+        reader.close()
+        database.close()
+
+
+class WatchedDatabase(Database):
+    """Notes, at each erase, how many rows of her case's tasks and timeline were still there."""
+
+    def __init__(self, path, case_id: str) -> None:
+        super().__init__(path)
+        self.case_id, self.erases = case_id, []
+
+    def erase_deleted(self) -> bool:
+        [(left,)] = self.rows("SELECT (SELECT COUNT(*) FROM handoffs WHERE case_id = ?) + "
+                              "(SELECT COUNT(*) FROM audit WHERE case_id = ?)", (self.case_id, self.case_id))
+        self.erases.append(left)
+        return super().erase_deleted()
+
+
+def test_delete_my_data_takes_her_tasks_and_timeline_with_her_case_then_erases_once(path):
+    """CodeRabbit on #9: "Delete my data" erased after her case, while her tasks and timeline were still there, then
+    again after her tasks. A crash during the first wait left those rows with no case to find them by. Her case, tasks
+    and timeline now go in one step, then one erase follows; the engine's own deletes of her tasks and timeline find
+    nothing left. Another maker's are untouched."""
+    database = WatchedDatabase(path, "c1")
+    try:
+        store, handoffs, audit = SqliteCaseStore(database), SqliteHandoffs(database), SqliteAudit(database)
+        her_case(store)
+        store.save(Case("c2", "919800000002"), 0)
+        for case_id in ("c1", "c2"):
+            handoffs.open(case_id, "verify_fssai", {"number": "20123456789012"})
+            audit.record(case_id, "event", "PhotoIn")
+        store.purge(MAKER)
+        assert [task.case_id for task in handoffs.waiting()] == ["c2"] and audit.rows("c1") == []
+        handoffs.purge("c1")  # the engine's next steps (Runtime._purge)
+        audit.purge("c1")
+        assert database.erases == [0]
+        assert audit.rows("c2") == [("event", "PhotoIn")]
+    finally:
         database.close()
 
 

@@ -14,8 +14,9 @@
   back after the delete, she starts a new chat.
 - A run queues 100 deletes at most; the rest wait for the next day, so a backlog of more than 100 takes more than a
   day to clear. A delete that fails is logged and tried again the next day.
-- Each delete erases the older copies of her rows from the database files (Database.erase_deleted). One the
-  database was too busy for is finished at the start of the next run.
+- Each delete erases the older copies of her rows from the database files (Database.erase_deleted), waiting at most
+  a quarter of a second for a reader or writer. One the database was too busy for is tried again by the next delete,
+  and at the start of the next run.
 - The logs hold counts and error types only: never her id, her words or her files.
 """
 from __future__ import annotations

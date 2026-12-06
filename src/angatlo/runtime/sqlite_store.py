@@ -51,6 +51,9 @@ from angatlo.runtime.strict_json import as_mapping, as_text
 LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 2  # 2 added the shops table on 1 Dec; a version 1 file is upgraded in place at start
 BUSY_SECONDS = 5.0
+# How long an erase (Database.erase_deleted) waits for a reader or writer to finish. A waiting TRUNCATE checkpoint
+# holds back every other writer, so it waits only a moment: older copies can wait for the next erase, makers cannot.
+ERASE_WAIT_SECONDS = 0.25
 KEPT_LABELS = 3  # her latest drawn labels; an older one is never sent again
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -195,11 +198,18 @@ class Database:
         """Overwrite the older copies deleted rows leave behind (CodeRabbit on #9). secure_delete zeroes a deleted row
         in the page written to the -wal file, but the database file keeps the old page, and the -wal file the older
         copies, until a checkpoint. A TRUNCATE checkpoint copies every page into the database file and empties the
-        -wal file. False if a reader or writer kept it from finishing, or it failed, with a warning that names no one:
-        the next erase finishes the job (each purge, and the idle clean-up's run each day)."""
+        -wal file. While it waits for a reader or writer it holds back every other writer, so it waits at most
+        ERASE_WAIT_SECONDS, then the connection gets its own busy time back. False if a reader or writer kept it from
+        finishing, or it failed, with a warning that names no one: the older copies stay in the files until a later
+        erase finishes (the next delete, or the idle clean-up's run each day)."""
         try:
             with _sql_errors():
-                [(busy, _, _)] = self.connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                connection = self.connection()
+                connection.execute(f"PRAGMA busy_timeout = {round(min(ERASE_WAIT_SECONDS, self._busy_seconds) * 1000)}")
+                try:
+                    [(busy, _, _)] = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                finally:
+                    connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
         except (TemporaryError, PermanentError) as error:
             LOG.warning("deleted rows not yet erased from the database files", extra={"error": type(error).__name__})
             return False
@@ -318,9 +328,10 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and in the same step all else kept under her id: her waiting timers, her shop
-        profile (her address, location pin and phone), her drawn labels, her batch log, the test listings she
-        approved, and on the web chat her chat and its files. Then the older copies of them are erased."""
+        """Her case goes, and in the same step all else kept for her: her case's helper tasks and timeline, her
+        waiting timers, her shop profile (her address, location pin and phone), her drawn labels, her batch log, the
+        test listings she approved, and on the web chat her chat and its files. Then, with nothing of hers left, the
+        older copies of them are erased, once (CodeRabbit on #9)."""
         with self._db.transaction() as connection:
             _delete_her_rows(connection, maker_id)
         self._db.erase_deleted()
@@ -339,7 +350,7 @@ class SqliteCaseStore:
         return [maker_id for (maker_id,) in rows]
 
     def purge_if_idle(self, maker_id: str, before: datetime) -> bool:
-        """Delete a web chat maker as "Delete my data" does (purge, then her case's helper tasks and timeline) if she
+        """Delete a web chat maker as "Delete my data" does (purge, with her case's helper tasks and timeline) if she
         still has nothing new since `before` and no message kept in the intake journal; whether she was deleted. The
         check and the delete are one step, so a line she writes meanwhile keeps everything. ValueError for a WhatsApp
         maker."""
@@ -351,11 +362,7 @@ class SqliteCaseStore:
                                            (_stamp(before), maker_id, maker_id)).fetchall()
             if not idle:  # something new, a message of hers still to run, or nothing kept for her at all
                 return False
-            found = connection.execute("SELECT case_id FROM cases WHERE maker_id = ?", (maker_id,)).fetchall()
             _delete_her_rows(connection, maker_id)
-            for (case_id,) in found:
-                connection.execute("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
-                connection.execute("DELETE FROM audit WHERE case_id = ?", (case_id,))
         self._db.erase_deleted()
         return True
 
@@ -449,9 +456,10 @@ class SqliteHandoffs:
                          _stamp(self._clock())))
 
     def purge(self, case_id: str) -> None:
-        """Her case's tasks go, and the older copies of them are erased: a task can hold her number."""
-        self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
-        self._db.erase_deleted()
+        """Her case's tasks go, and the older copies of them are erased: a task can hold her number. "Delete my data"
+        finds none left here, as her case's purge took them, so it erases only once."""
+        if self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,)):
+            self._db.erase_deleted()
 
     def waiting(self) -> list[Handoff]:
         """The open tasks, oldest first."""
@@ -903,7 +911,8 @@ def _sha(text: str) -> str:
 
 
 # All that is kept under her id. "Delete my data" (purge) and the idle web chat clean-up (purge_if_idle) both use this
-# one list, so a table added here is deleted by both.
+# one list, so a table added here is deleted by both. Her case's helper tasks and timeline, kept under her case's id
+# instead, go in the same step (_HER_CASE_ROWS).
 _HER_ROWS = (
     "DELETE FROM cases WHERE maker_id = ?",
     "DELETE FROM timers WHERE maker_id = ?",
@@ -927,9 +936,17 @@ _LAST_SEEN = ("SELECT maker_id, julianday(written_at) AS last FROM web_lines "
 _KEPT_MESSAGE_OF = "SELECT 1 FROM intake WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.maker_id') END = "
 
 
+_HER_CASE_ROWS = ("DELETE FROM handoffs WHERE case_id = ?", "DELETE FROM audit WHERE case_id = ?")
+
+
 def _delete_her_rows(connection: sqlite3.Connection, maker_id: str) -> None:
+    """Everything of hers, in the caller's one transaction: a crash cannot leave her tasks without her case."""
+    found = connection.execute("SELECT case_id FROM cases WHERE maker_id = ?", (maker_id,)).fetchall()
     for statement in _HER_ROWS:
         connection.execute(statement, (maker_id,))
+    for (case_id,) in found:
+        for statement in _HER_CASE_ROWS:
+            connection.execute(statement, (case_id,))
 
 
 _HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"
