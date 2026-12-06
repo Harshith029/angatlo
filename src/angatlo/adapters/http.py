@@ -5,10 +5,12 @@ honouring Retry-After: a timeout, a dropped connection, HTTP 408, 425, 429 or 5x
 code the adapter names as transient (Meta reports some outages as HTTP 400). Anything else fails
 at once. A billed call (Sarvam's speech, voice and translation, which charge for each request they work on
 and take no idempotency key) is sent again only when the service surely did no work: it was never reached,
-or it answered HTTP 408, 425, 429 or 503. After a timeout or a 500 it may have worked, and charged, so the
-failure goes up instead, to the caller's own retry, which the spend guard counts again. So the rule holds within
-one call, not across calls: the server runs her message up to three times (server.RETRY_PAUSES), so Sarvam may
-bill a voice note once a run, and the guard charges each run first (docs/adr/0004, decision 9).
+or it answered HTTP 408, 425, 429 or 503. Sarvam's docs tell clients to retry a 429 or a 503, but do not say
+whether those are billed: this takes it that they are not (read 6 Dec 2026). After a timeout or a 500 it may
+have worked, and charged, so the failure goes up instead, to the caller's own retry, which the spend guard
+counts again. So the rule holds within one call, not across calls: the server runs her message up to three
+times (server.RETRY_PAUSES), so Sarvam may bill a voice note once a run, and the guard charges each run first
+(docs/adr/0004, decision 9).
 Callers see only the port errors, TemporaryError and PermanentError. Their messages carry
 the HTTP status and the service's own error code, never a request or response body, because those
 can hold what a maker said. A service's own words that are shown or logged go through one_line first.
