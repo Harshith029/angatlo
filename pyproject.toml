@@ -20,14 +20,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=5"]
+dev = ["pytest>=8", "pytest-cov>=5", "fonttools>=4.50"]  # fontTools: tools/make_web_fonts.py and its tests
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 angatlo = ["templates/*.html", "label_assets/*.md", "label_assets/*.png", "label_assets/fonts/*", "india_post/*.csv",
-           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md", "static/*.css", "static/*.js"]
+           "india_post/*.md", "whatsapp_assets/*.svg", "whatsapp_assets/*.md", "static/*.css", "static/*.js",
+           "static/*.woff"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -1,3 +1,5 @@
 # India Post's PIN codes are kept byte for byte, so the SHA-256 in src/angatlo/india_post/README.md stays true
 # on every checkout, Windows included.
 src/angatlo/india_post/state_pincodes.csv -text
+# Her chat page's fonts are binary: never turn their bytes into line endings.
+*.woff binary

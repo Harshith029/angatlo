@@ -22,6 +22,10 @@ unchanged.
 | `fonts/OFL-NotoSansTelugu.txt` | `ofl/notosanstelugu/OFL.txt` | `481c72a8f1b4f645a7e6b10326be41b2da2c15cb470ff48a07fab773eed00102` |
 | `fonts/OFL-NotoSansKannada.txt` | `ofl/notosanskannada/OFL.txt` | `9d49a4e56df9b36403b139f48bf07fd87cc5e716cb3203c54b04b674adb16238` |
 
+The chat page's fonts (`static/noto-sans-*.woff`, listed in `web_fonts.py`) are cut from these four by
+`tools/make_web_fonts.py`: each keeps its script's characters only, at normal width, from regular to bold, and
+keeps the font's copyright and licence in its name table.
+
 Noto Sans capitals are 714 of its 1000 units high (its OS/2 table). `label_template.CAP_HEIGHT_EM` relies on
 this figure to meet the minimum letter heights.
 

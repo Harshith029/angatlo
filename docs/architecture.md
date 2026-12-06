@@ -275,7 +275,7 @@ FastAPI, with pages rendered on the server.
 | `GET /health` | A check that the bot is up | The tunnel |
 | `GET /webhook` | Meta, to verify the webhook. WhatsApp mode only. | The tunnel |
 | `POST /webhook` | Meta, for every incoming message. WhatsApp mode only. | The tunnel |
-| `GET /` and `GET /static/{name}` | Her chat page, and its own script, style and logo. Through the tunnel, a laptop screen also shows a QR code of the page's own address, "Scan to open on your phone" (`qr.py`); it holds the address alone, never her cookie. Web mode only. | The tunnel |
+| `GET /` and `GET /static/{name}` | Her chat page, and its own script, style, logo and fonts (Noto Sans for each script, `web_fonts.py`; her phone fetches only the scripts the page shows). Through the tunnel, a laptop screen also shows a QR code of the page's own address, "Scan to open on your phone" (`qr.py`); it holds the address alone, never her cookie. Web mode only. | The tunnel |
 | `POST /chat/text`, `/chat/button`, `/chat/photo` and `/chat/voice` | Her page, for each message she sends. Web mode only. | The tunnel |
 | `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, whether she has agreed, and the step her case is on (`agent/progress.py`); and her files. All for her own cookie only. Web mode only. | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |

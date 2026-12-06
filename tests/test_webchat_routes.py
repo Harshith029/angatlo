@@ -20,6 +20,7 @@ from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, Outgoi
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteIntake
 from angatlo.server import create_app
 from angatlo.settings import Settings
+from angatlo.web_fonts import WEB_FONTS
 from angatlo.webchat import (
     COOKIE,
     DEFAULT_HOSTS,
@@ -932,7 +933,8 @@ def test_her_page_runs_no_inline_code_and_loads_nothing_from_elsewhere(chat):
 
 
 @pytest.mark.parametrize("name, kind", [("chat.js", "text/javascript"), ("chat.css", "text/css"),
-                                        ("angatlo-logo.svg", "image/svg+xml")])
+                                        ("angatlo-logo.svg", "image/svg+xml"),
+                                        *[(font.file, "font/woff") for font in WEB_FONTS]])
 def test_the_pages_files_come_with_their_types_and_are_checked_before_reuse(chat, name, kind):
     """The types are the server's own, never the laptop's registry, which can call a script text/plain: with
     nosniff, a browser would then refuse to run it."""
