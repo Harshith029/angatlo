@@ -227,6 +227,49 @@ def test_an_erase_that_did_not_finish_is_kept_apart_from_the_delete_until_one_do
         database.close()
 
 
+class SlowToSayErased(Database):
+    """Holds the first erase that finishes just before it says so, until the test lets it go on."""
+
+    def __init__(self, path) -> None:
+        super().__init__(path, busy_seconds=0.05)
+        self.finished, self.go_on = threading.Event(), threading.Event()
+
+    def _erased(self) -> None:
+        if not self.finished.is_set():
+            self.finished.set()
+            self.go_on.wait(5)
+        super()._erased()
+
+
+def test_an_erase_that_finished_first_never_hides_a_later_one_that_did_not(path):
+    """CodeRabbit on #9: an erase that had finished could say so after a later erase failed, and so clear the
+    failure the console's top bar was showing. Each erase now says how it went before the next one starts."""
+    database = SlowToSayErased(path)
+    store = SqliteCaseStore(database)
+    reader = sqlite3.connect(path, isolation_level=None)
+    first = threading.Thread(target=database.erase_deleted)
+    second = threading.Thread(target=store.purge, args=(MAKER,))
+    try:
+        her_case(store)
+        first.start()
+        assert database.finished.wait(5)  # the first erase has finished, and not yet said so
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the next erase back
+        second.start()  # her delete, then an erase that cannot finish
+        second.join(1)
+        database.go_on.set()
+        first.join(5)
+        second.join(5)
+        assert store.load(MAKER) is None and store.unerased_since() is not None
+    finally:
+        database.go_on.set()
+        for thread in (first, second):
+            if thread.ident is not None:
+                thread.join(5)
+        reader.close()
+        database.close()
+
+
 class WatchedDatabase(Database):
     """Notes, at each erase, how many rows of her case's tasks and timeline were still there."""
 

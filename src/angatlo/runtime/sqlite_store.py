@@ -158,6 +158,7 @@ class Database:
         self._guard = threading.Lock()
         self._closed = False
         self._unerased_since: datetime | None = None
+        self._erase_lock = threading.Lock()  # one erase at a time: each says how it went before the next starts
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -206,7 +207,19 @@ class Database:
         finishing, or it failed: the delete stands, but the older copies stay in the files until a later erase
         finishes (the next delete, or the idle clean-up's run each day). Until then unerased_since says since when,
         for the console's top bar, and each failure is logged with nothing of hers: a warning, or an error once the
-        first failure is ERASE_OVERDUE old."""
+        first failure is ERASE_OVERDUE old. One erase runs at a time and says how it went before the next starts, so
+        one that finished can never clear a later one's failure (CodeRabbit on #9). So an erase may wait for another
+        to end, but a delete itself never waits for an erase."""
+        with self._erase_lock:
+            failure = self._checkpoint()
+            if failure is None:
+                self._erased()
+            else:
+                self._not_erased(failure)
+        return failure is None
+
+    def _checkpoint(self) -> str | None:
+        """One TRUNCATE checkpoint, with the short wait: None if it finished, else why it did not."""
         try:
             with _sql_errors():
                 connection = self.connection()
@@ -216,14 +229,8 @@ class Database:
                 finally:
                     connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
         except (TemporaryError, PermanentError) as error:
-            self._not_erased(type(error).__name__)
-            return False
-        if busy:
-            self._not_erased("busy")
-            return False
-        with self._guard:
-            self._unerased_since = None
-        return True
+            return type(error).__name__
+        return "busy" if busy else None
 
     def unerased_since(self) -> datetime | None:
         """When an erase first failed, with none finished since: until then deleted rows may still be in the files.
@@ -231,6 +238,10 @@ class Database:
         and the idle clean-up's first run erases again."""
         with self._guard:
             return self._unerased_since
+
+    def _erased(self) -> None:
+        with self._guard:
+            self._unerased_since = None
 
     def _not_erased(self, reason: str) -> None:
         now = self._clock()
