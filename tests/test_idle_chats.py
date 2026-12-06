@@ -14,7 +14,7 @@ from test_shops import SAVED
 from angatlo.adapters.webchat import FILE, TEXT, WebChat
 from angatlo.agent.state import Case
 from angatlo.runtime.idle_chats import IDLE_DAYS, IdleChatCleanup
-from angatlo.runtime.ports import WEB_MAKER, Media, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, TemporaryError
 from angatlo.runtime.sqlite_store import (
     Database,
     KeptLabel,
@@ -22,6 +22,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
+    SqliteIntake,
     SqliteLabels,
     SqliteMeter,
     SqliteShops,
@@ -161,6 +162,30 @@ def test_times_are_compared_as_moments_not_as_text(database):
     WebChat(database, clock=at((CUTOFF - timedelta(hours=1)).astimezone(india))).send_text(SAVITRI, "older")
     WebChat(database, clock=at(CUTOFF + timedelta(milliseconds=5))).send_text(LAKSHMI, "just newer")
     assert SqliteCaseStore(database).idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+
+
+def test_a_chat_with_a_message_still_kept_for_her_is_not_idle(database):
+    """CodeRabbit on #9: a message of hers that the last run took but did not finish stays in the intake journal, and a
+    start in WhatsApp mode leaves it there. Deleting her chat under it would let it start her a new case later, from
+    words 30 days old, with its photo gone. Her chat waits until the message has been handled."""
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    her_chat(database, LAKSHMI, "c2", LONG_AGO)
+    intake = SqliteIntake(database, clock=at(LONG_AGO))
+    assert intake.add(Inbound("web-kept", SAVITRI, InboundKind.TEXT, text="Is my label ready?"))
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [LAKSHMI]
+    assert not cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert kept_for(database, SAVITRI, "c1") == FULL
+    intake.done("web-kept")  # handled at last
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI, LAKSHMI]
+
+
+def test_a_damaged_kept_message_does_not_stop_the_clean_up(database):
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    database.change("INSERT INTO intake (message_id, body, received_at) VALUES ('web-x', 'not json', '2026-12-01')")
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+    assert cases.purge_if_idle(SAVITRI, CUTOFF)
 
 
 def test_a_line_she_writes_after_her_chat_was_listed_keeps_everything(database):

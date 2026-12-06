@@ -155,6 +155,7 @@ class _Outcome:
     case_updated: bool = False  # her case took the helper's answer, even if the task was not then marked closed
     superseded: bool = False  # a newer task of the same kind was waiting, so this one closed without an answer
     closed: bool = False  # its rows are closed: whatever fails after that, the close stands
+    gone: bool = False  # a delete ahead of it in her queue took her task and chat, so nothing was written
 
 
 def create_console(console: Console, port: int) -> FastAPI:
@@ -241,10 +242,13 @@ def create_console(console: Console, port: int) -> FastAPI:
         if problem:
             return page(request, "task.html", 400, **_task_context(console, found, [problem], draft=text))
         outcome = _Outcome()
-        if not console.queue.submit(maker, partial(_write, chat, console.audit, found, maker, text, outcome)):
+        write_it = partial(_write, chat, console.handoffs, console.audit, found, maker, text, outcome)
+        if not console.queue.submit(maker, write_it):
             return page(request, "task.html", 503, **_task_context(console, found, [BUSY], draft=text))
         if not outcome.done.wait(console.close_wait_seconds):
             return RedirectResponse(f"/handoffs/{handoff_id}?queued=1", status_code=303)
+        if outcome.gone:
+            return PlainTextResponse("No such task: it was deleted with her chat. Nothing was sent.", status_code=404)
         if outcome.error:
             problem = f"It could not be written ({outcome.error}). Nothing reached her: try again."
             return page(request, "task.html", 502, **_task_context(console, found, [problem], draft=text))
@@ -423,9 +427,15 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
                                                                                   "error": type(error).__name__})
 
 
-def _write(chat: WebChat, audit: SqliteAudit, task: Handoff, maker_id: str, text: str, outcome: _Outcome) -> None:
-    """In her queue, so the helper's words land after whatever the bot is still sending her."""
+def _write(chat: WebChat, handoffs: SqliteHandoffs, audit: SqliteAudit, task: Handoff, maker_id: str, text: str,
+           outcome: _Outcome) -> None:
+    """In her queue, so the helper's words land after whatever the bot is still sending her. Her task is looked up
+    again there: a delete ahead of the words in her queue (hers, or the idle clean-up's) took her task and her chat,
+    and writing would start her chat again (CodeRabbit on #9)."""
     try:
+        if handoffs.get(task.id) is None:
+            outcome.gone = True
+            return
         chat.send_from_helper(maker_id, text)
     except Exception as error:  # nothing was written; the page shows the error type
         outcome.error = type(error).__name__

@@ -2,6 +2,8 @@
 which puts a helper's words in her chat through her own queue, because a web maker has no number to call.
 A maker on the channel that is off is marked: nothing reaches her in this mode."""
 import re
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
 import pytest
@@ -122,6 +124,29 @@ def test_when_her_queue_is_full_nothing_is_written_and_her_words_stay_in_the_box
     page = desk.client.post(f"/handoffs/{task_id}/write", data=form, follow_redirects=False)
     assert page.status_code == 503 and "The bot is busy" in page.text and ">Checking now</textarea>" in page.text
     assert desk.chat.lines(HER).lines == ()
+
+
+class HerDeleteFirst:
+    """Her queue with the idle clean-up's delete of her chat already ahead of whatever comes next."""
+
+    def __init__(self) -> None:
+        self.delete: Callable[[], object] = lambda: None
+
+    def submit(self, key: str, task: Callable[[], None]) -> bool:
+        self.delete()
+        task()
+        return True
+
+
+def test_words_queued_behind_her_idle_delete_never_land_in_her_deleted_chat(database):
+    """CodeRabbit on #9: the idle clean-up's delete can be ahead of a helper's words in her queue, and the words were
+    written anyway, so her deleted chat came back holding them. In her queue they now check her task is still there."""
+    desk = web_desk(database, queue=HerDeleteFirst())
+    task_id = her_task(desk)
+    desk.queue.delete = lambda: desk.cases.purge_if_idle(HER, datetime.now(UTC) + timedelta(minutes=1))
+    page = write(desk, task_id, "Checking now")
+    assert page.status_code == 404 and "Nothing was sent" in page.text
+    assert desk.chat.lines(HER).lines == () and desk.audit.rows("c1") == []
 
 
 def test_a_message_still_waiting_in_her_queue_says_so_then_lands(database):
