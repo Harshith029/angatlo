@@ -1,5 +1,8 @@
 """The web chat's store and Messenger port (adapters/webchat.py): her chat in order, both sides; her files
 for her alone; a resent message written once; caps that hold; and a delete that leaves only the goodbye."""
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from angatlo.adapters.webchat import ANGATLO, FILE, HELPER, HER, MEDIA_ID, TAP, TEXT, UploadRefused, WebChat
@@ -94,12 +97,16 @@ def test_a_page_and_her_chats_first_line_are_read_at_one_moment(database, monkey
 
 def test_a_message_sent_again_is_written_once(database):
     """The page sends a message again, with the same id, when the connection dropped before the answer. The
-    line already there comes back, so the routes can admit it again: the bot's inbox drops a repeat."""
-    chat = WebChat(database)
+    line already there comes back, so the routes can admit it again: the bot's inbox drops a repeat. Only its
+    time moves on, to when she sent it again, so the idle clean-up counts it as new (CodeRabbit on #9)."""
+    now = [datetime(2026, 12, 6, 6, 0, tzinfo=UTC)]
+    chat = WebChat(database, clock=lambda: now[0])
     first = chat.add_line(SAVITRI, "web-1", TEXT, "hi")
+    now[0] += timedelta(hours=1)
     again = chat.add_line(SAVITRI, "web-1", TEXT, "hi")
-    assert first.new and not again.new and again.line == first.line
-    assert first.line == chat.lines(SAVITRI).lines[0]  # what add_line gives is what the page reads
+    assert first.new and not again.new
+    assert again.line == replace(first.line, written_at=now[0].isoformat())
+    assert again.line == chat.lines(SAVITRI).lines[0]  # what add_line gives is what the page reads
     assert not chat.add_line(SAVITRI, "web-1", FILE, upload=PHOTO).new  # and no second file is kept
     assert [line.text for line in chat.lines(SAVITRI).lines] == ["hi"]
     assert chat.uploads(SAVITRI) == 0
@@ -118,11 +125,12 @@ def test_her_tap_keeps_the_button_she_tapped_and_brings_it_back_when_sent_again(
     chat, yes = WebChat(database), OutgoingButton("G0:yes", "Yes")
     first = chat.add_line(SAVITRI, "web-1", TAP, "Yes", tapped=yes).line
     assert first.buttons == (yes,) and first == chat.lines(SAVITRI).lines[0]
-    assert chat.add_line(SAVITRI, "web-1", TAP, "No", tapped=OutgoingButton("G0:no", "No")).line == first
+    again = chat.add_line(SAVITRI, "web-1", TAP, "No", tapped=OutgoingButton("G0:no", "No")).line
+    assert replace(again, written_at=first.written_at) == first  # her first tap comes back; only its time moved on
     for kind, upload in ((TEXT, None), (FILE, PHOTO)):
         with pytest.raises(ValueError):
             chat.add_line(SAVITRI, "web-2", kind, upload=upload, tapped=yes)
-    assert chat.lines(SAVITRI).lines == (first,)
+    assert chat.lines(SAVITRI).lines == (again,)
 
 
 def test_a_chat_has_started_once_it_has_any_line(database):

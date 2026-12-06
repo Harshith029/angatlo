@@ -154,8 +154,16 @@ def _shop(database: Database) -> None:
     assert SqliteShops(database, clock=at(LATELY)).save(SAVITRI, "c1", SAVED)  # a café helper saved her shop
 
 
-@pytest.mark.parametrize("touch", [_reply, _helper, _file, _case, _shop],
-                         ids=["a reply", "a helper's words", "a file", "her case", "her shop profile"])
+def _sent_again(database: Database) -> None:
+    """CodeRabbit on #9: her first try stopped after her line was written, before her message was kept in the intake
+    journal. Her page sent it again much later: the line was found and nothing was written, so her chat still looked
+    idle, and the clean-up could delete it, file and all, before her message was kept and ran."""
+    assert not WebChat(database, clock=at(LATELY)).add_line(SAVITRI, "web-c1", FILE, upload=PHOTO).new
+
+
+@pytest.mark.parametrize("touch", [_reply, _helper, _file, _case, _shop, _sent_again],
+                         ids=["a reply", "a helper's words", "a file", "her case", "her shop profile",
+                              "her message sent again"])
 def test_anything_new_in_the_last_30_days_keeps_her_chat(database, touch):
     her_chat(database, SAVITRI, "c1", LONG_AGO)
     touch(database)
