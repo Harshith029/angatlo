@@ -108,24 +108,27 @@ def _idle(cases: SqliteCaseStore) -> bool:
 def test_a_helper_task_opened_before_her_case_was_saved_goes_with_her(database, delete):
     """CodeRabbit on #9: her first message was lost, and "send it again" could not reach her either, so a café helper
     was asked to contact her (Runtime.give_up): a task with her id in it, under a case id that no saved case has. A
-    delete found her tasks only through her saved case, so this one stayed behind with her id."""
+    delete found her tasks only through her saved case, so this one stayed behind with her id. Another maker's task
+    like it stays, as it names her and not the maker deleted (CodeRabbit's next review)."""
     world = make_world()
     world.runtime = sqlite_runtime(world, database)
     WebChat(database, clock=at(LONG_AGO)).add_line(SAVITRI, "web-1", TEXT, "hi")
     world.messenger.fail_sends_with = TemporaryError("web chat: database busy")
     world.runtime.give_up(Inbound("web-1", SAVITRI, InboundKind.TEXT, text="hi"))
-    [task] = SqliteHandoffs(database).waiting()
-    assert (task.kind, task.detail["maker_id"]) == ("message_lost", SAVITRI)
+    world.runtime.give_up(Inbound("web-2", LAKSHMI, InboundKind.TEXT, text="hi"))  # Lakshmi's message was lost too
+    lost = {task.detail["maker_id"]: task for task in SqliteHandoffs(database).waiting()}
+    assert {maker: task.kind for maker, task in lost.items()} == {SAVITRI: "message_lost", LAKSHMI: "message_lost"}
     assert SqliteCaseStore(database).load(SAVITRI) is None  # no case of hers was saved
 
-    def kept_under_its_case() -> list[int]:  # the task, and the timeline of the reply that failed
-        return [database.rows(f"SELECT COUNT(*) FROM {table} WHERE case_id = ?", (task.case_id,))[0][0]
+    def kept_under_the_case_of(maker_id: str) -> list[int]:  # the task, and the timeline of the reply that failed
+        return [database.rows(f"SELECT COUNT(*) FROM {table} WHERE case_id = ?", (lost[maker_id].case_id,))[0][0]
                 for table in ("handoffs", "audit")]
 
-    assert kept_under_its_case() == [1, 1]
+    assert kept_under_the_case_of(SAVITRI) == kept_under_the_case_of(LAKSHMI) == [1, 1]
     her_chat(database, LAKSHMI, "c2", LONG_AGO)  # idle too, but not deleted here
     assert delete(SqliteCaseStore(database))
-    assert kept_under_its_case() == [0, 0]
+    assert kept_under_the_case_of(SAVITRI) == [0, 0]
+    assert kept_under_the_case_of(LAKSHMI) == [1, 1]
     assert kept_for(database, LAKSHMI, "c2") == FULL
 
 
