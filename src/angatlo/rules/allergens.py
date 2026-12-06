@@ -2,8 +2,11 @@
 
 Mustard and sesame are not on FSSAI's list, so they are never flagged. Oils made
 from peanuts, tree nuts or soy are exempt, but only the oil: "groundnut oil" is
-exempt, while "peanuts (roasted in palm oil)" still contains peanuts. Sulphite
-counts only at 10 mg/kg or more, so finding it means the amount must be checked.
+exempt, while "peanuts (roasted in palm oil)" still contains peanuts. Brackets
+after a plain oil can say what it is made from, as in "vegetable oil (soyabean,
+palmolein)"; after any other oil they list what it holds, so "chilli oil
+(groundnut, garlic)" contains peanuts. Sulphite counts only at 10 mg/kg or more,
+so finding it means the amount must be checked.
 """
 import re
 from collections.abc import Iterable
@@ -39,12 +42,16 @@ NOT_ALLERGENS = ("coconut milk", "coconut cream", "cocoa butter", "cream of tart
 # An oil made from peanuts, tree nuts or soy is exempt, and only the oil, so these are the singular names an oil
 # takes them by: "groundnut oil", "soya bean oil". The food never is: "peanuts and groundnut oil" contains peanuts.
 EXEMPT_OIL_SOURCES = ("peanut", "groundnut", "ground nut", "almond", "badam", "cashew", "kaju", "walnut", "akhrot",
-                      "pistachio", "pista", "hazelnut", "pecan", "macadamia", "nut", "soy", "soya", "soybean",
-                      "soyabean")
+                      "pistachio", "pista", "hazelnut", "pecan", "macadamia", "chestnut", "chironji", "chilgoza", "nut",
+                      "soy", "soya", "soybean", "soyabean")
 # Other oils, which can share a name with one of those: "palmolein & soyabean oil".
 OTHER_OIL_SOURCES = ("palm", "palmolein", "palm olein", "palm kernel", "sunflower", "mustard", "rice bran",
                      "coconut", "cottonseed", "cotton seed", "sesame", "til", "gingelly", "olive", "corn", "maize",
                      "rapeseed", "canola", "safflower", "vegetable")
+# The words a plain oil goes by, before brackets that say what it is made from: "edible vegetable oil (soyabean,
+# palmolein)", "refined oil (groundnut)", "wood-pressed oil (groundnut)". After any other word the brackets list what
+# that ingredient holds: the groundnut in "chilli oil (groundnut, sesame)" is pieces of it.
+PLAIN_OIL_WORDS = ("edible", "refined", "cooking", "blended", "vegetable", "pressed", "filtered")
 # INS / E numbers 220 to 228 are sulphites.
 SULPHITE_CODE = re.compile(r"\b(?:ins|e)\s*-?\s*(22[0-8])\b")
 CONTAINS = re.compile(r"\bcontains\b")
@@ -59,12 +66,15 @@ def _any_of(words: Iterable[str]) -> str:
     return "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True))
 
 
-_SOURCE = rf"(?:{_any_of(EXEMPT_OIL_SOURCES + OTHER_OIL_SOURCES)})(?:[\s-]*(?:bean|nut|seed|kernel))?"
+# One name an oil is made from, read one way only (an atomic group): "soybean" could also be read as "soy" then "bean",
+# so a long list of such names with no "oil" after it took 2^n tries to give up on (CodeRabbit on #9).
+_SOURCE = rf"(?>(?:{_any_of(EXEMPT_OIL_SOURCES + OTHER_OIL_SOURCES)})(?:[\s-]*(?:bean|nut|seed|kernel))?)"
 # "groundnut oil", "cold-pressed groundnut-oil", "palmolein & soyabean oils": the oil and the names it is made from.
-OIL_NAMED = re.compile(rf"\b{_SOURCE}(?:\s*(?:&|/|\band\b)\s*{_SOURCE})*[\s-]*oils?\b")
-# "vegetable oil (soyabean, palmolein)": what an oil is made from, in brackets just after it.
-OIL_MADE_FROM = re.compile(r"\boils?\s*\(([^()]*)\)")
-EXEMPT_SOURCE = re.compile(rf"\b(?:{_any_of(EXEMPT_OIL_SOURCES)})(?:[\s-]*(?:bean|nut))?\b")
+OIL_NAMED = re.compile(rf"\b{_SOURCE}(?:\s*(?:&|/|\band\b)\s*{_SOURCE})*+[\s-]*oils?\b")
+# "vegetable oil (soyabean, palmolein)": an oil, the word just before it, and the brackets just after it.
+OIL_MADE_FROM = re.compile(r"(?:\b([a-z]+)[\s-]*)?\boils?\s*\(([^()]*)\)")
+_ONE_SOURCE = re.compile(rf"{_SOURCE}(?:[\s-]*oils?)?")  # "soyabean", "palmolein oil"
+_LIST_BREAK = re.compile(r"[,;&/+]|\band\b")
 
 
 def _groups_in(text: str) -> frozenset[str]:
@@ -77,10 +87,18 @@ def _groups_in(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _plain_oil(found: re.Match[str]) -> str:
+    """A plain oil without the brackets that say what it is made from: "vegetable oil (soyabean, palmolein)" is
+    "vegetable oil". Any other brackets stay, as in "chilli oil (peanut pieces, garlic)"."""
+    word, names = found.group(1), [name.strip() for name in _LIST_BREAK.split(found.group(2)) if name.strip()]
+    if (word is None or word in PLAIN_OIL_WORDS) and names and all(_ONE_SOURCE.fullmatch(name) for name in names):
+        return f"{word or ''} oil"
+    return found.group(0)
+
+
 def _without_exempt_oils(ingredient: str) -> str:
     """The ingredient with its oils made from peanuts, tree nuts or soy taken out, and nothing else."""
-    lowered = OIL_MADE_FROM.sub(lambda found: f"oil ({EXEMPT_SOURCE.sub(' ', found.group(1))})", ingredient.lower())
-    return OIL_NAMED.sub(" ", lowered)
+    return OIL_NAMED.sub(" ", OIL_MADE_FROM.sub(_plain_oil, ingredient.lower()))
 
 
 def detect_allergen_groups(ingredients: Iterable[str]) -> frozenset[str]:

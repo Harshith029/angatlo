@@ -1,6 +1,14 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
+import angatlo
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, declared_groups, detect_allergen_groups
+
+SOURCE_ROOT = Path(angatlo.__file__).resolve().parents[1]  # src, for a separate Python
 
 
 def test_finds_wheat_and_peanut_groups():
@@ -62,10 +70,38 @@ def test_a_nut_or_soy_food_counts_even_beside_an_oil(ingredient, group):
 @pytest.mark.parametrize("oil", [
     "Groundnut oil", "Peanut oil", "Ground nut oil", "Cold-pressed groundnut-oil", "Almond oil", "Refined soybean oil",
     "Soya bean oil", "Refined palmolein & soyabean oil", "Edible vegetable oil (soyabean, palmolein)",
-    "Vegetable oils (groundnut)",
+    "Vegetable oils (groundnut)", "Refined oil (soyabean)", "Oil (groundnut)", "Vegetable oil (palmolein oil & soyabean oil)",
+    "Chilli oil (groundnut oil, garlic)", "Chestnut oil", "Chironji oil", "Chilgoza oil", "Vegetable oil (chestnut)",
+    "Wood-pressed oil (groundnut)", "Double filtered oil (groundnut)",
 ])
 def test_an_oil_made_from_nuts_or_soy_is_exempt_however_it_is_written(oil):
     assert detect_allergen_groups((oil,)) == frozenset()
+
+
+# ---------- CodeRabbit on #9, 6 Dec ----------
+
+@pytest.mark.parametrize(("ingredient", "group"), [
+    ("Chilli oil (peanut pieces, garlic)", NUTS),
+    ("Chilli oil (groundnut, garlic)", NUTS),
+    ("Chilli oil (groundnut, sesame)", NUTS),
+    ("Vegetable oil (soy protein, palmolein)", SOY),
+])
+def test_brackets_after_an_oil_that_list_what_it_holds_keep_their_allergens(ingredient, group):
+    """Every nut or soy name in an oil's brackets was taken out, so the peanut pieces in a chilli oil passed. Brackets
+    name what an oil is made from only after a plain oil ("vegetable oil", "refined oil"), and only when every name in
+    them is one an oil is made from."""
+    assert detect_allergen_groups((ingredient,)) == frozenset({group})
+
+
+def test_a_long_list_of_oil_names_is_read_once_not_in_2_to_the_n_tries():
+    """Each name had two readings ("soybean", or "soy" then "bean"), so a list of them with no "oil" after it took 2^n
+    tries to give up on: 18 names took 0.3 s, and one message holds 80. It runs in a separate Python, so a slow pattern
+    fails the test instead of hanging it."""
+    texts = "['soybean and ' * 80 + 'salt', 'palm kernel / ' * 70 + 'salt', 'Vegetable oil (' + 'soyabean, ' * 90 + ')']"
+    script = f"from angatlo.rules.allergens import detect_allergen_groups as d; print(sorted(d({texts})))"
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=True,
+                          env={**os.environ, "PYTHONPATH": str(SOURCE_ROOT)})
+    assert done.stdout.strip() == str([SOY])
 
 
 def test_butter_oil_is_still_milk():
