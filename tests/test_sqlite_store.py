@@ -201,6 +201,32 @@ def test_an_erase_waits_only_briefly_and_writes_after_it_still_wait_their_full_t
         database.close()
 
 
+def test_an_erase_that_did_not_finish_is_kept_apart_from_the_delete_until_one_does(path, caplog):
+    """CodeRabbit on #9: her delete stands even when its erase did not finish, so the two must not look alike. The
+    database keeps when an erase first failed, until one finishes, for the console's top bar; an erase still failing
+    a day later is an error in the log, not a warning."""
+    moments = iter([T0, T0 + timedelta(hours=1), T0 + timedelta(days=1, minutes=1)])
+    database = Database(path, busy_seconds=0.05, clock=lambda: next(moments))
+    reader = sqlite3.connect(path, isolation_level=None)
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        assert store.unerased_since() is None
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds every erase back
+        store.purge(MAKER)
+        assert store.load(MAKER) is None and store.unerased_since() == T0
+        assert not store.erase_deleted() and not store.erase_deleted()
+        assert store.unerased_since() == T0  # since the first that failed
+        logged = [record.levelname for record in caplog.records if "erased from the database" in record.getMessage()]
+        assert logged == ["WARNING", "WARNING", "ERROR"]
+        reader.execute("COMMIT")
+        assert store.erase_deleted() and store.unerased_since() is None
+    finally:
+        reader.close()
+        database.close()
+
+
 class WatchedDatabase(Database):
     """Notes, at each erase, how many rows of her case's tasks and timeline were still there."""
 

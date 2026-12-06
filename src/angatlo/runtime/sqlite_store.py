@@ -26,7 +26,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -54,6 +54,7 @@ BUSY_SECONDS = 5.0
 # How long an erase (Database.erase_deleted) waits for a reader or writer to finish. A waiting TRUNCATE checkpoint
 # holds back every other writer, so it waits only a moment: older copies can wait for the next erase, makers cannot.
 ERASE_WAIT_SECONDS = 0.25
+ERASE_OVERDUE = timedelta(days=1)  # erases failing this long are logged as errors: something holds the database
 KEPT_LABELS = 3  # her latest drawn labels; an older one is never sent again
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -148,13 +149,15 @@ class Database:
     has ended, and the rest at close(). None is left to the garbage collector, which would keep the
     file locked on Windows until it ran, and which Python 3.13+ warns about."""
 
-    def __init__(self, path: Path, busy_seconds: float = BUSY_SECONDS) -> None:
+    def __init__(self, path: Path, busy_seconds: float = BUSY_SECONDS, clock: Clock = utc_now) -> None:
         self.path = path
         self._busy_seconds = busy_seconds
+        self._clock = clock  # when an erase first failed
         self._local = threading.local()
         self._open: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._guard = threading.Lock()
         self._closed = False
+        self._unerased_since: datetime | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -200,8 +203,10 @@ class Database:
         copies, until a checkpoint. A TRUNCATE checkpoint copies every page into the database file and empties the
         -wal file. While it waits for a reader or writer it holds back every other writer, so it waits at most
         ERASE_WAIT_SECONDS, then the connection gets its own busy time back. False if a reader or writer kept it from
-        finishing, or it failed, with a warning that names no one: the older copies stay in the files until a later
-        erase finishes (the next delete, or the idle clean-up's run each day)."""
+        finishing, or it failed: the delete stands, but the older copies stay in the files until a later erase
+        finishes (the next delete, or the idle clean-up's run each day). Until then unerased_since says since when,
+        for the console's top bar, and each failure is logged with nothing of hers: a warning, or an error once the
+        first failure is ERASE_OVERDUE old."""
         try:
             with _sql_errors():
                 connection = self.connection()
@@ -211,11 +216,31 @@ class Database:
                 finally:
                     connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
         except (TemporaryError, PermanentError) as error:
-            LOG.warning("deleted rows not yet erased from the database files", extra={"error": type(error).__name__})
+            self._not_erased(type(error).__name__)
             return False
         if busy:
-            LOG.warning("deleted rows not yet erased from the database files: it was busy")
-        return not busy
+            self._not_erased("busy")
+            return False
+        with self._guard:
+            self._unerased_since = None
+        return True
+
+    def unerased_since(self) -> datetime | None:
+        """When an erase first failed, with none finished since: until then deleted rows may still be in the files.
+        Kept in memory only; a restart starts clean, as SQLite empties the -wal file when the last connection closes,
+        and the idle clean-up's first run erases again."""
+        with self._guard:
+            return self._unerased_since
+
+    def _not_erased(self, reason: str) -> None:
+        now = self._clock()
+        with self._guard:
+            since = self._unerased_since = self._unerased_since or now
+        if now - since >= ERASE_OVERDUE:
+            LOG.error("deleted rows still not erased from the database files after a day: something holds the "
+                      "database", extra={"reason": reason})
+        else:
+            LOG.warning("deleted rows not yet erased from the database files", extra={"reason": reason})
 
     def rows(self, sql: str, parameters: Sequence[object] = ()) -> list[tuple[Any, ...]]:
         with _sql_errors():
@@ -339,6 +364,10 @@ class SqliteCaseStore:
     def erase_deleted(self) -> bool:
         """Database.erase_deleted, for the idle clean-up's run each day."""
         return self._db.erase_deleted()
+
+    def unerased_since(self) -> datetime | None:
+        """Database.unerased_since, for the console's top bar."""
+        return self._db.unerased_since()
 
     def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
         """The web chat makers with nothing new since `before`: no line in her chat, no file, and no change to her

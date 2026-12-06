@@ -1,5 +1,6 @@
 """The helper console: the tasks waiting for a person, closing them, and the guards that keep it local."""
 import re
+import sqlite3
 from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
@@ -386,6 +387,27 @@ def test_the_top_bar_shows_todays_spend_and_waiting_work(desk):
     desk.spend.charge("sarvam_doc_ai", 150)
     page = desk.client.get("/").text
     assert "₹1.50 of ₹25" in page and "Nothing is waiting" in page
+    assert "not yet erased" not in page
+
+
+def test_the_top_bar_shows_deleted_rows_waiting_to_be_erased_until_an_erase_finishes(tmp_path):
+    """CodeRabbit on #9: a delete whose erase did not finish looked like one that did. The top bar now says since
+    when deleted rows have waited to be erased, until an erase finishes (TEAM-SETUP section 10 says what to do)."""
+    database = Database(tmp_path / "angatlo.db", clock=lambda: T0)
+    desk = Desk(database)
+    reader = sqlite3.connect(database.path, isolation_level=None)
+    try:
+        desk.cases.save(Case("c1", MAKER), 0)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the erase back
+        desk.cases.purge(MAKER)
+        assert "Deleted rows not yet erased, since 3 Dec, 09:30" in desk.client.get("/").text
+        reader.execute("COMMIT")
+        assert desk.cases.erase_deleted()
+        assert "not yet erased" not in desk.client.get("/").text
+    finally:
+        reader.close()
+        database.close()
 
 
 @pytest.mark.parametrize("path", ["/", "/handoffs/1"])

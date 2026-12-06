@@ -473,13 +473,17 @@ def _same_site(request: Request, origins: set[str]) -> bool:
 
 
 def _health(console: Console) -> dict[str, str]:
-    """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top."""
+    """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top. While
+    deleted rows wait to be erased from the database files, it says since when (TEAM-SETUP section 10)."""
     try:
         health = {"spent": f"₹{console.guard.spent_today() / 100:.2f}", "cap": f"₹{console.daily_rupees}",
                   "waiting": str(console.intake.count()),
                   "timers": str(console.timers.count_due(reaches=partial(_reachable, console)))}
         if console.chat is not None:
             health["files"] = f"{console.chat.stored_bytes() / MB:.1f} MB of {console.chat.max_bytes / GB:g} GB"
+        unerased = console.cases.unerased_since()
+        if unerased is not None:
+            health["unerased"] = india_clock(unerased)
         return health
     except ServiceError as error:
         LOG.warning("console health could not be read", extra={"error": type(error).__name__})
