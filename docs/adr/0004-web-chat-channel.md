@@ -37,7 +37,7 @@
    - 120 messages and 600 page reads a minute;
    - 20 new chats an hour;
    - 100 MB of uploads an hour, and 300 MB a day;
-   - ₹100 of Sarvam work an hour. Each message is counted at an estimate of what it may cost before the bot takes it, and given back when the bot does not take it. The estimate is a limit, not a bill: one long reply costs more than it counts, though over a whole case the estimate is above the cost. The day's spend guard is what caps the money.
+   - ₹100 of Sarvam work an hour. Each message is counted at an estimate of what it may cost before the bot takes it, and given back when the bot does not take it. The estimate is a limit, not a bill: one long reply costs more than it counts, though over a whole case the estimate is above the cost. The day's spend guard is what caps the money (decision 9 says what that assumes about Sarvam's billing).
 
    Each maker also has the intake's 20 messages a minute, and at most 200 files and 50 MB of uploads. Uploads stop when all web chat files together reach 2 GB. The server takes at most 100 connections at once, for everyone together (`app.MAX_CONNECTIONS`). Past that it answers 503, and her page offers to send again. An upload is held whole until it ends, so slow uploads can take at most about 500 MB of memory.
 8. **Voice.** Her voice notes are recorded in the phone's own format, which Sarvam takes, and stop at 28 s, inside Sarvam's 30 s limit. In web mode, replies are spoken as MP3 (`SarvamConfig.voice_codec`).
@@ -67,7 +67,7 @@
 - **No notifications.** A reply that comes later, such as after a helper's FSSAI check, waits until she opens the page. Web push could come later.
 - **The address changes.** A quick tunnel's address changes each time it starts, and her cookie belongs to the old address. So every maker starts over, though her case stays in the console. A fixed address needs a named tunnel and a domain, or another tunnel service with an account. That is the team leader's decision.
 - **Anyone with the link can open a chat.** The limits make abuse slow and visible, not impossible.
-  - One address alone can use up the day's Sarvam cap. Its ₹100 an hour is more than the usual cap of ₹25 a day, and as much as the user-test days' cap of ₹100. The spend guard then refuses every Sarvam call until the next day, for every maker. The money stays capped, but voice, translation and label reading stop.
+  - One address alone can use up the day's Sarvam cap. Its ₹100 an hour is more than the usual cap of ₹25 a day, and as much as the user-test days' cap of ₹100. The spend guard then refuses every Sarvam call until the next day, for every maker. The money stays capped (with decision 9's assumption about Sarvam's billing), but voice, translation and label reading stop.
   - Everyone on one Wi-Fi shares one address, which allows about five full cases an hour. A lower limit per address would stall a group of makers on one café's Wi-Fi. So the team shares the link only with makers, watches the console's spend, and starts a new tunnel if spend climbs while nobody is testing ([Team setup](../../TEAM-SETUP.md), section 10).
   - There is no CAPTCHA and no proof of work.
 - **The Origin check needs the public name.** It relies on the quick tunnel passing its `trycloudflare.com` name through as the Host header. Cloudflare's docs give `httpHostHeader` an empty default, which leaves the Host header as it came. The live run on 4 Dec confirmed it: through a quick tunnel, the page's own requests passed the Origin check, and a request with another site's Origin got 403.

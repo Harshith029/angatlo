@@ -116,8 +116,9 @@ def test_a_call_at_sarvams_limit_is_charged_and_made(database):
 def test_each_run_of_a_voice_note_sarvam_did_not_answer_is_charged(database, status, sends_a_run):
     """CodeRabbit on #9: after a 500 a billed call is not sent again within that call, but the server runs her message
     again (server.RETRY_PAUSES), and each run sends her voice note once more. Each run is charged before it is sent,
-    so the guard never counts fewer calls than Sarvam may bill. A 503, which Sarvam did no work on, is sent again
-    within the run, for that run's one charge."""
+    so the guard never counts fewer calls than Sarvam may bill, as long as Sarvam bills nothing for a request it
+    turned away (adapters/http.py). A 503, which Sarvam did no work on, is sent again within the run, for that run's
+    one charge."""
     guard, recorder = guard_for(database, "25"), Recorder(httpx.Response(status))
     voice, runs = GuardedVoice(sarvam_on(recorder), guard), 1 + len(RETRY_PAUSES)
     for _ in range(runs):

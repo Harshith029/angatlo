@@ -423,7 +423,9 @@ class SqliteInbox:
 
 class SqliteIntake:
     """The webhook's journal. Each message is stored before Meta is told "ok", and removed once it has
-    been handled (or she has been asked to send it again), so a crash in between cannot lose it."""
+    been handled or given up on, so a crash in between cannot lose it. When the bot gives up on it, she is
+    asked to send it again, or a café helper is asked to reach her; if even that fails, the log says so
+    (server.run_or_give_up)."""
 
     def __init__(self, database: Database, clock: Clock = utc_now) -> None:
         self._db = database
