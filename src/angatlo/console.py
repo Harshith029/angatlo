@@ -81,6 +81,7 @@ SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes 
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
 NO_CASE_SHOP = "The case for this task is no longer here, so her shop profile was not saved."
+CHANGED = "This task changed after the page was opened."  # see _same_task
 BUSY = "The bot is busy. Try again in a minute."
 CHAT_LINES = 20  # her web chat's last lines, on her task's page
 MAX_WRITE_CHARACTERS = 1000  # a helper's message to her, as long as one she may send: she reads it on a phone
@@ -234,6 +235,9 @@ def create_console(console: Console, port: int) -> FastAPI:
         found = console.handoffs.get(handoff_id)
         if found is None:
             return PlainTextResponse("No such task.", status_code=404)
+        if not _same_task(found, submitted):  # the words leave the box: a second click would send them to him
+            return page(request, "task.html", 409, **_task_context(
+                console, found, [f"{CHANGED} Nothing was sent: check it again."]))
         maker, text = _maker_of(console, found), submitted.get("text", "").strip()
         chat = console.chat
         if chat is None or not chat.reaches(maker):  # a page from another mode: nothing reaches her now
@@ -280,6 +284,9 @@ def create_console(console: Console, port: int) -> FastAPI:
         maker = _maker_of(console, found) if found else ""
         if found is None or not maker:
             return PlainTextResponse("No such task, or no maker on it.", status_code=404)
+        if not _same_task(found, submitted):  # her shop is not shown again: a second click would save it as his
+            return PlainTextResponse(f"{CHANGED} Her shop profile was not saved: open the task again from the list.",
+                                     status_code=409)
         try:
             profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
             saved = profile is not None and console.shops.save(maker, found.case_id, profile)
@@ -299,9 +306,9 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task.", status_code=404)
         if found.resolved_at:
             return RedirectResponse(f"/?closed={handoff_id}&already=1", status_code=303)
-        if (submitted.get("case"), submitted.get("kind")) != (found.case_id, found.kind):  # not the task on her page
+        if not _same_task(found, submitted):
             return page(request, "task.html", 409, **_task_context(
-                console, found, ["This task changed after the page was opened. Check it again, then save."]))
+                console, found, [f"{CHANGED} Check it again, then save."]))
         form = form_for(found.kind, found.detail)
         case = console.cases.find(found.case_id)
         facts, problems = read_form(form, submitted, india_date(console.clock()), current_answers(form, case))
@@ -555,6 +562,12 @@ def _kept_provider_id(console: Console, maker: str) -> str | None:
     except PermanentError:
         return None
     return saved.shop.provider_id if saved else None
+
+
+def _same_task(task: Handoff, submitted: Mapping[str, str]) -> bool:
+    """Whether a form was opened for this task: the case and kind on the page, not just the number in the link,
+    as SQLite can give a deleted task's number to the next task opened, another maker's (CodeRabbit on #9)."""
+    return (submitted.get("case"), submitted.get("kind")) == (task.case_id, task.kind)
 
 
 def _maker_of(console: Console, task: Handoff) -> str:

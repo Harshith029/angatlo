@@ -17,6 +17,7 @@ from angatlo.runtime.sqlite_store import Database
 from angatlo.runtime.timers import SqliteTimers
 
 HER = f"{WEB_MAKER}0123456789abcdef0123a1b2"  # a web maker's id, as the chat's routes make it
+HIM = f"{WEB_MAKER}fedcba9876543210fedcc3d4"  # another web maker
 OUT_OF_REACH = "so nothing reaches her now"  # her task's page, for a maker on the channel that is off
 
 
@@ -41,7 +42,8 @@ def her_task(desk: Desk, maker: str = HER) -> int:
 
 
 def write(desk: Desk, task_id: int, text: str, secret: str | None = None, headers: dict | None = None):
-    form = {"secret": desk.form(task_id)["secret"] if secret is None else secret, "text": text}
+    """A helper's "Write to her": the hidden fields as her task's page has them, then her words."""
+    form = desk.form(task_id) | ({} if secret is None else {"secret": secret}) | {"text": text}
     return desk.client.post(f"/handoffs/{task_id}/write", data=form, headers=headers or {}, follow_redirects=False)
 
 
@@ -119,7 +121,7 @@ def test_an_empty_or_overlong_message_comes_back_with_its_problem(database, text
 def test_when_her_queue_is_full_nothing_is_written_and_her_words_stay_in_the_box(database):
     desk = web_desk(database)
     task_id = her_task(desk)
-    form = {"secret": desk.form(task_id)["secret"], "text": "Checking now"}
+    form = desk.form(task_id) | {"text": "Checking now"}
     desk.queue.busy = True
     page = desk.client.post(f"/handoffs/{task_id}/write", data=form, follow_redirects=False)
     assert page.status_code == 503 and "The bot is busy" in page.text and ">Checking now</textarea>" in page.text
@@ -166,6 +168,23 @@ def test_words_queued_behind_her_delete_check_her_task_is_still_hers_not_a_new_o
     assert desk.handoffs.get(task_id).case_id == "c2"  # her task's number now names the other maker's task
     assert page.status_code == 404 and "Nothing was sent" in page.text
     assert desk.chat.lines(HER).lines == () and desk.audit.rows("c1") == [] and desk.audit.rows("c2") == []
+
+
+def test_words_from_a_page_opened_before_her_task_number_went_to_another_maker_are_never_sent(database):
+    """CodeRabbit on #9: the "Write to her" form sent only the task's number. Once her chat was deleted, another
+    maker's new task could take that number before the helper pressed Send, and the words went to his chat, as they
+    matched his task. The form now carries the case and kind it was opened for, as the close form does."""
+    desk = web_desk(database)
+    task_id = her_task(desk)
+    form = desk.form(task_id) | {"text": "Your FSSAI number checks out"}
+    desk.cases.purge(HER)
+    desk.cases.save(Case("c2", HIM, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+    desk.handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
+    assert desk.handoffs.get(task_id).case_id == "c2"  # her task's number now names his task
+    page = desk.client.post(f"/handoffs/{task_id}/write", data=form, follow_redirects=False)
+    assert page.status_code == 409 and "changed after the page was opened" in page.text
+    assert "Your FSSAI number checks out" not in page.text  # not kept in the box, for him, by a second click
+    assert desk.chat.lines(HIM).lines == () and desk.audit.rows("c2") == []
 
 
 def test_a_message_still_waiting_in_her_queue_says_so_then_lands(database):

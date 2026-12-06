@@ -340,6 +340,24 @@ def test_a_shop_save_that_meets_her_delete_halfway_saves_nothing(waiting, monkey
     assert waiting.shops.get(MAKER) is None
 
 
+def test_a_shop_form_opened_before_her_task_number_went_to_another_maker_saves_nothing(desk):
+    """CodeRabbit on #9 (the same gap as its note on "Write to her"): the shop form sent only the task's number.
+    Once her case was deleted, another maker's new task could take that number before the helper pressed Save, and
+    her shop was saved as his. The form now carries the case and kind it was opened for, as the close form does."""
+    other = "919800000002"
+    desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+    desk.handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    task_id = desk.open_task()
+    hidden = desk.shop_hidden(task_id)
+    desk.cases.purge(MAKER)
+    desk.cases.save(Case("c2", other, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+    desk.handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
+    assert desk.handoffs.get(task_id).case_id == "c2"  # her task's number now names his task
+    page = desk.save_shop(task_id, SHOP_FORM, hidden=hidden)
+    assert page.status_code == 409 and "changed after the page was opened" in page.text
+    assert desk.shops.get(other) is None
+
+
 def test_a_shop_form_in_long_telugu_is_never_refused_as_too_large(waiting):
     """Review, 1 Dec: each Telugu letter takes nine bytes in a posted form, past the task forms' size cap."""
     long_telugu = {name: "అ" * 290 for name in ("shop_name", "street", "locality", "city", "state", "care_name")}
