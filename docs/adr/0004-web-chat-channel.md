@@ -45,12 +45,12 @@
    - Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language, then kept (`runtime/phrases.py`). A message that carries her details is never kept.
    - The spend guard checks Sarvam's own limits before it charges (`runtime/spend.py`), so a call Sarvam would refuse costs nothing.
    - A Sarvam call that may already have been worked on, after a timeout or an HTTP 500, is not sent again at once, because Sarvam may have charged for it (`adapters/http.py`). The failure goes back to the bot's own retries, and the spend guard counts each try. Before 6 Dec, one charge in the guard could hide up to three charges by Sarvam.
-10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. In her queue, the words first check that her task is still there, so they never bring back a chat that was just deleted. The console stays on 127.0.0.1:8001, never on the tunnel.
-11. **Delete.** Her chat and her files go with her case, in one transaction (`SqliteCaseStore.purge`). Only the goodbye stays on her screen.
+10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. In her queue, the words first check that her task is still there and still hers, with the same case and kind (SQLite can give a deleted task's number to the next new task), so they never bring back a chat that was just deleted. The console stays on 127.0.0.1:8001, never on the tunnel.
+11. **Delete.** Her chat, her files, and her case's helper tasks and timeline go with her case, in one transaction (`SqliteCaseStore.purge`). Only the goodbye stays on her screen.
     - **Idle web chats.** A web chat left idle for 30 days is deleted the same way, when the bot starts and then once a day (`runtime/idle_chats.py`). Idle means no new line in her chat, no new file, and no change to her case or her shop. Opening her chat to read it does not count. A WhatsApp maker is never deleted for being idle.
     - Each run deletes at most 100 chats, each through her own queue, so a deletion never runs at the same time as a message of hers. If she wrote something since the check, her chat is kept. The log gives counts only, never whose chat. With more than 100 due, the rest wait for the next day, so a chat can stay a day or more past its 30 days.
     - A chat with a message the bot took but did not finish (kept in the intake journal) is not idle. That message runs at the next start in web mode; deleted first, the chat would come back with it as a new case.
-    - SQLite overwrites deleted rows (`secure_delete`). Each delete then runs a checkpoint that copies the overwritten pages into the database file and empties its write-ahead file (`angatlo.db-wal`), so no older copy stays there. If the database is too busy, the next delete or the next day's run does it. Rows deleted before this change can still be in the file's free space: one `VACUUM`, run with the bot stopped, clears them.
+    - SQLite overwrites deleted rows (`secure_delete`). Once all her rows are deleted, one checkpoint copies the overwritten pages into the database file and empties its write-ahead file (`angatlo.db-wal`). While it waits for a reader or writer, the checkpoint holds back every other writer, so it waits at most a quarter of a second (`ERASE_WAIT_SECONDS`). If it cannot finish, the log says "deleted rows not yet erased from the database files", the console's top bar says since when, and the next delete or the next day's run tries again. If a day passes with no erase finished, the log line is an error. Until one succeeds, the older copies stay on disk. The time is kept in memory only: after a restart, the clean-up's first run erases again and sets it anew if that fails. Rows deleted before this change can still be in the file's free space: one `VACUUM`, run with the bot stopped, clears them.
 
 ## Consequences
 
@@ -92,7 +92,9 @@
   - A Sarvam call that may have been charged is not sent again at once (decision 9).
   - When Sarvam is busy for a moment, her voice note is heard again a little later, instead of the bot saying it did not understand.
 
-  Left: one address can use up the day's Sarvam cap (see above).
+  Left:
+  - One address can use up the day's Sarvam cap (see above).
+  - The 100 connections are shared by everyone. A flood can fill them, and then every maker's page says "not sent, send again" until it passes. The cap is there so that a flood cannot use up the laptop's memory and stop the bot. Keeping a share for each address would need a new limiter, which is left for after judging. Until then the team starts a new tunnel ([Team setup](../../TEAM-SETUP.md), section 10).
 
 ## Sources
 
