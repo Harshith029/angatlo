@@ -275,6 +275,62 @@ def test_an_erase_that_finished_first_never_hides_a_later_one_that_did_not(path)
         database.close()
 
 
+def test_an_erase_never_waits_for_another_and_the_one_running_goes_again_for_it(path):
+    """CodeRabbit on #9: "Delete my data" erases in her queue, and an erase waited for the one running, so makers
+    deleting at once could hold every worker, each waiting its turn. An erase that finds one running now leaves at
+    once, and the running one goes once more when it ends, so a delete made meanwhile is still erased."""
+    database = SlowToSayErased(path)
+    store = SqliteCaseStore(database)
+    other = "919800000002"
+    first = threading.Thread(target=database.erase_deleted)
+    second = threading.Thread(target=store.purge, args=(other,))
+    try:
+        her_case(store)
+        store.save(with_fact(Case("c2", other), "food_name", "Avakaya pickle by Savitri", Source.MAKER), 0)
+        first.start()
+        assert database.finished.wait(5)  # the first erase has finished, and not yet said so
+        second.start()  # another maker's delete, after the first erase
+        second.join(1)
+        assert not second.is_alive()  # her delete did not wait for the first erase
+        assert store.load(other) is None and files_holding(path, b"Avakaya")  # erasing her is the first erase's next round
+        database.go_on.set()
+        first.join(5)
+        assert files_holding(path, b"Avakaya") == [] and database.unerased_since() is None
+        assert store.load(MAKER) is not None
+    finally:
+        database.go_on.set()
+        for thread in (first, second):
+            if thread.ident is not None:
+                thread.join(5)
+        database.close()
+
+
+class FailsOnceUnexpectedly(Database):
+    """Its first erase meets an error no one expected."""
+
+    def __init__(self, path) -> None:
+        super().__init__(path, busy_seconds=0.05)
+        self.failed = False
+
+    def _checkpoint(self) -> str | None:
+        if not self.failed:
+            self.failed = True
+            raise RuntimeError("unexpected")
+        return super()._checkpoint()
+
+
+def test_an_erase_that_meets_an_unexpected_error_lets_the_next_one_run(path):
+    """The erase that meets it ends all the same, so the next erase runs its own round instead of leaving the work to
+    one that is no longer running."""
+    database = FailsOnceUnexpectedly(path)
+    try:
+        with pytest.raises(RuntimeError):
+            database.erase_deleted()
+        assert database.erase_deleted()
+    finally:
+        database.close()
+
+
 class WatchedDatabase(Database):
     """Notes, at each erase, how many rows of her case's tasks and timeline were still there."""
 

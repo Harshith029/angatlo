@@ -158,7 +158,8 @@ class Database:
         self._guard = threading.Lock()
         self._closed = False
         self._unerased_since: datetime | None = None
-        self._erase_lock = threading.Lock()  # one erase at a time: each says how it went before the next starts
+        self._erasing = False  # under _guard: an erase is running, and a call meanwhile only asks it to go again
+        self._erase_again = False
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -203,20 +204,45 @@ class Database:
         in the page written to the -wal file, but the database file keeps the old page, and the -wal file the older
         copies, until a checkpoint. A TRUNCATE checkpoint copies every page into the database file and empties the
         -wal file. While it waits for a reader or writer it holds back every other writer, so it waits at most
-        ERASE_WAIT_SECONDS, then the connection gets its own busy time back. False if a reader or writer kept it from
-        finishing, or it failed: the delete stands, but the older copies stay in the files until a later erase
-        finishes (the next delete, or the idle clean-up's run each day). Until then unerased_since says since when,
-        for the console's top bar, and each failure is logged with nothing of hers: a warning, or an error once the
-        first failure is ERASE_OVERDUE old. One erase runs at a time and says how it went before the next starts, so
-        one that finished can never clear a later one's failure (CodeRabbit on #9). So an erase may wait for another
-        to end, but a delete itself never waits for an erase."""
-        with self._erase_lock:
-            failure = self._checkpoint()
-            if failure is None:
-                self._erased()
-            else:
-                self._not_erased(failure)
-        return failure is None
+        ERASE_WAIT_SECONDS, then the connection gets its own busy time back.
+
+        One erase runs at a time, and a call while one runs does not wait for it: it asks that erase to go once more
+        when it ends, so a delete made meanwhile is still erased. So erases hold one of the bot's workers at most, not
+        several each waiting its turn (CodeRabbit on #9), and a delete itself never waits for an erase. Each round says
+        how it went before the next starts, so one that finished can never clear a later one's failure (CodeRabbit on
+        #9).
+
+        True if the erase finished here. False if it did not: a reader or writer kept it from finishing, it failed, or
+        the erase already running does it. The delete stands either way, and the older copies stay in the files until
+        a later erase finishes (that next round, the next delete, or the idle clean-up's run each day). Until then
+        unerased_since says since when, for the console's top bar, and each failure is logged with nothing of hers: a
+        warning, or an error once the first failure is ERASE_OVERDUE old."""
+        with self._guard:
+            self._erase_again = True
+            if self._erasing:
+                return False
+            self._erasing = True
+        erased = False
+        try:
+            while self._another_round():
+                failure = self._checkpoint()
+                if failure is None:
+                    self._erased()
+                else:
+                    self._not_erased(failure)
+                erased = failure is None
+        except BaseException:  # an error no one expected ends it all the same, so the next call runs its own erase
+            with self._guard:
+                self._erasing = False
+            raise
+        return erased
+
+    def _another_round(self) -> bool:
+        """Whether a call asked for an erase since the last round began. If none did, the erase ends here, in the same
+        step, so a call from now on runs its own."""
+        with self._guard:
+            self._erasing, self._erase_again = self._erase_again, False
+            return self._erasing
 
     def _checkpoint(self) -> str | None:
         """One TRUNCATE checkpoint, with the short wait: None if it finished, else why it did not."""

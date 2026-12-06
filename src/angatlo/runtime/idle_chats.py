@@ -16,13 +16,13 @@
   back after the delete, she starts a new chat.
 - One after another: each delete is queued once the one before it has run, so the clean-up holds one of the bot's
   workers at most, and a maker's message waits behind one delete at most. Queued all at once, a run's deletes could
-  hold every worker, each waiting its turn to erase (CodeRabbit on #9).
+  hold every worker (CodeRabbit on #9).
 - A run deletes 100 chats at most; the rest wait for the next day, so a backlog of more than 100 takes more than a
   day to clear. A delete that fails is logged and tried again the next day. Once the bot stops, no more deletes are
   queued, and the rest wait for the next start.
 - Each delete erases the older copies of her rows from the database files (Database.erase_deleted), waiting at most
-  a quarter of a second for a reader or writer. One the database was too busy for is tried again by the next delete,
-  and at the start of the next run.
+  a quarter of a second for a reader or writer, and never for another erase: one already running goes once more for
+  her. One the database was too busy for is tried again by the next delete, and at the start of the next run.
 - The logs hold counts and error types only: never her id, her words or her files.
 """
 from __future__ import annotations
