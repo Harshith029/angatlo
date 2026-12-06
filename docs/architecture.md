@@ -462,7 +462,7 @@ The cost of a case is the sum of `cost_inr` for that case.
 
 ### Files
 
-Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)). On the web chat, the files in her chat stay in `web_media` until she deletes her data, or until her chat has been idle for 30 days.
+Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)). On the web chat, the files in her chat stay in `web_media` until she deletes her data, or until her chat has been idle for 30 days (longer when more than 100 chats are due at once, as each run deletes at most 100).
 
 ## 6. Conversation state machine
 
@@ -557,7 +557,7 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 - **Consent first.** Nothing else happens before G0. The version of the notice she agreed to is stored.
 - **Never stored:** Aadhaar, PAN or bank details. Angatlo does not ask for them. The GST step may tell her to enrol with her PAN, but it never asks for the number.
-- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. A web chat left idle for 30 days (no new line, no new file, and no change to her case or shop) is deleted with everything linked to it, when the bot starts and then once a day ([ADR 0004](adr/0004-web-chat-channel.md), decision 11). Deleted rows are overwritten in the database file.
+- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. A web chat left idle for 30 days (no new line, no new file, and no change to her case or shop) is deleted with everything linked to it, when the bot starts and then once a day ([ADR 0004](adr/0004-web-chat-channel.md), decision 11). Each run deletes at most 100 chats, so a backlog takes longer than 30 days to clear. A chat with a message still waiting to run is kept until that message has run. Deleted rows are overwritten in the database file and its write-ahead file.
 - **Purged.** Closed cases are purged after 30 days.
 - **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it: on the web chat, her chat and its files too.
 - **No name or number on the web chat.** She is known only by a random secret in a cookie on her phone, and the database keeps a hash of it. Her photos are saved again without their hidden data, such as the GPS position of her kitchen.
@@ -630,7 +630,7 @@ The plan leaves these for the code to settle:
     - The pinned validator accepts type 11 as 6-digit codes or ranges with the unit "pincode", and polygons (type 13) not at all (`utils/Retail/Search/on_search.ts`).
     - Checked on 2 Dec: the official validator (commit 4d13362, in Docker) accepted a type-11 area of sample codes, ranges and single codes together, and refused the same area with a 5-digit code (`pytest -m ondc_live`, `tests/test_catalogue.py`).
     - Then, with India Post's real directory (fetched through data.gov.in's API), the validator accepted every one of the 36 states' areas, and the demo conversation's own listing for Andhra Pradesh. See `src/angatlo/india_post/README.md`.
-11. **The web chat's open points** ([ADR 0004](adr/0004-web-chat-channel.md)). There are no notifications yet. The quick tunnel's address changes each time it starts, and a fixed address is the team leader's decision. Web chats left idle for 30 days are now deleted (decision 11). The ADR also lists what the 3 Dec and 6 Dec reviews left open.
+11. **The web chat's open points** ([ADR 0004](adr/0004-web-chat-channel.md)). There are no notifications yet. The quick tunnel's address changes each time it starts, and a fixed address is the team leader's decision. Web chats left idle for 30 days are now deleted, at most 100 a run (decision 11). The ADR also lists what the 3 Dec and 6 Dec reviews left open.
 
 ## 14. Glossary
 

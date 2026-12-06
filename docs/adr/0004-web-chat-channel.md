@@ -45,11 +45,12 @@
    - Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language, then kept (`runtime/phrases.py`). A message that carries her details is never kept.
    - The spend guard checks Sarvam's own limits before it charges (`runtime/spend.py`), so a call Sarvam would refuse costs nothing.
    - A Sarvam call that may already have been worked on, after a timeout or an HTTP 500, is not sent again at once, because Sarvam may have charged for it (`adapters/http.py`). The failure goes back to the bot's own retries, and the spend guard counts each try. Before 6 Dec, one charge in the guard could hide up to three charges by Sarvam.
-10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. The console stays on 127.0.0.1:8001, never on the tunnel.
+10. **The helper console.** A web maker has no number to call. So her task page has a **Write to her** box, whose text reaches her chat through her queue, and it shows her last 20 chat lines. In her queue, the words first check that her task is still there, so they never bring back a chat that was just deleted. The console stays on 127.0.0.1:8001, never on the tunnel.
 11. **Delete.** Her chat and her files go with her case, in one transaction (`SqliteCaseStore.purge`). Only the goodbye stays on her screen.
     - **Idle web chats.** A web chat left idle for 30 days is deleted the same way, when the bot starts and then once a day (`runtime/idle_chats.py`). Idle means no new line in her chat, no new file, and no change to her case or her shop. Opening her chat to read it does not count. A WhatsApp maker is never deleted for being idle.
-    - Each run deletes at most 100 chats, each through her own queue, so a deletion never runs at the same time as a message of hers. If she wrote something since the check, her chat is kept. The log gives counts only, never whose chat.
-    - SQLite overwrites deleted rows (`secure_delete`), so her words do not stay in the database file's free space. Older copies can stay a while in its write-ahead file (`angatlo.db-wal`) until newer writes replace them.
+    - Each run deletes at most 100 chats, each through her own queue, so a deletion never runs at the same time as a message of hers. If she wrote something since the check, her chat is kept. The log gives counts only, never whose chat. With more than 100 due, the rest wait for the next day, so a chat can stay a day or more past its 30 days.
+    - A chat with a message the bot took but did not finish (kept in the intake journal) is not idle. That message runs at the next start in web mode; deleted first, the chat would come back with it as a new case.
+    - SQLite overwrites deleted rows (`secure_delete`). Each delete then runs a checkpoint that copies the overwritten pages into the database file and empties its write-ahead file (`angatlo.db-wal`), so no older copy stays there. If the database is too busy, the next delete or the next day's run does it. Rows deleted before this change can still be in the file's free space: one `VACUUM`, run with the bot stopped, clears them.
 
 ## Consequences
 
@@ -85,7 +86,8 @@
   - On the laptop, `__Host-` cookies for localhost are shared by every port. Through the tunnel, each address has its own.
   - The translation model is not part of a kept translation's key. After Sarvam changes the model, the team runs `forget` for each language.
 - **From the code and security reviews of 6 Dec**, fixed the same day:
-  - Web chats left idle for 30 days are deleted, and deleted rows are overwritten in the database file (decision 11).
+  - Web chats left idle for 30 days are deleted, and deleted rows are overwritten in the database file and its write-ahead file (decision 11).
+  - A helper's words never bring back a chat deleted just before them (decision 10).
   - The server takes at most 100 connections at once (decision 7).
   - A Sarvam call that may have been charged is not sent again at once (decision 9).
   - When Sarvam is busy for a moment, her voice note is heard again a little later, instead of the bot saying it did not understand.
