@@ -223,7 +223,7 @@ class Runtime:
             if case.stage in BEFORE_CONSENT:  # no voice leaves the phone before she agrees
                 return case, TextIn(text="")
             transcript = self._s.stt.transcribe(self._s.messenger.fetch_media(inbound.media_id))
-            self._s.meter.record(case.case_id, "sarvam_stt", "calls", 1)
+            self._meter_her_words(case, "sarvam_stt", "calls", 1)
             case = replace(case, language=transcript.language or case.language)
             return case, self._text_event(case, transcript.english or transcript.text)
         return self._typed(case, inbound.text)
@@ -248,8 +248,14 @@ class Runtime:
         except ServiceError as error:
             LOG.warning("her words were not translated", extra={"error": type(error).__name__})
             return ""
-        self._s.meter.record(case.case_id, "sarvam_translate", "characters", len(text))
+        self._meter_her_words(case, "sarvam_translate", "characters", len(text))
         return english
+
+    def _meter_her_words(self, case: Case, service: str, unit: str, quantity: float) -> None:
+        """Sarvam's work on her words, counted once it has answered. A meter that fails is logged, and her turn goes
+        on: her words are in hand, and running her message again for a passing failure would pay Sarvam for them a
+        second time (CodeRabbit on #9)."""
+        self._quietly("meter", lambda: self._s.meter.record(case.case_id, service, unit, quantity))
 
     def _text_event(self, case: Case, text: str, english: str = "") -> TextIn:
         question = QUESTIONS.get(case.pending) if case.pending else None
