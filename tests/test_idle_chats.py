@@ -24,6 +24,7 @@ from angatlo.runtime.sqlite_store import (
     SqliteBatches,
     SqliteCaseStore,
     SqliteHandoffs,
+    SqliteInbox,
     SqliteIntake,
     SqliteLabels,
     SqliteMeter,
@@ -225,6 +226,38 @@ def test_a_chat_with_a_message_still_kept_for_her_is_not_idle(database):
     assert kept_for(database, SAVITRI, "c1") == FULL
     intake.done("web-kept")  # handled at last
     assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI, LAKSHMI]
+
+
+def test_a_kept_message_that_already_ran_does_not_keep_her_chat_and_goes_with_her(database):
+    """CodeRabbit on #9: a message that ran, but whose row the bot could not then clear from the intake journal
+    (server.forget logs it), kept her chat from the clean-up until the next start, however long the bot ran. Its inbox
+    claim shows it ran, so it waits for nothing: her chat can be idle, and its row goes with her, so a restart cannot
+    run it again into a new case. A message still to run has no claim, and keeps its maker's chat as before."""
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    her_chat(database, LAKSHMI, "c2", LONG_AGO)
+    intake = SqliteIntake(database, clock=at(LONG_AGO))
+    assert intake.add(Inbound("web-ran", SAVITRI, InboundKind.TEXT, text="Is my label ready?"))
+    assert intake.add(Inbound("web-waits", LAKSHMI, InboundKind.TEXT, text="Namaste"))
+    assert SqliteInbox(database).accept("web-ran")  # it ran; then clearing its row failed
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == [SAVITRI]
+    assert cases.purge_if_idle(SAVITRI, CUTOFF)
+    assert kept_for(database, SAVITRI, "c1") == GONE
+    assert database.rows("SELECT message_id FROM intake") == [("web-waits",)]  # hers went with her
+    assert not cases.purge_if_idle(LAKSHMI, CUTOFF)
+
+
+def test_after_a_restart_a_kept_message_that_ran_is_to_run_again_and_keeps_her_chat(database):
+    """A start lets go of the claims of all kept messages, so each runs again, first, in web mode (the bot cannot tell
+    one that ran from one cut off by a crash). Until it has, her chat is not idle."""
+    her_chat(database, SAVITRI, "c1", LONG_AGO)
+    intake = SqliteIntake(database, clock=at(LONG_AGO))
+    assert intake.add(Inbound("web-ran", SAVITRI, InboundKind.TEXT, text="Is my label ready?"))
+    assert SqliteInbox(database).accept("web-ran")
+    assert [inbound.message_id for inbound in intake.unfinished()] == ["web-ran"]  # the next start
+    cases = SqliteCaseStore(database)
+    assert cases.idle_web_makers(CUTOFF, limit=10) == []
+    assert not cases.purge_if_idle(SAVITRI, CUTOFF)
 
 
 def test_a_damaged_kept_message_does_not_stop_the_clean_up(database):

@@ -416,26 +416,28 @@ class SqliteCaseStore:
     def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
         """The web chat makers with nothing new since `before`: no line in her chat, no file, and no change to her
         case or her shop profile. The longest idle first, `limit` at most. Never a WhatsApp maker, and never one with
-        a message still kept in the intake journal."""
+        a message kept in the intake journal that is still to run."""
         rows = self._db.rows(f"SELECT maker_id FROM ({_LAST_SEEN}) AS seen WHERE maker_id GLOB ? GROUP BY maker_id "
-                             f"HAVING MAX(last) < julianday(?) AND NOT EXISTS ({_KEPT_MESSAGE_OF}seen.maker_id) "
+                             f"HAVING MAX(last) < julianday(?) AND NOT EXISTS ({_WAITING_MESSAGE_OF}seen.maker_id) "
                              "ORDER BY MAX(last), maker_id LIMIT ?", (f"{WEB_MAKER}*", _stamp(before), limit))
         return [maker_id for (maker_id,) in rows]
 
     def purge_if_idle(self, maker_id: str, before: datetime) -> bool:
         """Delete a web chat maker as "Delete my data" does (purge, with her case's helper tasks and timeline) if she
-        still has nothing new since `before` and no message kept in the intake journal; whether she was deleted. The
-        check and the delete are one step, so a line she writes meanwhile keeps everything. ValueError for a WhatsApp
-        maker."""
+        still has nothing new since `before` and no message in the intake journal still to run; whether she was
+        deleted. A kept message of hers that did run goes with her, so a restart cannot run it again into a new case
+        (CodeRabbit on #9). Call it from her queue, where no message of hers runs meanwhile. The check and the delete
+        are one step, so a line she writes meanwhile keeps everything. ValueError for a WhatsApp maker."""
         if not maker_id.startswith(WEB_MAKER):
             raise ValueError("only a web chat maker is deleted for being idle")
         with self._db.transaction() as connection:
-            [(idle,)] = connection.execute(f"SELECT MAX(last) < julianday(?) AND NOT EXISTS ({_KEPT_MESSAGE_OF}?) "
+            [(idle,)] = connection.execute(f"SELECT MAX(last) < julianday(?) AND NOT EXISTS ({_WAITING_MESSAGE_OF}?) "
                                            f"FROM ({_LAST_SEEN}) WHERE maker_id = ?",
                                            (_stamp(before), maker_id, maker_id)).fetchall()
             if not idle:  # something new, a message of hers still to run, or nothing kept for her at all
                 return False
             _delete_her_rows(connection, maker_id)
+            connection.execute(f"DELETE FROM intake WHERE {_SENT_BY}?", (maker_id,))  # each ran: none is still to run
         self._db.erase_deleted()
         return True
 
@@ -1005,10 +1007,15 @@ _LAST_SEEN = ("SELECT maker_id, julianday(written_at) AS last FROM web_lines "
               "UNION ALL SELECT maker_id, julianday(kept_at) FROM web_media "
               "UNION ALL SELECT maker_id, julianday(updated_at) FROM cases "
               "UNION ALL SELECT maker_id, julianday(updated_at) FROM shops")
-# Her message the intake journal still keeps: the last run took it but did not finish it, and it runs at the next start
-# in her channel's mode. Deleting her chat under it would let it start a new case for her (CodeRabbit on #9), so until
-# it runs her chat is not idle. Ends with the maker to match; a damaged row matches no one.
-_KEPT_MESSAGE_OF = "SELECT 1 FROM intake WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.maker_id') END = "
+# Who sent a message kept in the intake journal: ends with the maker to match; a damaged row matches no one.
+_SENT_BY = "CASE WHEN json_valid(body) THEN json_extract(body, '$.maker_id') END = "
+# Her message the intake journal keeps that is still to run: it holds no inbox claim. A message claims its id as it
+# runs, and lets the claim go if it fails, to run again; a start lets go of the claims of all kept messages, so each
+# runs again (SqliteIntake.unfinished). Deleting her chat under one would let it start a new case for her (CodeRabbit on
+# #9), so until it runs her chat is not idle. A kept message that holds its claim ran, but its row could not be cleared
+# (server.forget logs it): it waits for nothing, so it does not keep her chat (CodeRabbit on #9).
+_WAITING_MESSAGE_OF = ("SELECT 1 FROM intake WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE inbox.message_id = "
+                       f"intake.message_id) AND {_SENT_BY}")
 
 
 _HER_CASE_ROWS = ("DELETE FROM handoffs WHERE case_id = ?", "DELETE FROM audit WHERE case_id = ?")

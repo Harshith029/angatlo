@@ -7,8 +7,9 @@
   one the bot was too busy for stays in her page, marked not sent, for her to send again. Her cookie lasts 30 days
   from her last visit too, so most of these chats could no longer be opened anyway.
 - Never: a WhatsApp maker. Her chat lives on WhatsApp, and her case waits for WhatsApp to come back. Nor a web maker
-  with a message still kept in the intake journal (the last run took it but did not finish it): it runs at the next
-  start in web mode, and only after that can her chat be idle.
+  with a message kept in the intake journal that is still to run (the last run took it but did not finish it): it runs
+  at the next start in web mode, and only after that can her chat be idle. A kept message that did run, but whose row
+  the bot could not then clear (the log says so), does not keep her chat: its row goes with her.
 - What goes: all that "Delete my data" deletes. That is her case, her chat and its files, her shop profile, her
   labels, her batch log, her test listings, her waiting timers, and her case's helper tasks and timeline, with a task
   that asked a helper to reach her before any case of hers was saved. What her case cost stays in the usage table,
