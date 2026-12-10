@@ -298,6 +298,27 @@ def test_at_phone_size_delete_in_the_menu_clears_her_page_down_to_the_goodbye(se
     assert phone.close() == []
 
 
+def test_on_a_phone_turned_sideways_she_scrolls_the_menu_down_to_its_last_button(served, edge):
+    """The menu is taller than a sideways phone's screen, so it scrolls: her finger or wheel reaches the page
+    languages and Close, which a menu that only clips would hide."""
+    web, address = served
+    sideways = {**PHONE, "viewport": {"width": 844, "height": 390}}
+    phone = Watched(edge, address, sideways)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    page.locator("#menu-open").click()
+    menu = page.locator("#menu")
+    expect(menu).to_be_visible()
+    assert menu.evaluate("menu => menu.scrollHeight > menu.clientHeight")  # more than the screen holds
+    expect(page.locator("#menu-close")).not_to_be_in_viewport()
+    box = menu.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.wheel(0, 2000)
+    expect(page.locator("#menu-close")).to_be_in_viewport()
+    assert phone.close() == []
+
+
 def test_on_a_laptop_the_page_fits_and_enter_sends_what_she_typed(served, edge):
     web, address = served
     laptop = Watched(edge, address, LAPTOP)

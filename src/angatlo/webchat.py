@@ -87,6 +87,7 @@ from angatlo.runtime.spend import (
     TRANSLATE_PAISE_PER_1000_CHARACTERS,
     TTS_PAISE_PER_1000_CHARACTERS,
 )
+from angatlo.web_fonts import WEB_FONTS, WOFF_TYPE
 from angatlo.webchat_words import NAMES, ORDER, WORDS
 
 LOG = logging.getLogger(__name__)
@@ -114,6 +115,7 @@ PAGE_FILES = MappingProxyType({
     "chat.css": (HERE / "static" / "chat.css", "text/css; charset=utf-8"),
     "chat.js": (HERE / "static" / "chat.js", "text/javascript; charset=utf-8"),
     "angatlo-logo.svg": (LOGO, "image/svg+xml"),
+    **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script
 })
 RECORD_SECONDS = MAX_SPEECH_SECONDS - 2  # her page stops recording here, inside what speech to text takes
 POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; "
