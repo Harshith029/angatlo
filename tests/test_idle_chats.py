@@ -315,6 +315,36 @@ def test_each_run_first_finishes_erasing_what_an_earlier_delete_left_in_the_wal(
         database.close()
 
 
+def test_after_the_first_a_run_erases_only_while_an_earlier_erase_is_unfinished(tmp_path, caplog):
+    """CodeRabbit on #9: each day's run began with an erase, even with no delete waiting for one. A reader, such as a
+    backup, could keep it from finishing, and the console then warned of deleted rows left on disk when nothing had
+    been deleted. The first run still erases, as the last stop may have left older copies; after that, a run erases
+    only while an erase has not finished."""
+    path = tmp_path / "angatlo.db"
+    database = Database(path, busy_seconds=0.05)
+    reader = sqlite3.connect(path, isolation_level=None)
+    wal = path.with_name(f"{path.name}-wal")
+    try:
+        cases = SqliteCaseStore(database)
+        cleanup = IdleChatCleanup(cases, Queue(), clock=at(NOW))
+        cleanup.run()  # as the bot starts
+        WebChat(database, clock=at(LONG_AGO)).send_text(SAVITRI, "Gongura pickle by Lakshmi")
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM web_lines").fetchall()  # its snapshot would keep an erase waiting
+        cleanup.run()  # nothing deleted since the last erase: none runs, so none can fail
+        assert cases.unerased_since() is None
+        assert "not yet erased" not in caplog.text
+        assert cases.purge_if_idle(SAVITRI, CUTOFF)  # this delete's erase waits for the reader in vain
+        assert cases.unerased_since() is not None
+        reader.execute("COMMIT")
+        cleanup.run()  # an erase is unfinished, so this run finishes it
+        assert cases.unerased_since() is None
+        assert b"Gongura" not in path.read_bytes() and (not wal.exists() or b"Gongura" not in wal.read_bytes())
+    finally:
+        reader.close()
+        database.close()
+
+
 def idle_makers(database: Database, count: int) -> list[str]:
     """`count` web chats idle long enough, the longest idle first."""
     makers = [f"{WEB_MAKER}{n:024d}" for n in range(count)]

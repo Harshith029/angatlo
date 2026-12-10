@@ -24,7 +24,9 @@
   queued, and the rest wait for the next start.
 - Each delete erases the older copies of her rows from the database files (Database.erase_deleted), waiting at most
   a quarter of a second for a reader or writer, and never for another erase: one already running goes once more for
-  her. One the database was too busy for is tried again by the next delete, and at the start of the next run.
+  her. One that did not finish is tried again by the next delete, and at the start of the next run. A run starts with
+  an erase only then, or as the bot starts (the last stop may have left older copies): with none to finish, a reader
+  could keep it waiting, and the console would warn of rows left behind when none were.
 - The logs hold counts and error types only: never her id, her words or her files.
 """
 from __future__ import annotations
@@ -60,6 +62,7 @@ class IdleChatCleanup:
         self._per_run = per_run
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._first_run = True  # it erases in any case: the last stop may have left older copies behind (run)
 
     def start(self) -> None:
         self._stop.clear()
@@ -74,8 +77,12 @@ class IdleChatCleanup:
 
     def run(self) -> int:
         """Finish erasing what earlier deletes left, then delete each web chat idle long enough, the longest idle
-        first, one after another; the number found."""
-        self._cases.erase_deleted()
+        first, one after another; the number found. The first run erases in any case; after that, a run erases only
+        while an erase has not finished (unerased_since). With none to finish, a reader that kept it waiting would make
+        the console warn of deleted rows left on disk when none were (CodeRabbit on #9)."""
+        if self._first_run or self._cases.unerased_since() is not None:
+            self._first_run = False
+            self._cases.erase_deleted()
         before = self._clock() - self._idle
         idle = self._cases.idle_web_makers(before, self._per_run)
         if idle:

@@ -406,7 +406,7 @@ class SqliteCaseStore:
         self._db.erase_deleted()
 
     def erase_deleted(self) -> bool:
-        """Database.erase_deleted, for the idle clean-up's run each day."""
+        """Database.erase_deleted, for the idle clean-up's runs: as the bot starts, then while an erase is unfinished."""
         return self._db.erase_deleted()
 
     def unerased_since(self) -> datetime | None:
