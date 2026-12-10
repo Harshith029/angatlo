@@ -609,10 +609,11 @@ button:disabled { cursor: default; }
 
 /* ---------- the menu ---------- */
 
+/* scrolls, as a phone turned sideways shows only part of it; the rounded corners still clip */
 .menu {
   width: min(92vw, 420px);
   padding: 0 0 20px;
-  overflow: hidden;
+  overflow: auto;
   border: 0;
   border-radius: 10px;
   background: var(--white);

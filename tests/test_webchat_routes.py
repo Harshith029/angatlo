@@ -1,9 +1,12 @@
 """The web chat's routes (webchat.py), over https as through the tunnel: her cookie, her messages in, her chat
 and her files out, and the rules a public link needs. The bot here notes each message and answers it with one
 line through the chat, as the engine would."""
+import fnmatch
 import json
 import logging
 import re
+import tomllib
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,11 +23,13 @@ from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, Media, Outgoi
 from angatlo.runtime.sqlite_store import Database, SqliteCaseStore, SqliteIntake
 from angatlo.server import create_app
 from angatlo.settings import Settings
+from angatlo import webchat
 from angatlo.web_fonts import WEB_FONTS
 from angatlo.webchat import (
     COOKIE,
     DEFAULT_HOSTS,
     LOGO,
+    PAGE_FILES,
     PHOTO_PAISE,
     POLICY,
     REPLY_PAISE,
@@ -944,6 +949,18 @@ def test_the_pages_files_come_with_their_types_and_are_checked_before_reuse(chat
     assert first.headers["cache-control"] == "no-cache" and first.headers["x-content-type-options"] == "nosniff"
     again = client.get(f"/static/{name}", headers={"If-None-Match": first.headers["etag"]})
     assert (again.status_code, again.content) == (304, b"")
+
+
+def test_every_file_her_page_needs_ships_with_the_package():
+    """pip installs only the files pyproject.toml's package-data names, and the bot reads every page file when
+    it starts: one left out would stop an installed bot at once."""
+    settings = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf-8"))
+    patterns = settings["tool"]["setuptools"]["package-data"]["angatlo"]
+    package = Path(webchat.__file__).parent
+    needed = [path for path, _kind in PAGE_FILES.values()] + [webchat.TEMPLATES / "chat.html"]
+    unshipped = [path.relative_to(package).as_posix() for path in needed
+                 if not any(fnmatch.fnmatch(path.relative_to(package).as_posix(), pattern) for pattern in patterns)]
+    assert unshipped == []
 
 
 def test_the_page_shows_angatlos_one_logo(chat):
