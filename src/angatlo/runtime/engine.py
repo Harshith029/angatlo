@@ -159,14 +159,14 @@ class Runtime:
 
     def _claim(self, message_id: str) -> bool:
         """Her message claimed, to run now: False when it ran before (a repeat). One whose failure here could not let
-        go of its claim (_let_go) is claimed all the same: that claim is this run's own, from the try that failed."""
-        if self._s.inbox.accept(message_id):
-            return True
+        go of its claim (_let_go) is claimed all the same: that claim is this run's own, from the try that failed.
+        Once claimed, it is no longer kept in mind, even if the inbox claimed it afresh: letting go may have worked
+        despite its error, and a claim kept in mind after her message ran would let a repeat of it run again."""
+        claimed = self._s.inbox.accept(message_id)  # first: if this fails, the claim is still kept in mind
         with self._held_guard:
-            if message_id not in self._held:
-                return False
+            held = message_id in self._held
             self._held.discard(message_id)
-        return True
+        return claimed or held
 
     def _let_go(self, message_id: str) -> None:
         """Her failed message's claim let go, so the server's retry claims it again. One that cannot be let go (SQLite
