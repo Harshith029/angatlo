@@ -43,6 +43,7 @@ from angatlo.intake import KeyedWorker
 from angatlo.label_template import logo_bundled
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
+from angatlo.runtime.idle_chats import IdleChatCleanup
 from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import Messenger, ServiceError
@@ -75,6 +76,9 @@ from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
+# Connections served at once; past it, each new request is answered 503. An upload is held whole until it ends
+# (5 MB at most, webchat.WebLimits), so slow ones from many addresses can take about 500 MB, not all memory.
+MAX_CONNECTIONS = 100
 LOG_BYTES, LOG_BACKUPS = 5_000_000, 3
 QUIET_LOGGERS = ("httpx", "httpx2", "httpcore")  # request lines carry URLs; Meta's media URLs carry signatures
 DRIVER_CLOSED = "Connection closed while reading from the driver"  # Playwright's words when its driver has gone
@@ -294,15 +298,18 @@ def _serve(settings: Settings, path: Path) -> int:
     bot = build(settings, database)
     worker = KeyedWorker()
     scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer, reaches=bot.messenger.reaches)
+    cleanup = IdleChatCleanup(bot.cases, worker)  # web chats idle for 30 days: at start, then daily
     app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, reaches=bot.messenger.reaches,
-                     background=(scheduler, console_for(bot, settings, worker)), web=web_chat_for(bot, settings))
+                     background=(scheduler, console_for(bot, settings, worker), cleanup),
+                     web=web_chat_for(bot, settings))
     bot.drawer.start()  # Edge starts in the background; the log says whether it did
     LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{HOST}:{settings.port}",
                                            "helper_console": f"http://{HOST}:{settings.console_port}",
                                            "database": str(path), "log": str(log_file),
                                            "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})
     try:
-        uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False)
+        uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False,
+                    limit_concurrency=MAX_CONNECTIONS)
     finally:
         worker.close()  # the scheduler stopped with the server; let queued work finish
         bot.close()

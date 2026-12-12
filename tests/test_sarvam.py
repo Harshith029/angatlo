@@ -217,3 +217,17 @@ def test_a_rate_limit_is_retried_then_reported_as_temporary():
     with pytest.raises(TemporaryError, match="rate_limit_exceeded_error"):
         client.translate("Namaste", "en-IN", "te-IN")
     assert len(recorder.requests) == 3
+
+
+@pytest.mark.parametrize("ask", [
+    lambda client: client.transcribe(Media("MEDIA_A", "audio/ogg; codecs=opus", ogg(6))),
+    lambda client: client.translate("Namaste", "en-IN", "te-IN"),
+    lambda client: client.speak("Namaste", "te-IN"),
+], ids=["speech to text", "translate", "text to speech"])
+def test_a_call_sarvam_may_have_worked_on_is_not_sent_again(ask):
+    """Code review, 6 Dec: these were sent up to three times after an HTTP 500 or a timeout, so Sarvam could
+    bill each one while the spend guard counted one."""
+    client, recorder = sarvam(httpx.Response(500), httpx.Response(200, json={}))
+    with pytest.raises(TemporaryError):
+        ask(client)
+    assert len(recorder.requests) == 1

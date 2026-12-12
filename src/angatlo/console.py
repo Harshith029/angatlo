@@ -81,6 +81,7 @@ SHOP_FORM_BYTES = 64_000  # 17 answers, and each Telugu letter takes nine bytes 
 UNREADABLE_SHOP = "Her saved shop profile could not be read. Type it again and save it."
 BUSY_SHOP = "The database was busy, so nothing was saved. Save it again in a minute."
 NO_CASE_SHOP = "The case for this task is no longer here, so her shop profile was not saved."
+CHANGED = "This task changed after the page was opened."  # see _same_task
 BUSY = "The bot is busy. Try again in a minute."
 CHAT_LINES = 20  # her web chat's last lines, on her task's page
 MAX_WRITE_CHARACTERS = 1000  # a helper's message to her, as long as one she may send: she reads it on a phone
@@ -155,6 +156,7 @@ class _Outcome:
     case_updated: bool = False  # her case took the helper's answer, even if the task was not then marked closed
     superseded: bool = False  # a newer task of the same kind was waiting, so this one closed without an answer
     closed: bool = False  # its rows are closed: whatever fails after that, the close stands
+    gone: bool = False  # a delete ahead of it in her queue took her task and chat, so nothing was written
 
 
 def create_console(console: Console, port: int) -> FastAPI:
@@ -233,6 +235,9 @@ def create_console(console: Console, port: int) -> FastAPI:
         found = console.handoffs.get(handoff_id)
         if found is None:
             return PlainTextResponse("No such task.", status_code=404)
+        if not _same_task(found, submitted):  # the words leave the box: a second click would send them to him
+            return page(request, "task.html", 409, **_task_context(
+                console, found, [f"{CHANGED} Nothing was sent: check it again."]))
         maker, text = _maker_of(console, found), submitted.get("text", "").strip()
         chat = console.chat
         if chat is None or not chat.reaches(maker):  # a page from another mode: nothing reaches her now
@@ -241,10 +246,13 @@ def create_console(console: Console, port: int) -> FastAPI:
         if problem:
             return page(request, "task.html", 400, **_task_context(console, found, [problem], draft=text))
         outcome = _Outcome()
-        if not console.queue.submit(maker, partial(_write, chat, console.audit, found, maker, text, outcome)):
+        write_it = partial(_write, chat, console.handoffs, console.audit, found, maker, text, outcome)
+        if not console.queue.submit(maker, write_it):
             return page(request, "task.html", 503, **_task_context(console, found, [BUSY], draft=text))
         if not outcome.done.wait(console.close_wait_seconds):
             return RedirectResponse(f"/handoffs/{handoff_id}?queued=1", status_code=303)
+        if outcome.gone:
+            return PlainTextResponse("No such task: it was deleted with her chat. Nothing was sent.", status_code=404)
         if outcome.error:
             problem = f"It could not be written ({outcome.error}). Nothing reached her: try again."
             return page(request, "task.html", 502, **_task_context(console, found, [problem], draft=text))
@@ -276,6 +284,9 @@ def create_console(console: Console, port: int) -> FastAPI:
         maker = _maker_of(console, found) if found else ""
         if found is None or not maker:
             return PlainTextResponse("No such task, or no maker on it.", status_code=404)
+        if not _same_task(found, submitted):  # her shop is not shown again: a second click would save it as his
+            return PlainTextResponse(f"{CHANGED} Her shop profile was not saved: open the task again from the list.",
+                                     status_code=409)
         try:
             profile, problems = read_shop(submitted, console.clock(), _kept_provider_id(console, maker))
             saved = profile is not None and console.shops.save(maker, found.case_id, profile)
@@ -295,9 +306,9 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task.", status_code=404)
         if found.resolved_at:
             return RedirectResponse(f"/?closed={handoff_id}&already=1", status_code=303)
-        if (submitted.get("case"), submitted.get("kind")) != (found.case_id, found.kind):  # not the task on her page
+        if not _same_task(found, submitted):
             return page(request, "task.html", 409, **_task_context(
-                console, found, ["This task changed after the page was opened. Check it again, then save."]))
+                console, found, [f"{CHANGED} Check it again, then save."]))
         form = form_for(found.kind, found.detail)
         case = console.cases.find(found.case_id)
         facts, problems = read_form(form, submitted, india_date(console.clock()), current_answers(form, case))
@@ -423,9 +434,17 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
                                                                                   "error": type(error).__name__})
 
 
-def _write(chat: WebChat, audit: SqliteAudit, task: Handoff, maker_id: str, text: str, outcome: _Outcome) -> None:
-    """In her queue, so the helper's words land after whatever the bot is still sending her."""
+def _write(chat: WebChat, handoffs: SqliteHandoffs, audit: SqliteAudit, task: Handoff, maker_id: str, text: str,
+           outcome: _Outcome) -> None:
+    """In her queue, so the helper's words land after whatever the bot is still sending her. Her task is looked up
+    again there: a delete ahead of the words in her queue (hers, or the idle clean-up's) took her task and her chat,
+    and writing would start her chat again (CodeRabbit on #9). It must still be her task, with the same case and
+    kind, as in _close: SQLite can give a deleted task's number to the next task opened, another maker's."""
     try:
+        current = handoffs.get(task.id)
+        if current is None or (current.case_id, current.kind) != (task.case_id, task.kind):
+            outcome.gone = True
+            return
         chat.send_from_helper(maker_id, text)
     except Exception as error:  # nothing was written; the page shows the error type
         outcome.error = type(error).__name__
@@ -461,13 +480,17 @@ def _same_site(request: Request, origins: set[str]) -> bool:
 
 
 def _health(console: Console) -> dict[str, str]:
-    """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top."""
+    """The top bar. In web mode it also shows how full the web chat's files are: uploads stop at the top. While
+    deleted rows wait to be erased from the database files, it says since when (TEAM-SETUP section 10)."""
     try:
         health = {"spent": f"₹{console.guard.spent_today() / 100:.2f}", "cap": f"₹{console.daily_rupees}",
                   "waiting": str(console.intake.count()),
                   "timers": str(console.timers.count_due(reaches=partial(_reachable, console)))}
         if console.chat is not None:
             health["files"] = f"{console.chat.stored_bytes() / MB:.1f} MB of {console.chat.max_bytes / GB:g} GB"
+        unerased = console.cases.unerased_since()
+        if unerased is not None:
+            health["unerased"] = india_clock(unerased)
         return health
     except ServiceError as error:
         LOG.warning("console health could not be read", extra={"error": type(error).__name__})
@@ -539,6 +562,12 @@ def _kept_provider_id(console: Console, maker: str) -> str | None:
     except PermanentError:
         return None
     return saved.shop.provider_id if saved else None
+
+
+def _same_task(task: Handoff, submitted: Mapping[str, str]) -> bool:
+    """Whether a form was opened for this task: the case and kind on the page, not just the number in the link,
+    as SQLite can give a deleted task's number to the next task opened, another maker's (CodeRabbit on #9)."""
+    return (submitted.get("case"), submitted.get("kind")) == (task.case_id, task.kind)
 
 
 def _maker_of(console: Console, task: Handoff) -> str:

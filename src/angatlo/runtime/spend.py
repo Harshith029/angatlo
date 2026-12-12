@@ -14,10 +14,12 @@ whole paise per call, so the guard counts high rather than low:
 - Document AI extraction: Rs 1 a page, one page a photo. A read may take a second job when the first
   result is unusable, so each read is charged for both.
 
-A call that failed is not refunded, and a retry is charged again: the guard errs high, never low. A call
-Sarvam would refuse before any work (too long, an unsupported language, an empty voice note) is not made, so
-it is not charged: the guard asks Sarvam's client first, which keeps the one copy of those limits. The one
-it cannot tell is a WebM or MP4 voice note over 30 seconds (adapters/sarvam.py, check_audio).
+A call that failed is not refunded, and a retry is charged again: the guard errs high, never low, as long as
+Sarvam bills nothing for a request it turned away, which one charge may send up to three times
+(adapters/http.py; Sarvam's docs do not say). A call Sarvam would refuse before any work (too long, an
+unsupported language, an empty voice note) is not made, so it is not charged: the guard asks Sarvam's client
+first, which keeps the one copy of those limits. The one it cannot tell is a WebM or MP4 voice note over 30
+seconds (adapters/sarvam.py, check_audio).
 """
 from __future__ import annotations
 

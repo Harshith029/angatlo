@@ -2,6 +2,7 @@
 import gc
 import sqlite3
 import threading
+import time
 import warnings
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -9,11 +10,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
 
-from angatlo.agent.state import Case, Stage
+from angatlo.agent.state import Case, Source, Stage, with_fact
 from angatlo.runtime.answers import RuleAnswerParser
 from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.fakes import FakeWorld, IdentityTranslator
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, ConflictError, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import (
     CaseUsage,
     Database,
@@ -113,6 +114,281 @@ def test_purging_her_case_leaves_other_makers_alone(database):
     assert store.load(MAKER) is None
     assert store.load("919800000002") == other
     assert store.save(Case("c3", MAKER), 0).version == 1  # she can start again
+
+
+def files_holding(path, words: bytes) -> list[str]:
+    """Which of the database's files hold these bytes, as anyone who copies them could read them."""
+    return [kept.name for kept in (path, path.with_name(f"{path.name}-wal")) if kept.exists() and words in kept.read_bytes()]
+
+
+def her_case(store: SqliteCaseStore, maker: str = MAKER) -> None:
+    store.save(with_fact(Case("c1", maker), "food_name", "Gongura pickle by Lakshmi", Source.MAKER), 0)
+
+
+def test_a_purged_case_leaves_none_of_her_words_in_the_database_files(database, path):
+    """Security review, 6 Dec: SQLite only marks a deleted row's space as free, so her words stayed in the
+    file until something else was written over them. CodeRabbit on #9: in WAL mode her older copies stay in the
+    -wal file, and the zeroed page reaches the database file only at a checkpoint, so the purge itself checkpoints."""
+    store = SqliteCaseStore(database)
+    her_case(store)
+    assert files_holding(path, b"Gongura")  # in the -wal file, as on the live bot
+    store.purge(MAKER)
+    assert files_holding(path, b"Gongura") == []
+
+
+def test_an_idle_web_chat_deleted_leaves_none_of_her_words_in_the_database_files(database, path):
+    maker = f"{WEB_MAKER}0123456789abcdef01234567"
+    store = SqliteCaseStore(database, clock=lambda: T0 - timedelta(days=40))
+    her_case(store, maker)
+    assert store.purge_if_idle(maker, T0 - timedelta(days=30))
+    assert files_holding(path, b"Gongura") == []
+
+
+def test_a_purged_helper_task_leaves_none_of_her_number_in_the_database_files(database, path):
+    handoffs = SqliteHandoffs(database)
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    handoffs.purge("c1")
+    assert files_holding(path, b"20123456789012") == []
+
+
+def test_a_purge_too_busy_to_erase_still_deletes_and_the_next_erase_finishes(path, caplog):
+    """A reader holding an older snapshot keeps the checkpoint from finishing. Her case is gone all the same, the
+    warning says nothing of hers, and the next erase (the idle clean-up's run each day) finishes the job."""
+    database = Database(path, busy_seconds=0.05)
+    reader = sqlite3.connect(path, isolation_level=None)
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # its snapshot still has her case
+        store.purge(MAKER)
+        assert store.load(MAKER) is None
+        assert files_holding(path, b"Gongura")
+        [warning] = [record for record in caplog.records if "not yet erased" in record.getMessage()]
+        assert MAKER not in f"{warning.getMessage()} {vars(warning)}"
+        reader.execute("COMMIT")
+        assert store.erase_deleted()
+        assert files_holding(path, b"Gongura") == []
+    finally:
+        reader.close()
+        database.close()
+
+
+def test_an_erase_waits_only_briefly_and_writes_after_it_still_wait_their_full_time(path):
+    """CodeRabbit on #9: a waiting TRUNCATE checkpoint holds back every writer, and it waited the full busy time (5 s)
+    in her queue. It now waits a moment only; her older copies can wait for the next erase. The busy time it
+    shortened is put back, so a write after it still waits out another writer instead of failing."""
+    database = Database(path)
+    reader = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    release = threading.Timer(0.6, reader.execute, ("COMMIT",))
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the checkpoint back
+        started = time.monotonic()
+        store.purge(MAKER)
+        assert time.monotonic() - started < 2
+        reader.execute("COMMIT")
+        reader.execute("BEGIN IMMEDIATE")  # another writer, for a moment
+        release.start()
+        store.save(Case("c2", "919800000002"), 0)  # waits for it, as every write does
+    finally:
+        release.cancel()
+        if release.ident is not None:  # started
+            release.join()
+        reader.close()
+        database.close()
+
+
+def test_an_erase_that_did_not_finish_is_kept_apart_from_the_delete_until_one_does(path, caplog):
+    """CodeRabbit on #9: her delete stands even when its erase did not finish, so the two must not look alike. The
+    database keeps when an erase first failed, until one finishes, for the console's top bar; an erase still failing
+    a day later is an error in the log, not a warning."""
+    moments = iter([T0, T0 + timedelta(hours=1), T0 + timedelta(days=1, minutes=1)])
+    database = Database(path, busy_seconds=0.05, clock=lambda: next(moments))
+    reader = sqlite3.connect(path, isolation_level=None)
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        assert store.unerased_since() is None
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds every erase back
+        store.purge(MAKER)
+        assert store.load(MAKER) is None and store.unerased_since() == T0
+        assert not store.erase_deleted() and not store.erase_deleted()
+        assert store.unerased_since() == T0  # since the first that failed
+        logged = [(record.levelname, record.getMessage(), record.reason) for record in caplog.records
+                  if "erased from the database" in record.getMessage()]
+        assert logged == [("WARNING", NOT_YET, "busy"), ("WARNING", NOT_YET, "busy"), ("ERROR", STILL_NOT, "busy")]
+        reader.execute("COMMIT")
+        assert store.erase_deleted() and store.unerased_since() is None
+    finally:
+        reader.close()
+        database.close()
+
+
+NOT_YET = "deleted rows not yet erased from the database files"
+STILL_NOT = "deleted rows still not erased from the database files after a day"  # the reason says why
+
+
+class SlowToSayErased(Database):
+    """Holds the first erase that finishes just before it says so, until the test lets it go on."""
+
+    def __init__(self, path) -> None:
+        super().__init__(path, busy_seconds=0.05)
+        self.finished, self.go_on = threading.Event(), threading.Event()
+
+    def _erased(self) -> None:
+        if not self.finished.is_set():
+            self.finished.set()
+            self.go_on.wait(5)
+        super()._erased()
+
+
+def test_an_erase_that_finished_first_never_hides_a_later_one_that_did_not(path):
+    """CodeRabbit on #9: an erase that had finished could say so after a later erase failed, and so clear the
+    failure the console's top bar was showing. Each erase now says how it went before the next one starts."""
+    database = SlowToSayErased(path)
+    store = SqliteCaseStore(database)
+    reader = sqlite3.connect(path, isolation_level=None)
+    first = threading.Thread(target=database.erase_deleted)
+    second = threading.Thread(target=store.purge, args=(MAKER,))
+    try:
+        her_case(store)
+        first.start()
+        assert database.finished.wait(5)  # the first erase has finished, and not yet said so
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the next erase back
+        second.start()  # her delete, then an erase that cannot finish
+        second.join(1)
+        database.go_on.set()
+        first.join(5)
+        second.join(5)
+        assert store.load(MAKER) is None and store.unerased_since() is not None
+    finally:
+        database.go_on.set()
+        for thread in (first, second):
+            if thread.ident is not None:
+                thread.join(5)
+        reader.close()
+        database.close()
+
+
+def test_an_erase_never_waits_for_another_and_the_one_running_goes_again_for_it(path):
+    """CodeRabbit on #9: "Delete my data" erases in her queue, and an erase waited for the one running, so makers
+    deleting at once could hold every worker, each waiting its turn. An erase that finds one running now leaves at
+    once, and the running one goes once more when it ends, so a delete made meanwhile is still erased."""
+    database = SlowToSayErased(path)
+    store = SqliteCaseStore(database)
+    other = "919800000002"
+    first = threading.Thread(target=database.erase_deleted)
+    second = threading.Thread(target=store.purge, args=(other,))
+    try:
+        her_case(store)
+        store.save(with_fact(Case("c2", other), "food_name", "Avakaya pickle by Savitri", Source.MAKER), 0)
+        first.start()
+        assert database.finished.wait(5)  # the first erase has finished, and not yet said so
+        second.start()  # another maker's delete, after the first erase
+        second.join(1)
+        assert not second.is_alive()  # her delete did not wait for the first erase
+        assert store.load(other) is None and files_holding(path, b"Avakaya")  # erasing her is the first erase's next round
+        database.go_on.set()
+        first.join(5)
+        assert files_holding(path, b"Avakaya") == [] and database.unerased_since() is None
+        assert store.load(MAKER) is not None
+    finally:
+        database.go_on.set()
+        for thread in (first, second):
+            if thread.ident is not None:
+                thread.join(5)
+        database.close()
+
+
+class FailsOnceUnexpectedly(Database):
+    """Its first erase meets an error no one expected, or is stopped (Ctrl+C, say)."""
+
+    def __init__(self, path, error: BaseException) -> None:
+        super().__init__(path, busy_seconds=0.05)
+        self.error: BaseException | None = error
+
+    def _checkpoint(self) -> str | None:
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        return super()._checkpoint()
+
+
+class Stopped(BaseException):
+    """What Ctrl+C or the program's exit raises: not an error, so it goes on up."""
+
+
+def test_an_erase_that_meets_an_unexpected_error_leaves_her_delete_standing_and_says_so(path, caplog):
+    """CodeRabbit on #9: an error no one expected in the erase went on up to "Delete my data" after her rows were
+    gone, so her delete took the path of a failed message (asking her to send it again), and the console's top bar
+    showed nothing. It is now one more reason an erase did not finish: her delete stands, the log and the top bar say
+    so, and the next erase finishes the job."""
+    database = FailsOnceUnexpectedly(path, RuntimeError("unexpected"))
+    try:
+        store = SqliteCaseStore(database)
+        her_case(store)
+        store.purge(MAKER)  # nothing goes up to her delete
+        assert store.load(MAKER) is None and store.unerased_since() is not None
+        [warning] = [record for record in caplog.records if "not yet erased" in record.getMessage()]
+        assert warning.reason == "RuntimeError" and MAKER not in f"{warning.getMessage()} {vars(warning)}"
+        assert store.erase_deleted() and store.unerased_since() is None
+        assert files_holding(path, b"Gongura") == []
+    finally:
+        database.close()
+
+
+def test_an_erase_that_is_stopped_lets_the_next_one_run(path):
+    """Stopped midway (Ctrl+C, say), the erase goes on up and ends all the same, so the next erase runs its own round
+    instead of leaving the work to one that is no longer running."""
+    database = FailsOnceUnexpectedly(path, Stopped())
+    try:
+        with pytest.raises(Stopped):
+            database.erase_deleted()
+        assert database.erase_deleted()
+    finally:
+        database.close()
+
+
+class WatchedDatabase(Database):
+    """Notes, at each erase, how many rows of her case's tasks and timeline were still there."""
+
+    def __init__(self, path, case_id: str) -> None:
+        super().__init__(path)
+        self.case_id, self.erases = case_id, []
+
+    def erase_deleted(self) -> bool:
+        [(left,)] = self.rows("SELECT (SELECT COUNT(*) FROM handoffs WHERE case_id = ?) + "
+                              "(SELECT COUNT(*) FROM audit WHERE case_id = ?)", (self.case_id, self.case_id))
+        self.erases.append(left)
+        return super().erase_deleted()
+
+
+def test_delete_my_data_takes_her_tasks_and_timeline_with_her_case_then_erases_once(path):
+    """CodeRabbit on #9: "Delete my data" erased after her case, while her tasks and timeline were still there, then
+    again after her tasks. A crash during the first wait left those rows with no case to find them by. Her case, tasks
+    and timeline now go in one step, then one erase follows; the engine's own deletes of her tasks and timeline find
+    nothing left. Another maker's are untouched."""
+    database = WatchedDatabase(path, "c1")
+    try:
+        store, handoffs, audit = SqliteCaseStore(database), SqliteHandoffs(database), SqliteAudit(database)
+        her_case(store)
+        store.save(Case("c2", "919800000002"), 0)
+        for case_id in ("c1", "c2"):
+            handoffs.open(case_id, "verify_fssai", {"number": "20123456789012"})
+            audit.record(case_id, "event", "PhotoIn")
+        store.purge(MAKER)
+        assert [task.case_id for task in handoffs.waiting()] == ["c2"] and audit.rows("c1") == []
+        handoffs.purge("c1")  # the engine's next steps (Runtime._purge)
+        audit.purge("c1")
+        assert database.erases == [0]
+        assert audit.rows("c2") == [("event", "PhotoIn")]
+    finally:
+        database.close()
 
 
 def test_a_damaged_case_is_a_permanent_error_not_a_crash(database, path):

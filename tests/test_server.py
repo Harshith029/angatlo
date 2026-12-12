@@ -219,6 +219,65 @@ def test_a_message_that_keeps_failing_is_given_up_so_she_is_asked_to_send_it_aga
     assert runtime.calls == 3 and runtime.given_up == [TEXT["id"]]
 
 
+class InThreads:
+    """Runs each message in a thread of its own, as the bot's workers do, so two can fail at once."""
+
+    def __init__(self) -> None:
+        self.threads: list[threading.Thread] = []
+
+    def submit(self, key, task):
+        thread = threading.Thread(target=task)
+        self.threads.append(thread)
+        thread.start()
+        return True
+
+
+class StaysBusy(Flaky):
+    """Fails every time for a passing reason (Sarvam is down), noting how often each message ran, and says when one
+    is given up."""
+
+    def __init__(self) -> None:
+        super().__init__(failures=10**6)
+        self.runs: dict[str, int] = {}
+        self.gave_up = threading.Event()
+
+    def handle(self, inbound):
+        self.runs[inbound.message_id] = self.runs.get(inbound.message_id, 0) + 1
+        super().handle(inbound)
+
+    def give_up(self, inbound):
+        super().give_up(inbound)
+        self.gave_up.set()
+
+
+def test_only_one_message_waits_to_run_again_at_a_time():
+    """CodeRabbit on #9: a message that failed for a passing reason waits in its worker before it runs again, so in a
+    long Sarvam outage voice notes from several makers could hold every worker, and nothing else ran. Only one waits
+    at a time now: while it does, another that fails is given up at once, and she is asked to send it again."""
+    runtime, worker, pauses, first_waits = StaysBusy(), InThreads(), [], threading.Event()
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 1:  # the first message waits here until the second is dealt with
+            first_waits.set()
+            runtime.gave_up.wait(5)
+
+    client = TestClient(create_app(SETTINGS, runtime, worker=worker, sleep=sleep))
+    first = json.dumps(webhook(TEXT)).encode()
+    second = json.dumps(webhook(TEXT | {"id": "wamid.T2", "from": "919800000002"})).encode()  # another maker
+    try:
+        assert post(client, first, signed(first)).status_code == 200
+        assert first_waits.wait(5)
+        assert post(client, second, signed(second)).status_code == 200
+        assert runtime.gave_up.wait(5)
+    finally:
+        runtime.gave_up.set()
+        for thread in worker.threads:
+            thread.join(5)
+    assert runtime.runs == {TEXT["id"]: 3, "wamid.T2": 1}
+    assert runtime.given_up == ["wamid.T2", TEXT["id"]] and pauses == [2.0, 8.0]
+
+
 def test_when_even_telling_her_fails_the_failure_is_logged(caplog):
     class Mute(Broken):
         def give_up(self, inbound):

@@ -1,5 +1,6 @@
 """The helper console: the tasks waiting for a person, closing them, and the guards that keep it local."""
 import re
+import sqlite3
 from datetime import timedelta
 from decimal import Decimal
 from types import MappingProxyType
@@ -339,6 +340,24 @@ def test_a_shop_save_that_meets_her_delete_halfway_saves_nothing(waiting, monkey
     assert waiting.shops.get(MAKER) is None
 
 
+def test_a_shop_form_opened_before_her_task_number_went_to_another_maker_saves_nothing(desk):
+    """CodeRabbit on #9 (the same gap as its note on "Write to her"): the shop form sent only the task's number.
+    Once her case was deleted, another maker's new task could take that number before the helper pressed Save, and
+    her shop was saved as his. The form now carries the case and kind it was opened for, as the close form does."""
+    other = "919800000002"
+    desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+    desk.handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    task_id = desk.open_task()
+    hidden = desk.shop_hidden(task_id)
+    desk.cases.purge(MAKER)
+    desk.cases.save(Case("c2", other, stage=Stage.WAITING, open_handoffs=frozenset({"verify_fssai"})), 0)
+    desk.handoffs.open("c2", "verify_fssai", {"number": "20999999999999"})
+    assert desk.handoffs.get(task_id).case_id == "c2"  # her task's number now names his task
+    page = desk.save_shop(task_id, SHOP_FORM, hidden=hidden)
+    assert page.status_code == 409 and "changed after the page was opened" in page.text
+    assert desk.shops.get(other) is None
+
+
 def test_a_shop_form_in_long_telugu_is_never_refused_as_too_large(waiting):
     """Review, 1 Dec: each Telugu letter takes nine bytes in a posted form, past the task forms' size cap."""
     long_telugu = {name: "అ" * 290 for name in ("shop_name", "street", "locality", "city", "state", "care_name")}
@@ -386,6 +405,27 @@ def test_the_top_bar_shows_todays_spend_and_waiting_work(desk):
     desk.spend.charge("sarvam_doc_ai", 150)
     page = desk.client.get("/").text
     assert "₹1.50 of ₹25" in page and "Nothing is waiting" in page
+    assert "not yet erased" not in page
+
+
+def test_the_top_bar_shows_deleted_rows_waiting_to_be_erased_until_an_erase_finishes(tmp_path):
+    """CodeRabbit on #9: a delete whose erase did not finish looked like one that did. The top bar now says since
+    when deleted rows have waited to be erased, until an erase finishes (TEAM-SETUP section 10 says what to do)."""
+    database = Database(tmp_path / "angatlo.db", clock=lambda: T0)
+    desk = Desk(database)
+    reader = sqlite3.connect(database.path, isolation_level=None)
+    try:
+        desk.cases.save(Case("c1", MAKER), 0)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM cases").fetchall()  # an older snapshot holds the erase back
+        desk.cases.purge(MAKER)
+        assert "Deleted rows not yet erased, since 3 Dec, 09:30" in desk.client.get("/").text
+        reader.execute("COMMIT")
+        assert desk.cases.erase_deleted()
+        assert "not yet erased" not in desk.client.get("/").text
+    finally:
+        reader.close()
+        database.close()
 
 
 @pytest.mark.parametrize("path", ["/", "/handoffs/1"])

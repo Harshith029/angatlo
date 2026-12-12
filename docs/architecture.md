@@ -394,7 +394,7 @@ The submission's key is `hash(case, label, price)`, so the same submission can n
 | `body` | Her shop profile as JSON: name, address and PIN, her city's STD code, location pin, phone, email, opening days and hours, order terms, one photo link, customer care, and the barcode number if any |
 | `updated_at` | When a café helper last saved it |
 
-A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start. A profile is saved only for the case of the helper's task, and only while that case is still hers: deleting her case deletes her profile in the same step, and a save that began before the delete saves nothing, even once she has started a new case.
+A helper fills it once in the console (`/handoffs/{id}/shop`), where ONDC's own checks run on it first. The listing check reads it for every listing. The seller app is not stored with it: every shop is listed through one plainly labelled test seller app until a real one takes Angatlo on. A version 1 file gains this table at start. A profile is saved only for the case of the helper's task, and only while that case is still hers: deleting her case deletes her profile in the same step, and a save that began before the delete saves nothing, even once she has started a new case. The form carries the case and kind of the task it was opened for, so once her task's number has gone to another maker's task, it saves nothing.
 
 ### `submissions`: her test listings (built, schema version 2)
 
@@ -462,7 +462,7 @@ The cost of a case is the sum of `cost_inr` for that case.
 
 ### Files
 
-Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)). On the web chat, the files in her chat stay in `web_media` until she deletes her data.
+Rendered labels are kept in the `labels` table, keyed by her number and the label's content hash. Audio and photos are deleted early ([section 9](#9-privacy-dpdp)). On the web chat, the files in her chat stay in `web_media` until she deletes her data, or until her chat has been idle for 30 days (longer when more than 100 chats are due at once, as each run deletes at most 100).
 
 ## 6. Conversation state machine
 
@@ -557,9 +557,9 @@ India's Digital Personal Data Protection Act, 2023 (DPDP) shapes what we keep an
 
 - **Consent first.** Nothing else happens before G0. The version of the notice she agreed to is stored.
 - **Never stored:** Aadhaar, PAN or bank details. Angatlo does not ask for them. The GST step may tell her to enrol with her PAN, but it never asks for the number.
-- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. Web chats are not deleted after a time yet: her cookie lasts 30 days from her last visit, so no chat goes unreachable before 3 Jan 2027, after the finale. Deleting chats left idle that long is the next step after the finale ([ADR 0004](adr/0004-web-chat-channel.md)).
+- **Deleted early.** Audio is deleted after transcription. Photos are deleted after reading. On the web chat, her photos and voice notes stay in her chat, so she can see them, until she deletes her data. A web chat left idle for 30 days (no new line, no new file, and no change to her case or shop) is deleted with everything linked to it, when the bot starts and then once a day ([ADR 0004](adr/0004-web-chat-channel.md), decision 11). Each run deletes at most 100 chats, so a backlog takes longer than 30 days to clear. A chat with a message still waiting to run is kept until that message has run. Deleted rows are overwritten in the database file and its write-ahead file. If the database is busy at that moment, the next delete or the next day's run tries again, and the helper console's top bar says since when until one finishes.
 - **Purged.** Closed cases are purged after 30 days.
-- **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it: on the web chat, her chat and its files too.
+- **"Delete my data"** works at any time, from any state, after a confirm. It removes her case and everything linked to it, and any helper task that names her: on the web chat, her chat and its files too.
 - **No name or number on the web chat.** She is known only by a random secret in a cookie on her phone, and the database keeps a hash of it. Her photos are saved again without their hidden data, such as the GPS position of her kitchen.
 - **Logs** are JSON, with the case id and a hashed maker id, and never the message text.
 - **Location.** Runtime data lives in `%LOCALAPPDATA%\Angatlo`, outside OneDrive, so it is never synced to the cloud.
@@ -630,7 +630,7 @@ The plan leaves these for the code to settle:
     - The pinned validator accepts type 11 as 6-digit codes or ranges with the unit "pincode", and polygons (type 13) not at all (`utils/Retail/Search/on_search.ts`).
     - Checked on 2 Dec: the official validator (commit 4d13362, in Docker) accepted a type-11 area of sample codes, ranges and single codes together, and refused the same area with a 5-digit code (`pytest -m ondc_live`, `tests/test_catalogue.py`).
     - Then, with India Post's real directory (fetched through data.gov.in's API), the validator accepted every one of the 36 states' areas, and the demo conversation's own listing for Andhra Pradesh. See `src/angatlo/india_post/README.md`.
-11. **The web chat's open points** ([ADR 0004](adr/0004-web-chat-channel.md)). There are no notifications yet. The quick tunnel's address changes each time it starts, and a fixed address is the team leader's decision. Web chats left idle are not cleaned up yet (planned for 10 Dec). The ADR also lists what the 3 Dec reviews left open.
+11. **The web chat's open points** ([ADR 0004](adr/0004-web-chat-channel.md)). There are no notifications yet. The quick tunnel's address changes each time it starts, and a fixed address is the team leader's decision. Web chats left idle for 30 days are now deleted, at most 100 a run (decision 11). The ADR also lists what the 3 Dec and 6 Dec reviews left open.
 
 ## 14. Glossary
 

@@ -36,9 +36,9 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
-from angatlo.agent.planner import readback_tag
+from angatlo.agent.planner import batch_of, readback_tag
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Case, Stage, without_facts
+from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.models import LabelReading
 from angatlo.rules.items import ITEM_KEYS
 
@@ -520,6 +520,13 @@ def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
     assert not any(isinstance(c, RecordBatch) for c in commands)
 
 
+@pytest.mark.parametrize("days", ["²", "3²"])
+def test_a_shelf_life_that_is_not_plain_digits_keeps_no_batch_instead_of_crashing(days):
+    """Code review, 6 Dec: "²" passes str.isdigit(), but int() refuses it."""
+    case, _ = _rendered()
+    assert batch_of(with_fact(case, "shelf_life_days", days, Source.MAKER)) is None
+
+
 def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     case, _ = _approved_label()
     case, _ = confirmed(case, "80")
@@ -755,6 +762,42 @@ def test_a_retake_reads_only_her_new_photos_and_keeps_what_was_read_before():
     case, _ = run(case, LabelRead(LabelReading(net_quantity="Net Wt. 200 g")))
     assert (case.reading.net_quantity, case.reading.food_name_front) == ("Net Wt. 200 g", "Sambar Podi")
     assert case.reading.unreadable == ()
+
+
+HALF_READ_DATES = replace(GOOD_LABEL, use_by_or_expiry="BB 12/", unreadable=("dates",))
+
+
+def test_a_part_read_only_in_half_is_photographed_again_not_passed():
+    """Code review, 6 Dec: a use-by read only as "BB 12/", its part marked unreadable, passed on the half that was
+    read, because the corrected reading forgot what was unreadable. The half-read date could reach her label."""
+    case, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(HALF_READ_DATES),
+                         ButtonIn("A:q_category:pickle"))
+    assert case.stage == Stage.PHOTOS and said(commands)[-1] == "retake_parts"
+
+
+def test_the_summary_counts_a_half_read_part_as_not_clear():
+    before, after = summary_of(GOOD_LABEL), summary_of(HALF_READ_DATES)
+    assert int(after["unclear"]) == int(before["unclear"]) + 1
+
+
+def test_once_her_retakes_are_used_a_half_read_part_is_asked_and_passes_on_her_answers():
+    case, _ = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(HALF_READ_DATES))
+    case = replace(case, retakes=DEFAULT_POLICY.max_retakes)  # her new photos read the same half each time
+    case, _ = run(case, ButtonIn("A:q_category:pickle"))
+    assert case.pending == "q_packing_date"
+    case, _ = confirmed(case, "2026-12-01")
+    case, _ = run(case, ButtonIn("A:q_shelf_basis:own_trial"))
+    case, _ = confirmed(case, "120")
+    assert (case.stage, case.pending) == (Stage.WAITING, None)  # for the FSSAI check, then her label
+    assert merge(case).use_by_or_expiry.startswith("Use by: ")
+
+
+def test_a_part_with_nothing_to_ask_is_not_photographed_again():
+    """Her corrected label always carries English, so a language the reader could not tell needs no new photo."""
+    unsure = replace(GOOD_LABEL, unreadable=("language",))
+    _, commands = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(unsure),
+                      ButtonIn("A:q_category:pickle"))
+    assert "retake_parts" not in said(commands)
 
 
 def test_a_word_sent_along_with_her_photos_gets_no_reminder():

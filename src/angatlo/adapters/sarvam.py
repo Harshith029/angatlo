@@ -178,7 +178,8 @@ class SarvamClient:
 
     def _call(self, method: str, path: str, service: str, **request: Any) -> httpx.Response:
         options = {"timeout": TIMEOUT, "headers": self._auth} | request
-        return call(self._http, method, f"{SARVAM}{path}", service=service, sleep=self._sleep, **options)
+        return call(self._http, method, f"{SARVAM}{path}", service=service, sleep=self._sleep, billed=True,
+                    **options)
 
 
 def ogg_duration_seconds(data: bytes) -> float | None:

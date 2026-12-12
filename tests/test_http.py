@@ -175,3 +175,41 @@ def test_a_services_own_words_become_one_plain_line(said, shown):
 
 def test_a_services_own_words_are_cut_after_they_are_cleaned():
     assert one_line("\x1b" * 50 + "x" * 500, 300) == "x" * 300
+
+
+# ---------- code review, 6 Dec: a billed call is sent again only when the service surely did no work ----------
+
+def billed_call(client: httpx.Client) -> httpx.Response:
+    return call(client, "POST", URL, service="Svc", sleep=lambda seconds: None, billed=True)
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError])
+def test_a_billed_call_that_may_have_been_worked_on_is_not_sent_again(error):
+    """Sarvam charges for each speech or translation request it works on, and these take no idempotency key."""
+    client, seen = raising(error)
+    with pytest.raises(TemporaryError):
+        billed_call(client)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_a_billed_call_is_not_sent_again_after_a_server_error(status):
+    recorder = Recorder(httpx.Response(status), httpx.Response(200))
+    with pytest.raises(TemporaryError):
+        billed_call(recorder.client())
+    assert len(recorder.requests) == 1
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])
+def test_a_billed_call_that_never_reached_the_service_is_sent_again(error):
+    client, seen = raising(error)
+    with pytest.raises(TemporaryError):
+        billed_call(client)
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize("status", [408, 425, 429, 503])
+def test_a_billed_call_the_service_turned_away_unworked_is_sent_again(status):
+    recorder = Recorder(httpx.Response(status), httpx.Response(200, json={"ok": True}))
+    assert billed_call(recorder.client()).json() == {"ok": True}
+    assert len(recorder.requests) == 2

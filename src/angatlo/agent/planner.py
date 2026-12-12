@@ -31,6 +31,7 @@ from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
 from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
 from angatlo.rules.allergens import detect_allergen_groups
+from angatlo.rules.items import ITEM_KEYS, READING_FIELD_ITEMS
 from angatlo.rules.label_rules import check_label
 
 FSSAI_DIGITS = 14
@@ -38,6 +39,9 @@ CHECKED_NUMBER = "fssai_checked"  # the FSSAI number a helper checked on FoSCoS:
 VERIFY_FSSAI = "verify_fssai"
 NOT_DIGITS = re.compile(r"\D")
 GAP = (Status.MISSING, Status.UNCLEAR)
+# The fields of a reading that make up each part of her label.
+_FIELDS_OF = MappingProxyType({key: tuple(name for name, item in READING_FIELD_ITEMS.items() if item == key)
+                               for key in ITEM_KEYS})
 
 
 @dataclass(frozen=True)
@@ -183,6 +187,31 @@ def _unreadable_gaps(case: Case, findings: tuple[Finding, ...]) -> tuple[Finding
     return tuple(f for f in _gaps(findings) if f.key in unreadable)
 
 
+def _still_unreadable(case: Case, merged: LabelReading) -> tuple[str, ...]:
+    """The parts the reader could not fully read that still show some of what it half-read: a field her answers
+    have not replaced. A part goes once they have, or once all its questions are answered. A part with nothing
+    read is simply missing, as before, and one with nothing to ask (the language) never stays: her label always
+    carries English."""
+    if case.reading is None:
+        return ()
+    as_read = merge(replace(case, facts=MappingProxyType({})))  # the photo alone, tidied as her label is
+
+    def half_read(key: str) -> bool:
+        if all(case.fact(QUESTIONS[q].field) is not None for q in LABEL_QUESTIONS.get(key, ())):
+            return False
+        return any(getattr(as_read, name) and getattr(merged, name) == getattr(as_read, name)
+                   for name in _FIELDS_OF.get(key, ()))
+
+    return tuple(key for key in case.reading.unreadable if half_read(key))
+
+
+def _findings(case: Case, merged: LabelReading, product: Product) -> tuple[Finding, ...]:
+    """The corrected label checked with what is still half-read kept unreadable, so a part read only in half (a
+    use-by read as "BB 12/") never passes on the half that was read: it is a retake, then a question (code review,
+    6 Dec). Her corrected label itself, and so its hash, leaves the unreadable parts out, as before."""
+    return check_label(replace(merged, unreadable=_still_unreadable(case, merged)), product)
+
+
 def _open_fssai_check(case: Case, merged: LabelReading) -> tuple[Case, tuple[Command, ...]]:
     """A café helper checks every FSSAI number on FoSCoS before the label is printed. What FoSCoS said holds only
     for the number checked (CHECKED_NUMBER): a number she gives after it is checked again (live run, 4 Dec), and
@@ -212,7 +241,7 @@ def advance(case: Case, policy: Policy) -> StepResult:
     if product is None:
         return ask(case, CATEGORY_QUESTION, policy)
     merged = merge(case)
-    findings = check_label(merged, product)
+    findings = _findings(case, merged, product)
     unreadable = _unreadable_gaps(case, findings)
     if unreadable and case.retakes < policy.max_retakes:
         items = ", ".join(f.label for f in unreadable)
@@ -320,7 +349,7 @@ def batch_of(case: Case) -> RecordBatch | None:
         packed = date.fromisoformat(case.fact("packing_date") or "")
     except ValueError:
         return None
-    if not batch or not days.isdigit() or int(days) < 1:
+    if not batch or not days.isdecimal() or int(days) < 1:
         return None
     return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
 
@@ -344,7 +373,7 @@ def summary_counts(case: Case) -> dict[str, str]:
     read counts as not clear, never as missing: it may well be on her label, and the next message asks her
     for a clearer photo of it."""
     product = product_of(case) or Product(name="", category="other")
-    findings = check_label(merge(case), product)
+    findings = _findings(case, merge(case), product)
     unread = {f.key for f in _unreadable_gaps(case, findings)}
     missing = sum(f.status == Status.MISSING and f.key not in unread for f in findings)
     unclear = sum(f.status == Status.UNCLEAR or f.key in unread for f in findings)

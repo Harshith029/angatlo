@@ -3,7 +3,15 @@
 Every call has a timeout. Temporary failures are retried with jittered exponential backoff,
 honouring Retry-After: a timeout, a dropped connection, HTTP 408, 425, 429 or 5xx, and any error
 code the adapter names as transient (Meta reports some outages as HTTP 400). Anything else fails
-at once. Callers see only the port errors, TemporaryError and PermanentError. Their messages carry
+at once. A billed call (Sarvam's speech, voice and translation, which charge for each request they work on
+and take no idempotency key) is sent again only when the service surely did no work: it was never reached,
+or it answered HTTP 408, 425, 429 or 503. Sarvam's docs tell clients to retry a 429 or a 503, but do not say
+whether those are billed: this takes it that they are not (read 6 Dec 2026). After a timeout or a 500 it may
+have worked, and charged, so the failure goes up instead, to the caller's own retry, which the spend guard
+counts again. So the rule holds within one call, not across calls: the server runs her message up to three
+times (server.RETRY_PAUSES), so Sarvam may bill a voice note once a run, and the guard charges each run first
+(docs/adr/0004, decision 9).
+Callers see only the port errors, TemporaryError and PermanentError. Their messages carry
 the HTTP status and the service's own error code, never a request or response body, because those
 can hold what a maker said. A service's own words that are shown or logged go through one_line first.
 """
@@ -25,6 +33,7 @@ MAX_ATTEMPTS = 3
 BASE_WAIT_SECONDS = 1.0
 MAX_WAIT_SECONDS = 8.0
 RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+UNWORKED_STATUS = frozenset({408, 425, 429, 503})  # turned away before any work, so safe to send again when billed
 _SAFE_ERROR_CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _UNSAFE_TO_COPY = frozenset({"content-encoding", "content-length", "transfer-encoding"})  # body already decoded
 
@@ -33,11 +42,12 @@ Sleep = Callable[[float], None]
 
 def call(http: httpx.Client, method: str, url: str, *, service: str, sleep: Sleep = time.sleep,
          attempts: int = MAX_ATTEMPTS, transient_codes: frozenset[str] = frozenset(),
-         max_bytes: int | None = None, **request: Any) -> httpx.Response:
+         max_bytes: int | None = None, billed: bool = False, **request: Any) -> httpx.Response:
     """Send a request, retrying temporary failures; return the 2xx response or raise a port error.
 
     `request` goes to httpx as is (json=, data=, files=, headers=, timeout=), and every attempt is
     built afresh. With `max_bytes`, the reply is streamed and refused as soon as it grows past it.
+    With `billed`, a failure is retried only if the service surely did no work (the module's notes).
     """
     request = {"timeout": DEFAULT_TIMEOUT, **request}
     attempt = 1
@@ -46,8 +56,8 @@ def call(http: httpx.Client, method: str, url: str, *, service: str, sleep: Slee
                             max_bytes=max_bytes)
         if isinstance(outcome, httpx.Response):
             return outcome
-        failure, server_wait = outcome
-        if attempt >= attempts:
+        failure, server_wait, unworked = outcome
+        if attempt >= attempts or (billed and not unworked):
             raise failure
         sleep(backoff(attempt) if server_wait is None else server_wait)
         attempt += 1
@@ -94,14 +104,17 @@ def one_line(value: object, limit: int) -> str:
 
 def _try_once(http: httpx.Client, method: str, url: str, request: Mapping[str, Any], *, service: str,
               transient_codes: frozenset[str],
-              max_bytes: int | None) -> httpx.Response | tuple[TemporaryError, float | None]:
-    """One attempt: the 2xx response, or a temporary failure with the server's own wait if it set one."""
+              max_bytes: int | None) -> httpx.Response | tuple[TemporaryError, float | None, bool]:
+    """One attempt: the 2xx response, or a temporary failure with the server's own wait if it set one, and
+    whether the service surely did no work on the request (it was never reached, or it turned it away)."""
     try:
         response = _send(http, method, url, request, service, max_bytes)
     except httpx.TimeoutException as error:
-        return _temporary(f"{service}: timed out", error), None
+        unreached = isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout))
+        return _temporary(f"{service}: timed out", error), None, unreached
     except (httpx.NetworkError, httpx.RemoteProtocolError) as error:
-        return _temporary(f"{service}: connection failed ({type(error).__name__})", error), None
+        unreached = isinstance(error, httpx.ConnectError)
+        return _temporary(f"{service}: connection failed ({type(error).__name__})", error), None, unreached
     except (httpx.HTTPError, httpx.InvalidURL) as error:
         raise PermanentError(f"{service}: request failed ({type(error).__name__})") from error
     if response.is_success:
@@ -109,7 +122,7 @@ def _try_once(http: httpx.Client, method: str, url: str, request: Mapping[str, A
     code = _error_code(response)
     detail = f"{service}: HTTP {response.status_code}" + (f" (code {code})" if code else "")
     if response.status_code in RETRYABLE_STATUS or code in transient_codes:
-        return TemporaryError(detail), retry_after(response)
+        return TemporaryError(detail), retry_after(response), response.status_code in UNWORKED_STATUS
     raise PermanentError(detail)
 
 

@@ -39,7 +39,8 @@
   <a href="/">Angatlo helper console</a>
   <a href="/cases">Cases</a>
   <span class="health">Sarvam today: {{ health.spent }} of {{ health.cap }} · Messages being handled: {{ health.waiting }}
-    · Timers due: {{ health.timers }}{% if health.files %} · Web chat files: {{ health.files }}{% endif %}</span>
+    · Timers due: {{ health.timers }}{% if health.files %} · Web chat files: {{ health.files }}{% endif %}
+    {%- if health.unerased %} · <strong>Deleted rows not yet erased, since {{ health.unerased }}</strong>{% endif %}</span>
 </header>
 <main>
 {% block main %}{% endblock %}

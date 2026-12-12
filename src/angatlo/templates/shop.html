@@ -14,6 +14,8 @@
 <div class="task">
   <form method="post" action="/handoffs/{{ task.id }}/shop">
     <input type="hidden" name="secret" value="{{ secret }}">
+    <input type="hidden" name="case" value="{{ task.case_id }}">
+    <input type="hidden" name="kind" value="{{ task.kind }}">
     {% for field in fields %}
     <div class="field">
       <span>{{ field.label }}</span>

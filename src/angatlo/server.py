@@ -31,6 +31,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -60,6 +61,7 @@ LOG = logging.getLogger(__name__)
 MAX_WEBHOOK_BYTES = 1_000_000  # Meta's webhook calls are a few kilobytes
 WEBHOOK_SECONDS = 20.0  # for one of them to come in whole: generous for a few kilobytes
 RETRY_PAUSES = (2.0, 8.0)  # seconds before each further run of a message that failed for a passing reason
+RERUNS_AT_ONCE = 1  # messages that may wait to run again at one time: each holds a worker while it waits
 _SIGNATURE_HEADER = re.compile(r"sha256=[0-9a-f]{64}")
 
 
@@ -120,6 +122,7 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
     keep: Journal = journal if journal is not None else _Forgetful()
     taken = RecentIds()
     turns = OneAtATime()  # the deliveries of one message go through admit one at a time
+    reruns = threading.BoundedSemaphore(RERUNS_AT_ONCE)  # the messages waiting to run again (run_with_reruns)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -180,29 +183,48 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
             LOG.error("a kept message could not be renewed in the journal", extra={"error": type(error).__name__})
 
     def run_or_give_up(inbound: Inbound) -> None:
-        """Run her message, again after a passing failure, and tell her if it cannot be done.
-
-        The runtime releases its inbox claim on any failure, so a message can run again. Only a
-        TemporaryError is worth it: any other failure would happen the same way again."""
-        failure: Exception | None = None
-        for pause in (*RETRY_PAUSES, None):
-            try:
-                runtime.handle(inbound)
-                return
-            except TemporaryError as error:
-                failure = error
-                if pause is None:
-                    break
-                LOG.warning("background message will run again", extra={"error": type(error).__name__})
-                sleep(pause)
-            except Exception as error:  # the runtime logged the details and released the message
-                failure = error
-                break
+        """Run her message, again after a passing failure, and tell her if it cannot be done."""
+        failure = run_with_reruns(inbound)
+        if failure is None:
+            return
         LOG.error("background message failed", extra={"error": type(failure).__name__})
         try:
             runtime.give_up(inbound)
         except Exception as error:  # even telling her failed: the log above is all that is left
             LOG.error("could not ask her to send it again", extra={"error": type(error).__name__})
+
+    def run_with_reruns(inbound: Inbound) -> Exception | None:
+        """Her message run, and run again after each of RETRY_PAUSES while it fails for a passing reason: None once
+        it ran, else its last failure. The runtime releases its inbox claim on any failure, so a message can run
+        again. Only a TemporaryError is worth it: any other failure would happen the same way again.
+
+        A message waiting to run again holds its worker, so only RERUNS_AT_ONCE wait at a time. While one does,
+        another is given up at once, and she is asked to send it again. So a long Sarvam outage cannot hold every
+        worker: other makers' messages, timers and helpers still run (CodeRabbit on #9)."""
+        waiting = False
+        try:
+            for pause in RETRY_PAUSES:
+                failure = run_once(inbound)
+                if not isinstance(failure, TemporaryError):
+                    return failure
+                waiting = waiting or reruns.acquire(blocking=False)
+                if not waiting:
+                    LOG.warning("background message not run again: another is waiting to run again",
+                                extra={"error": type(failure).__name__})
+                    return failure
+                LOG.warning("background message will run again", extra={"error": type(failure).__name__})
+                sleep(pause)
+            return run_once(inbound)
+        finally:
+            if waiting:
+                reruns.release()
+
+    def run_once(inbound: Inbound) -> Exception | None:
+        try:
+            runtime.handle(inbound)
+        except Exception as error:  # the runtime logged the details and released the message
+            return error
+        return None
 
     async def admit(inbound: Inbound) -> Admission:
         """One message through the intake's steps, the same for every channel. The deliveries of one message take

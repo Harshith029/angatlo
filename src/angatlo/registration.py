@@ -13,7 +13,9 @@ from enum import Enum
 
 BASIC_REGISTRATION_LIMIT_RUPEES = 15_000_000  # Rs 1.5 crore
 DAILY_OUTPUT_CHECK_KG = 100  # petty-manufacturer limit in the 2011 rules; confirm on FoSCoS
-GST_GOODS_THRESHOLD_RUPEES = 4_000_000  # Rs 40 lakh in most states; lower in some, so a helper confirms
+# Rs 40 lakh in most states, lower in a few. Her state is not known when this is worked out (a helper fills in her
+# shop later) and nothing checks it then, so a maker under Rs 40 lakh but over a lower limit is told the PAN route.
+GST_GOODS_THRESHOLD_RUPEES = 4_000_000
 
 
 class FssaiTier(str, Enum):

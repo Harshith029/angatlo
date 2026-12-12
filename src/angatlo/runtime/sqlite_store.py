@@ -26,7 +26,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -36,13 +36,25 @@ from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
-from angatlo.runtime.ports import ConflictError, Inbound, InboundKind, Media, PermanentError, TemporaryError
+from angatlo.runtime.ports import (
+    WEB_MAKER,
+    ConflictError,
+    Inbound,
+    InboundKind,
+    Media,
+    PermanentError,
+    TemporaryError,
+)
 from angatlo.runtime.shops import TEST_SELLER_APP, decode_profile, encode_profile
 from angatlo.runtime.strict_json import as_mapping, as_text
 
 LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 2  # 2 added the shops table on 1 Dec; a version 1 file is upgraded in place at start
 BUSY_SECONDS = 5.0
+# How long an erase (Database.erase_deleted) waits for a reader or writer to finish. A waiting TRUNCATE checkpoint
+# holds back every other writer, so it waits only a moment: older copies can wait for the next erase, makers cannot.
+ERASE_WAIT_SECONDS = 0.25
+ERASE_OVERDUE = timedelta(days=1)  # an erase still failing this long after the first failure is an error
 KEPT_LABELS = 3  # her latest drawn labels; an older one is never sent again
 SCHEMA = (  # statements, not a script: executescript would commit halfway through the transaction
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -137,13 +149,17 @@ class Database:
     has ended, and the rest at close(). None is left to the garbage collector, which would keep the
     file locked on Windows until it ran, and which Python 3.13+ warns about."""
 
-    def __init__(self, path: Path, busy_seconds: float = BUSY_SECONDS) -> None:
+    def __init__(self, path: Path, busy_seconds: float = BUSY_SECONDS, clock: Clock = utc_now) -> None:
         self.path = path
         self._busy_seconds = busy_seconds
+        self._clock = clock  # when an erase first failed
         self._local = threading.local()
         self._open: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._guard = threading.Lock()
         self._closed = False
+        self._unerased_since: datetime | None = None
+        self._erasing = False  # under _guard: an erase is running, and a call meanwhile only asks it to go again
+        self._erase_again = False
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
@@ -166,6 +182,7 @@ class Database:
                                      check_same_thread=False)
         try:
             connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA secure_delete=ON")  # a deleted row is overwritten, so her words leave the file
             with self._guard:
                 if self._closed:  # closed while this connection was opening
                     raise PermanentError("SQLite: the database is closed")
@@ -181,6 +198,93 @@ class Database:
         with self._guard:
             self._close_finished()
             return len(self._open)
+
+    def erase_deleted(self) -> bool:
+        """Overwrite the older copies deleted rows leave behind (CodeRabbit on #9). secure_delete zeroes a deleted row
+        in the page written to the -wal file, but the database file keeps the old page, and the -wal file the older
+        copies, until a checkpoint. A TRUNCATE checkpoint copies every page into the database file and empties the
+        -wal file. While it waits for a reader or writer it holds back every other writer, so it waits at most
+        ERASE_WAIT_SECONDS, then the connection gets its own busy time back.
+
+        One erase runs at a time, and a call while one runs does not wait for it: it asks that erase to go once more
+        when it ends, so a delete made meanwhile is still erased. So erases hold one of the bot's workers at most, not
+        several each waiting its turn (CodeRabbit on #9), and a delete itself never waits for an erase. Each round says
+        how it went before the next starts, so one that finished can never clear a later one's failure (CodeRabbit on
+        #9).
+
+        True if the erase finished here. False if it did not: a reader or writer kept it from finishing, it failed (on
+        any error, one no one expected too), or the erase already running does it. The delete stands either way, so no
+        error goes up to it (CodeRabbit on #9), and the older copies stay in the files until a later erase finishes
+        (that next round, the next delete, or the idle clean-up's run each day). Until then unerased_since says since
+        when, for the console's top bar, and each failure is logged with nothing of hers: a warning, or an error once
+        the first failure is ERASE_OVERDUE old."""
+        with self._guard:
+            self._erase_again = True
+            if self._erasing:
+                return False
+            self._erasing = True
+        erased = False
+        try:
+            while self._another_round():
+                erased = self._round()
+        except BaseException:  # stopped (Ctrl+C, say): it ends all the same, so the next call runs its own erase
+            with self._guard:
+                self._erasing = False
+            raise
+        return erased
+
+    def _round(self) -> bool:
+        """One checkpoint, and how it went said before the next round starts: whether it finished. Any error is one
+        more reason it did not: the delete before it stands, so it must not look like a delete that failed, which
+        would ask her to send her "Yes, delete" again with nothing of hers left (CodeRabbit on #9)."""
+        try:
+            failure = self._checkpoint()
+        except Exception as error:  # SQLite's own (TemporaryError, PermanentError) or one no one expected
+            failure = type(error).__name__
+        if failure is None:
+            self._erased()
+        else:
+            self._not_erased(failure)
+        return failure is None
+
+    def _another_round(self) -> bool:
+        """Whether a call asked for an erase since the last round began. If none did, the erase ends here, in the same
+        step, so a call from now on runs its own."""
+        with self._guard:
+            self._erasing, self._erase_again = self._erase_again, False
+            return self._erasing
+
+    def _checkpoint(self) -> str | None:
+        """One TRUNCATE checkpoint, with the short wait: None if it finished, "busy" if a reader or writer kept it from
+        finishing. SQLite's own errors go up as TemporaryError or PermanentError."""
+        with _sql_errors():
+            connection = self.connection()
+            connection.execute(f"PRAGMA busy_timeout = {round(min(ERASE_WAIT_SECONDS, self._busy_seconds) * 1000)}")
+            try:
+                [(busy, _, _)] = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                connection.execute(f"PRAGMA busy_timeout = {round(self._busy_seconds * 1000)}")
+        return "busy" if busy else None
+
+    def unerased_since(self) -> datetime | None:
+        """When an erase first failed, with none finished since: until then deleted rows may still be in the files.
+        Kept in memory only; a restart starts clean, as SQLite empties the -wal file when the last connection closes,
+        and the idle clean-up's first run erases again."""
+        with self._guard:
+            return self._unerased_since
+
+    def _erased(self) -> None:
+        with self._guard:
+            self._unerased_since = None
+
+    def _not_erased(self, reason: str) -> None:
+        now = self._clock()
+        with self._guard:
+            since = self._unerased_since = self._unerased_since or now
+        if now - since >= ERASE_OVERDUE:
+            LOG.error("deleted rows still not erased from the database files after a day", extra={"reason": reason})
+        else:
+            LOG.warning("deleted rows not yet erased from the database files", extra={"reason": reason})
 
     def rows(self, sql: str, parameters: Sequence[object] = ()) -> list[tuple[Any, ...]]:
         with _sql_errors():
@@ -293,18 +397,49 @@ class SqliteCaseStore:
         return saved
 
     def purge(self, maker_id: str) -> None:
-        """Her case goes, and in the same step all else kept under her id: her waiting timers, her shop
-        profile (her address, location pin and phone), her drawn labels, her batch log, the test listings she
-        approved, and on the web chat her chat and its files."""
+        """Her case goes, and in the same step all else kept for her: her case's helper tasks and timeline (and a
+        task that asked a helper to reach her before any case of hers was saved), her waiting timers, her shop profile (her address, location pin and phone), her drawn labels, her batch log, the
+        test listings she approved, and on the web chat her chat and its files. Then, with nothing of hers left, the
+        older copies of them are erased, once (CodeRabbit on #9)."""
         with self._db.transaction() as connection:
-            connection.execute("DELETE FROM cases WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM timers WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM shops WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM labels WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM batches WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM submissions WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM web_lines WHERE maker_id = ?", (maker_id,))
-            connection.execute("DELETE FROM web_media WHERE maker_id = ?", (maker_id,))
+            _delete_her_rows(connection, maker_id)
+        self._db.erase_deleted()
+
+    def erase_deleted(self) -> bool:
+        """Database.erase_deleted, for the idle clean-up's runs: as the bot starts, then while an erase is unfinished."""
+        return self._db.erase_deleted()
+
+    def unerased_since(self) -> datetime | None:
+        """Database.unerased_since, for the console's top bar."""
+        return self._db.unerased_since()
+
+    def idle_web_makers(self, before: datetime, limit: int) -> list[str]:
+        """The web chat makers with nothing new since `before`: no line in her chat, no file, and no change to her
+        case or her shop profile. The longest idle first, `limit` at most. Never a WhatsApp maker, and never one with
+        a message kept in the intake journal that is still to run."""
+        rows = self._db.rows(f"SELECT maker_id FROM ({_LAST_SEEN}) AS seen WHERE maker_id GLOB ? GROUP BY maker_id "
+                             f"HAVING MAX(last) < julianday(?) AND NOT EXISTS ({_WAITING_MESSAGE_OF}seen.maker_id) "
+                             "ORDER BY MAX(last), maker_id LIMIT ?", (f"{WEB_MAKER}*", _stamp(before), limit))
+        return [maker_id for (maker_id,) in rows]
+
+    def purge_if_idle(self, maker_id: str, before: datetime) -> bool:
+        """Delete a web chat maker as "Delete my data" does (purge, with her case's helper tasks and timeline) if she
+        still has nothing new since `before` and no message in the intake journal still to run; whether she was
+        deleted. A kept message of hers that did run goes with her, so a restart cannot run it again into a new case
+        (CodeRabbit on #9). Call it from her queue, where no message of hers runs meanwhile. The check and the delete
+        are one step, so a line she writes meanwhile keeps everything. ValueError for a WhatsApp maker."""
+        if not maker_id.startswith(WEB_MAKER):
+            raise ValueError("only a web chat maker is deleted for being idle")
+        with self._db.transaction() as connection:
+            [(idle,)] = connection.execute(f"SELECT MAX(last) < julianday(?) AND NOT EXISTS ({_WAITING_MESSAGE_OF}?) "
+                                           f"FROM ({_LAST_SEEN}) WHERE maker_id = ?",
+                                           (_stamp(before), maker_id, maker_id)).fetchall()
+            if not idle:  # something new, a message of hers still to run, or nothing kept for her at all
+                return False
+            _delete_her_rows(connection, maker_id)
+            connection.execute(f"DELETE FROM intake WHERE {_SENT_BY}?", (maker_id,))  # each ran: none is still to run
+        self._db.erase_deleted()
+        return True
 
 
 class SqliteInbox:
@@ -324,7 +459,9 @@ class SqliteInbox:
 
 class SqliteIntake:
     """The webhook's journal. Each message is stored before Meta is told "ok", and removed once it has
-    been handled (or she has been asked to send it again), so a crash in between cannot lose it."""
+    been handled or given up on, so a crash in between cannot lose it. When the bot gives up on it, she is
+    asked to send it again, or a café helper is asked to reach her; if even that fails, the log says so
+    (server.run_or_give_up)."""
 
     def __init__(self, database: Database, clock: Clock = utc_now) -> None:
         self._db = database
@@ -396,7 +533,10 @@ class SqliteHandoffs:
                          _stamp(self._clock())))
 
     def purge(self, case_id: str) -> None:
-        self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,))
+        """Her case's tasks go, and the older copies of them are erased: a task can hold her number. "Delete my data"
+        finds none left here, as her case's purge took them, so it erases only once."""
+        if self._db.change("DELETE FROM handoffs WHERE case_id = ?", (case_id,)):
+            self._db.erase_deleted()
 
     def waiting(self) -> list[Handoff]:
         """The open tasks, oldest first."""
@@ -845,6 +985,56 @@ def _stamp(moment: datetime) -> str:
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# All that is kept under her id. "Delete my data" (purge) and the idle web chat clean-up (purge_if_idle) both use this
+# one list, so a table added here is deleted by both. Her case's helper tasks and timeline, kept under her case's id
+# instead, go in the same step (_HER_CASE_ROWS), and so do those of a task that names her (_CASES_OF_TASKS_NAMING).
+_HER_ROWS = (
+    "DELETE FROM cases WHERE maker_id = ?",
+    "DELETE FROM timers WHERE maker_id = ?",
+    "DELETE FROM shops WHERE maker_id = ?",
+    "DELETE FROM labels WHERE maker_id = ?",
+    "DELETE FROM batches WHERE maker_id = ?",
+    "DELETE FROM submissions WHERE maker_id = ?",
+    "DELETE FROM web_lines WHERE maker_id = ?",
+    "DELETE FROM web_media WHERE maker_id = ?",
+)
+# When she, or the bot for her, last did anything: a line in her chat (either side), a file, her case or her shop
+# profile. Compared with julianday(), as moments: a chat line keeps its clock's time zone and microseconds, while the
+# rest are fixed-width UTC (_stamp). Reading her chat writes nothing, so it does not count.
+_LAST_SEEN = ("SELECT maker_id, julianday(written_at) AS last FROM web_lines "
+              "UNION ALL SELECT maker_id, julianday(kept_at) FROM web_media "
+              "UNION ALL SELECT maker_id, julianday(updated_at) FROM cases "
+              "UNION ALL SELECT maker_id, julianday(updated_at) FROM shops")
+# Who sent a message kept in the intake journal: ends with the maker to match; a damaged row matches no one.
+_SENT_BY = "CASE WHEN json_valid(body) THEN json_extract(body, '$.maker_id') END = "
+# Her message the intake journal keeps that is still to run: it holds no inbox claim. A message claims its id as it
+# runs, and lets the claim go if it fails, to run again; a start lets go of the claims of all kept messages, so each
+# runs again (SqliteIntake.unfinished). Deleting her chat under one would let it start a new case for her (CodeRabbit on
+# #9), so until it runs her chat is not idle. A kept message that holds its claim ran, but its row could not be cleared
+# (server.forget logs it): it waits for nothing, so it does not keep her chat (CodeRabbit on #9).
+_WAITING_MESSAGE_OF = ("SELECT 1 FROM intake WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE inbox.message_id = "
+                       f"intake.message_id) AND {_SENT_BY}")
+
+
+_HER_CASE_ROWS = ("DELETE FROM handoffs WHERE case_id = ?", "DELETE FROM audit WHERE case_id = ?")
+# The cases of the helper tasks that name her. When her first message is lost and even "send it again" cannot reach her,
+# a café helper is asked to contact her (Runtime.give_up) under a case id that was never saved, so only the task's
+# details lead to her (CodeRabbit on #9). Ends with the maker to match; a damaged row matches no one.
+_CASES_OF_TASKS_NAMING = ("SELECT case_id FROM handoffs WHERE "
+                          "CASE WHEN json_valid(detail) THEN json_extract(detail, '$.maker_id') END = ")
+
+
+def _delete_her_rows(connection: sqlite3.Connection, maker_id: str) -> None:
+    """Everything of hers, in the caller's one transaction: a crash cannot leave her tasks without her case."""
+    found = connection.execute(f"SELECT case_id FROM cases WHERE maker_id = ? UNION {_CASES_OF_TASKS_NAMING}?",
+                               (maker_id, maker_id)).fetchall()
+    for statement in _HER_ROWS:
+        connection.execute(statement, (maker_id,))
+    for (case_id,) in found:
+        for statement in _HER_CASE_ROWS:
+            connection.execute(statement, (case_id,))
 
 
 _HANDOFF_COLUMNS = "id, case_id, kind, detail, opened_at, resolved_at"

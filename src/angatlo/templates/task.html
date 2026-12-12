@@ -55,6 +55,8 @@
 <h2>Write to her</h2>
 <form method="post" action="/handoffs/{{ task.id }}/write">
   <input type="hidden" name="secret" value="{{ secret }}">
+  <input type="hidden" name="case" value="{{ task.case_id }}">
+  <input type="hidden" name="kind" value="{{ task.kind }}">
   <textarea name="text" rows="3" maxlength="{{ write_limit }}" aria-label="Your message to her">{{ draft }}</textarea>
   <div class="hint">It goes into her chat as you type it, marked as from the JanAI Café helper. Write in her language.</div>
   <p><button type="submit">Send to her chat</button></p>

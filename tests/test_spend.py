@@ -9,10 +9,12 @@ import pytest
 from mock_http import Recorder
 from test_sarvam import ogg
 
+from angatlo.adapters.http import MAX_ATTEMPTS
 from angatlo.adapters.sarvam import MAX_SPEAK_CHARACTERS, MAX_TRANSLATE_CHARACTERS, SarvamClient, SarvamConfig
-from angatlo.runtime.ports import Media, PermanentError, Transcript
-from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard, start_of_indian_day
+from angatlo.runtime.ports import Media, PermanentError, TemporaryError, Transcript
+from angatlo.runtime.spend import STT_PAISE_PER_CALL, GuardedReader, GuardedVoice, SpendGuard, start_of_indian_day
 from angatlo.runtime.sqlite_store import Database, SqliteSpend
+from angatlo.server import RETRY_PAUSES
 
 NOON_IST = datetime(2026, 12, 3, 6, 30, tzinfo=UTC)
 PHOTO = Media("p1", "image/jpeg", b"\xff\xd8photo")
@@ -108,6 +110,22 @@ def test_a_call_at_sarvams_limit_is_charged_and_made(database):
     guard, recorder = guard_for(database, "25"), Recorder(httpx.Response(200, json={"translated_text": "ನಮಸ್ಕಾರ"}))
     GuardedVoice(sarvam_on(recorder), guard).translate("x" * MAX_TRANSLATE_CHARACTERS, "en-IN", "kn-IN")
     assert guard.spent_today() == 200 and len(recorder.requests) == 1
+
+
+@pytest.mark.parametrize(("status", "sends_a_run"), [(500, 1), (503, MAX_ATTEMPTS)], ids=["may-have-worked", "turned-away"])
+def test_each_run_of_a_voice_note_sarvam_did_not_answer_is_charged(database, status, sends_a_run):
+    """CodeRabbit on #9: after a 500 a billed call is not sent again within that call, but the server runs her message
+    again (server.RETRY_PAUSES), and each run sends her voice note once more. Each run is charged before it is sent,
+    so the guard never counts fewer calls than Sarvam may bill, as long as Sarvam bills nothing for a request it
+    turned away (adapters/http.py). A 503, which Sarvam did no work on, is sent again within the run, for that run's
+    one charge."""
+    guard, recorder = guard_for(database, "25"), Recorder(httpx.Response(status))
+    voice, runs = GuardedVoice(sarvam_on(recorder), guard), 1 + len(RETRY_PAUSES)
+    for _ in range(runs):
+        with pytest.raises(TemporaryError):
+            voice.transcribe(Media("v1", "audio/ogg", ogg(5)))
+    assert len(recorder.requests) == runs * sends_a_run
+    assert guard.spent_today() == runs * STT_PAISE_PER_CALL
 
 
 def test_a_translation_into_the_same_language_costs_nothing(database):

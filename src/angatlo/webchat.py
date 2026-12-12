@@ -131,8 +131,11 @@ SAFETY_HEADERS = {
 }
 IPV6_BLOCK = 64  # a phone on IPv6 holds a whole /64, so its limits count by the block
 _RANGE = re.compile(r"bytes=(\d{0,15})-(\d{0,15})")  # one range; a list of them gets the whole file
-# What one of her messages may make the bot spend on Sarvam, counted high from runtime/spend.py's prices: the
-# reply in her language, and her words translated into English, her voice note heard or her photo read.
+# What one of her messages may make the bot spend on Sarvam, estimated from runtime/spend.py's prices: the
+# reply in her language, and her words translated into English, her voice note heard or her photo read. It is an
+# estimate for the hourly limit below, not a bill: a reply longer than REPLY_CHARACTERS costs more than counted,
+# though over a whole case the estimate comes out above the cost. The money itself is capped by the spend guard
+# (runtime/spend.py), which charges each Sarvam call before it is made.
 REPLY_CHARACTERS = 100  # a reply's words, translated and spoken; a kept fixed message (runtime/phrases.py) is free
 REPLY_PAISE = math.ceil(REPLY_CHARACTERS * (TRANSLATE_PAISE_PER_1000_CHARACTERS + TTS_PAISE_PER_1000_CHARACTERS) / 1000)
 VOICE_PAISE = STT_PAISE_PER_CALL
@@ -267,7 +270,7 @@ class _Message:
     """One of her messages, as the routes deliver it."""
     kind: str  # her line's kind: TEXT, TAP or FILE
     text: str  # her line's words: what she typed, or the title of the button she tapped
-    paise: int  # what it may cost on Sarvam, counted high
+    paise: int  # what it may cost on Sarvam, estimated (see REPLY_CHARACTERS)
     inbound: Callable[[str, Line], Inbound]  # the bot's message, from its id and her line
     upload: Media | None = None
     tapped: OutgoingButton | None = None  # for a tap, the button, which her line keeps

@@ -23,6 +23,7 @@ from angatlo.app import (
     AlreadyRunning,
     Bot,
     DriverStopped,
+    MAX_CONNECTIONS,
     InstanceLock,
     JsonLines,
     Plain,
@@ -47,6 +48,7 @@ ENV = {"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUM
 PHOTO = label_photo()
 CONSENT = f"G0:yes:{DEFAULT_POLICY.consent_version}"
 WEB_SAVITRI = f"{WEB_MAKER}0123456789abcdef01234567"
+WEB_LAKSHMI = f"{WEB_MAKER}89abcdef0123456701234567"
 
 
 class Clock:
@@ -333,6 +335,8 @@ def test_the_bot_serves_on_this_laptop_only_and_logs_without_access_lines(monkey
             handler.close()
         root.handlers[:], root.level = saved
     assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8100, False)
+    # Security review, 6 Dec: each upload is held whole until it ends, and nothing capped how many came at once
+    assert served["limit_concurrency"] == MAX_CONNECTIONS
     [console] = consoles
     assert (console.port, console.events) == (8101, ["started", "stopped"])  # with the bot, never through the tunnel
     log = (tmp_path / "Angatlo" / "logs" / "angatlo.log").read_text(encoding="utf-8").splitlines()
@@ -422,6 +426,46 @@ def test_in_web_mode_whatsapps_waiting_timers_and_messages_are_kept_not_run(monk
         assert [timer.maker_id for timer in SqliteTimers(database).due()] == [MAKER]
         assert [inbound.message_id for inbound in SqliteIntake(database).unfinished()] == ["wamid.LEFT"]
         assert WebChat(database).lines(WEB_SAVITRI).lines  # hers ran: the guide is in her chat
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize("env", [{"SARVAM_API_KEY": "k"}, ENV], ids=["web", "whatsapp"])
+def test_the_bot_deletes_web_chats_left_idle_for_30_days_as_it_starts(monkeypatch, tmp_path, env):
+    """Only those: a web chat with a line in the last 30 days stays, and a WhatsApp maker's case is never touched."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    path = tmp_path / "Angatlo" / "angatlo.db"
+    path.parent.mkdir()
+    database = Database(path)
+    now = datetime.now(UTC)
+    WebChat(database, clock=lambda: now - timedelta(days=31)).send_text(WEB_SAVITRI, "Namaste")
+    WebChat(database, clock=lambda: now - timedelta(days=29)).send_text(WEB_LAKSHMI, "Namaste")
+    SqliteCaseStore(database, clock=lambda: now - timedelta(days=90)).save(Case("c-whatsapp", MAKER), 0)
+    database.close()
+
+    def run(app, **options):
+        with TestClient(app):  # the clean-up's first run starts with the bot, and deletes through her queue
+            probe = Database(path)
+            deadline = time.monotonic() + 10
+            while WebChat(probe).started(WEB_SAVITRI) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            probe.close()
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env=env) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    database = Database(path)
+    try:
+        assert not WebChat(database).started(WEB_SAVITRI)
+        assert WebChat(database).started(WEB_LAKSHMI)
+        assert SqliteCaseStore(database).load(MAKER) is not None
     finally:
         database.close()
 

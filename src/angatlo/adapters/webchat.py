@@ -10,7 +10,8 @@ speech to text work as they do on WhatsApp.
   reaches no one else, so in web mode a WhatsApp maker is sent nothing (Messenger.reaches).
 - Each of her lines carries her message's id, once: a message the page sends again after a dropped
   connection is written once, and the line already there comes back to the routes, which admit it again
-  (the bot's inbox drops a repeat). One the bot could not take comes back out, file and all (take_back).
+  (the bot's inbox drops a repeat). Its time moves on to when she sent it again, so the idle clean-up counts
+  it as new. One the bot could not take comes back out, file and all (take_back).
 - Line ids only grow, and are never used twice, even after a delete (AUTOINCREMENT). So her chat's first
   line is a new one after her case is deleted, which tells the page to clear what it showed.
 - Her files answer to her own id alone (media). A file's id is 128 random bits.
@@ -28,7 +29,7 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 from angatlo.runtime.ports import WEB_MAKER, Media, OutgoingButton, PermanentError
@@ -78,7 +79,7 @@ class Chat:
 
 class Written(NamedTuple):
     line: Line  # her line for the message, with its file's id
-    new: bool  # False when her chat had it already (the page sent it again), so nothing was written
+    new: bool  # False when her chat had it already (the page sent it again), so only its time moved on
 
 
 class WebChat:
@@ -125,7 +126,7 @@ class WebChat:
                  upload: Media | None = None, tapped: OutgoingButton | None = None) -> Written:
         """Her line, with the file she sent if any, written together. A tap's line shows only the title, so it keeps
         the button she tapped too. When her chat has a line for this message already (the page sent it again), that
-        line, and nothing is written: the bot is given what it says. UploadRefused past a cap."""
+        line, with only its time moved on (_sent_again): the bot is given what it says. UploadRefused past a cap."""
         if (kind not in HER_KINDS or (kind == FILE) != (upload is not None) or (tapped is not None and kind != TAP)
                 or not self.reaches(maker_id)):
             raise ValueError("her line is words, a tap (with its button) or a file, from a web chat maker")
@@ -133,7 +134,7 @@ class WebChat:
             found = connection.execute(f"{_LINE_COLUMNS} WHERE line.maker_id = ? AND line.message_id = ?",
                                        (maker_id, message_id)).fetchone()
             if found:
-                return Written(_line(found), new=False)
+                return Written(self._sent_again(connection, _line(found)), new=False)
             media_id, mime_type = "", ""
             if upload is not None:
                 self._check_room(connection, maker_id, len(upload.data))
@@ -142,6 +143,15 @@ class WebChat:
             line_id = self._insert(connection, maker_id, HER, kind, text, written_at, buttons=buttons,
                                    media_id=media_id, message_id=message_id)
         return Written(Line(line_id, HER, kind, text, buttons, media_id, mime_type, written_at), new=True)
+
+    def _sent_again(self, connection: sqlite3.Connection, line: Line) -> Line:
+        """Her line for a message her page sent again, its time moved on to now: she has just sent it, so the idle
+        clean-up counts it as new. In the same step that found it, so a delete of her idle chat either comes first,
+        and the page's message is written afresh, or sees it and keeps her chat. Found but left as it was, the line
+        let a delete take her chat, file and all, just before her message was kept for the bot (CodeRabbit on #9)."""
+        written_at = self._now()
+        connection.execute("UPDATE web_lines SET written_at = ? WHERE id = ?", (written_at, line.id))
+        return replace(line, written_at=written_at)
 
     def take_back(self, maker_id: str, message_id: str) -> None:
         """Her line out of her chat again, with its file: the bot did not take her message."""
