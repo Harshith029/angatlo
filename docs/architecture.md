@@ -524,6 +524,7 @@ A gate is a step she must approve herself, by tapping a button.
 Idempotency means that doing a thing twice has the same effect as doing it once. WhatsApp may deliver a message more than once, and a worker may stop halfway through. So every step must be safe to repeat.
 
 - **Store first, then reply.** Each webhook message goes into `inbox`, keyed by its unique WhatsApp id, before we reply 200. A repeat delivery is ignored.
+- **A message that fails runs again.** After a passing failure (Sarvam or the database busy), the server runs her message again after 2 s, then after 8 s. Only one message waits to run again at a time: another that fails meanwhile is given up at once. If it still fails, or fails for any other reason, she is asked to send it again (or a café helper is asked to reach her). A failed try lets go of the message's inbox claim, so the next try can claim it. If even letting go fails, the engine keeps the claim in mind, so the next try runs her message instead of dropping it as a repeat.
 - **One maker at a time.** The worker claims messages one maker at a time, so her messages are handled in order.
 - **Photo grouping.** Photos are grouped for 8 s before reading, so three photos sent together become one reading.
 - **Outbox.** An `outbox` row records every send and action, with a unique key. After a crash, the worker finishes the pending rows and skips the done ones.

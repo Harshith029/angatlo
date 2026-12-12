@@ -195,8 +195,9 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
 
     def run_with_reruns(inbound: Inbound) -> Exception | None:
         """Her message run, and run again after each of RETRY_PAUSES while it fails for a passing reason: None once
-        it ran, else its last failure. The runtime releases its inbox claim on any failure, so a message can run
-        again. Only a TemporaryError is worth it: any other failure would happen the same way again.
+        it ran, else its last failure. The runtime lets go of its inbox claim on any failure, or keeps in mind one it
+        could not let go, so a message can run again. Only a TemporaryError is worth it: any other failure would happen
+        the same way again.
 
         A message waiting to run again holds its worker, so only RERUNS_AT_ONCE wait at a time. While one does,
         another is given up at once, and she is asked to send it again. So a long Sarvam outage cannot hold every
@@ -222,7 +223,7 @@ def create_app(settings: Settings, runtime: MessageHandler, worker: Worker | Non
     def run_once(inbound: Inbound) -> Exception | None:
         try:
             runtime.handle(inbound)
-        except Exception as error:  # the runtime logged the details and released the message
+        except Exception as error:  # the runtime logged the details and lets the message run again
             return error
         return None
 
