@@ -76,6 +76,8 @@ MESSAGES = MappingProxyType({
     "dates_expired": "A batch packed on {packed} with a shelf life of {days} days is already past its use-by date "
                      "({use_by}), so I cannot make a label for it. Please tell me the packing date and the shelf "
                      "life again.",
+    "use_by_passed": "The use-by date on your pack, {use_by}, has already passed, so I cannot make a label for this "
+                     "batch. Please tell me the packing date and the shelf life again.",
     "dates_in_future": "The packing date {packed} has not come yet. I make a label only for a batch you have "
                        "already packed. Please tell me the packing date again when it is packed.",
     "batch_not_saved": "I could not save the record of this batch, so your approval is not final yet. "

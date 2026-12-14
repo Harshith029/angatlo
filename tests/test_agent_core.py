@@ -632,6 +632,32 @@ def test_a_label_that_would_print_a_past_use_by_date_is_not_approved(packed_fact
     assert "dates_expired" in said(commands) and after.pending == "q_packing_date"
 
 
+@pytest.mark.parametrize("packed_fact, packed, use_by, printed", [
+    ("", "Pkd: 09/2026", "Use by: 11/2026", "11/2026"),  # all of November is past on 3 Dec
+    ("2026-10-01", "", "Best before: Nov 2026", "11/2026"),
+    ("", "Pkd: 10/2026", "Use by: 01/11/2026", "01/11/2026"),  # its packing day is not known, but it is past
+    ("2026-12-01", "", "Use by: 01/11/2026", "01/11/2026"),  # the wrong way round, and past
+])
+def test_a_label_whose_printed_month_has_passed_is_not_approved(packed_fact, packed, use_by, printed):
+    """CodeRabbit's re-check of #16: a date that names only a month was never checked, though its last day was gone.
+    No day is made up for it: she is told the month."""
+    after, commands = _approve_as_printed(packed_fact, packed, use_by)
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert "use_by_passed" in said(commands) and after.pending == "q_packing_date"
+    assert [c.params["use_by"] for c in commands if isinstance(c, Say) and c.message == "use_by_passed"] == [printed]
+
+
+def test_a_label_packed_in_a_month_still_to_come_is_not_approved():
+    after, commands = _approve_as_printed("", "Pkd: 01/2027", "Use by: 06/2027")
+    assert "dates_in_future" in said(commands) and after.pending == "q_packing_date"
+
+
+@pytest.mark.parametrize("use_by", ["Use by: 12/2026", "Use by: 03/2027", "Best before 9 months from packing"])
+def test_a_label_whose_printed_month_may_still_be_ahead_is_approved(use_by):
+    _, commands = _approve_as_printed("", "Pkd: 12/2026", use_by)
+    assert not {"use_by_passed", "dates_expired", "dates_in_future"} & set(said(commands))
+
+
 def test_a_label_that_prints_a_use_by_date_still_ahead_is_approved_with_its_batch():
     after, commands = _approve_as_printed("", "Pkd: 01/12/2026", "Use by: 31/03/2027")
     assert "dates_expired" not in said(commands)
