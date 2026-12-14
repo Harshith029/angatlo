@@ -112,9 +112,10 @@ def test_a_table_given_only_per_serving_cannot_pass():
     assert f.status == Status.UNCLEAR and "100 g" in f.note
 
 
-@pytest.mark.parametrize("text", ["NUTRITIONAL INFORMATION PER 100g", "Nutritional Information | Per (100g) |",
-                                  "Per 100 g: Energy 250 kcal", "Values per 100 ml", "As per 100gm",
-                                  "Energy kcal/100 g"])
+@pytest.mark.parametrize("text", ["NUTRITIONAL INFORMATION PER 100g: Energy 250 kcal",
+                                  "Nutritional Information | Per (100g) | Energy 250 kcal",
+                                  "Per 100 g: Energy 250 kcal", "Values per 100 ml: Energy 250 kcal",
+                                  "As per 100gm: Energy 250 kcal", "Energy kcal/100 g: 250"])
 def test_a_table_per_100_g_or_ml_counts_however_it_is_written(text):
     assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT
 
@@ -483,3 +484,45 @@ def test_small_pack_note_for_items_that_may_go_on_the_outer_pack():
     f = finding(replace(GOOD_LABEL, batch=""), "batch", small)
     assert f.status == Status.MISSING
     assert "Reg 8(1)" in f.note
+
+
+# ---------- BUG-11: the numbers in a nutrition table are checked, not only its words ----------
+
+GOOD_VALUES = "Per 100 g: Energy 250 kcal, Protein 2 g, Carbohydrate 10 g, Total sugars 1 g, Total fat 22 g"
+
+
+@pytest.mark.parametrize("text", ["Per 100 g: Energy, Protein, Carbohydrate, Total sugars, Total fat",
+                                  "NUTRITIONAL INFORMATION PER 100g", "Nutritional Information | Per (100g) |"])
+def test_a_table_with_the_right_words_and_no_numbers_is_not_clear(text):
+    f = finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition")
+    assert f.status == Status.UNCLEAR and "value" in f.note
+
+
+@pytest.mark.parametrize("text, problem", [
+    (GOOD_VALUES.replace("Protein 2 g", "Protein 120 g"), "more than 100 g"),
+    (GOOD_VALUES.replace("Total sugars 1 g", "Total sugars 30 g"), "sugars"),
+    (GOOD_VALUES + ", Saturated fat 30 g", "saturated"),
+    (GOOD_VALUES + ", Trans fat 30 g", "trans"),
+    (GOOD_VALUES.replace("250 kcal", "900 kcal"), "energy"),
+    (GOOD_VALUES.replace("250 kcal", "25 kcal"), "energy"),
+    ("Per 100 g: Energy 250 kcal, Protein 50 g, Carbohydrate 50 g, Total fat 50 g", "more than 100 g"),
+    ("Per 100 g: Energy 1500 kcal, Total fat 22 g", "energy"),
+])
+def test_values_that_cannot_be_right_are_not_clear_never_fine(text, problem):
+    f = finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition")
+    assert f.status == Status.UNCLEAR and problem in f.note.lower()
+
+
+@pytest.mark.parametrize("text", [
+    GOOD_VALUES,
+    GOOD_VALUES.replace("250 kcal", "1046 kJ"),  # the same energy in kilojoules
+    GOOD_VALUES + ", Saturated fat 8 g, Trans fat 0 g",
+    GOOD_VALUES.replace("250 kcal", "300 kcal"),  # fibre and rounding: the tolerance is wide
+    "Per 100 g: Energy=250 kcal; Protein=2 g; Carbohydrate=10 g; Total sugars=1 g; Total fat=22 g",
+])
+def test_ordinary_values_stay_present(text):
+    assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT
+
+
+def test_there_are_still_fifteen_label_checks():
+    assert len(check_label(GOOD_LABEL, PICKLE)) == 15

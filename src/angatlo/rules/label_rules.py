@@ -11,6 +11,7 @@ from types import MappingProxyType
 from angatlo.models import Finding, FixKind, LabelReading, Product, Status
 from angatlo.rules.allergens import SULPHITE, declared_groups, detect_allergen_groups
 from angatlo.rules.items import ITEMS, ItemSpec
+from angatlo.rules.nutrition_values import has_values, nutrition_problems
 from angatlo.rules.printed_dates import printed_date
 from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
@@ -169,6 +170,12 @@ def _nutrition(reading: LabelReading, product: Product) -> Verdict:
     if not PER_100.search(reading.nutrition_text):  # not seen: the table may lack it, or the reader its heading
         return Verdict(Status.UNCLEAR, "Couldn't see values per 100 g or per 100 ml; values only per serving "
                                        "are not enough.")
+    if not has_values(reading.nutrition_text):
+        return Verdict(Status.UNCLEAR, "The table names its nutrients but no value could be read.", FixKind.LAB)
+    problems = nutrition_problems(reading.nutrition_text)
+    if problems:
+        return Verdict(Status.UNCLEAR, "These values cannot all be right: " + " ".join(problems) +
+                       " They need checking against the lab report.", FixKind.LAB)
     return Verdict(Status.PRESENT)
 
 
