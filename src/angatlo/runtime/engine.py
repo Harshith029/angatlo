@@ -291,14 +291,24 @@ class Runtime:
         elif isinstance(command, SubmitListing):
             return self._submit(case, command)
         elif isinstance(command, OpenHandoff):
-            self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
+            self._required("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
         elif isinstance(command, StartTimer):
-            self._quietly("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
+            self._required("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
         elif isinstance(command, RecordBatch):
             return self._record_batch(case, command)
         else:
             raise TypeError(f"no runtime handler for {type(command).__name__}")
         return None
+
+    @staticmethod
+    def _required(what: str, action: Callable[[], object]) -> None:
+        """Run an outside call her case cannot do without (a helper task, a timer that moves her on). A failure
+        stops the turn before her case is saved, so the same message runs again whole (BUG-04)."""
+        try:
+            action()
+        except ServiceError as error:
+            LOG.error("required outside call failed", extra={"call": what, "error": type(error).__name__})
+            raise
 
     @staticmethod
     def _quietly(what: str, action: Callable[[], object]) -> bool:

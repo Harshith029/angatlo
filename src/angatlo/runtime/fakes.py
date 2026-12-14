@@ -235,9 +235,12 @@ class InMemoryInbox:
 class RecordingHandoffs:
     def __init__(self) -> None:
         self.opened: list[tuple[str, str, dict[str, str]]] = []
+        self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
     def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         with self._guard:
             self.opened.append((case_id, kind, dict(detail)))
 
@@ -251,9 +254,12 @@ class ManualTimers:
 
     def __init__(self) -> None:
         self.scheduled: list[tuple[str, str, int]] = []
+        self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
     def schedule(self, maker_id: str, name: str, seconds: int) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         with self._guard:
             self.scheduled.append((maker_id, name, seconds))
 
