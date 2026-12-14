@@ -151,7 +151,7 @@ The same web chat can run in a container on Render, for the judges (README "Depl
 | `ANGATLO_DEMO_HELPER` | `on`: a stand-in closes the two café-helper tasks a judge would wait on, and says the step is simulated | `off` | `on` |
 | `ANGATLO_TRUST_FORWARDED` | `on`: her address for the limits comes from Render's `X-Forwarded-For` | `off` | `on` |
 | `PORT`, `RENDER_EXTERNAL_HOSTNAME` | Render's own; used when `ANGATLO_PORT` and `ANGATLO_PUBLIC_HOST` are empty | not set | set by Render |
-| `SARVAM_DAILY_RUPEES` | the day's Sarvam cap | `25` | `100` |
+| `SARVAM_DAILY_RUPEES` | the day's Sarvam cap; on Render a restart starts the count again | `25` | `50` |
 
 The Sarvam key is pasted into Render's page by the user, never into a file.
 

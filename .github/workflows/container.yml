@@ -40,7 +40,7 @@ jobs:
         run: |
           docker run --detach --name angatlo --memory=512m --memory-swap=512m --cpus=0.1 \
             --env SARVAM_API_KEY=ci-not-a-real-key --env PORT=10000 --env ANGATLO_DEMO_HELPER=on \
-            --env ANGATLO_TRUST_FORWARDED=on --env SARVAM_DAILY_RUPEES=100 \
+            --env ANGATLO_TRUST_FORWARDED=on --env SARVAM_DAILY_RUPEES=50 \
             --env RENDER_EXTERNAL_HOSTNAME=angatlo.onrender.com \
             --publish 127.0.0.1:10000:10000 angatlo:ci
 

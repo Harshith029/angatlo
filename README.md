@@ -48,7 +48,7 @@ If another program already uses port 8000, first run `$env:ANGATLO_PORT = "8010"
 
 ## Deploy on Render
 
-The web chat runs on Render's **free** plan from this repository's `Dockerfile` and `render.yaml` (a Blueprint). The user opens one link, pastes one key and clicks Apply; nothing is built on the laptop.
+The web chat runs on Render's **free** plan from this repository's `Dockerfile` and `render.yaml` (a Blueprint). You open one link, paste one key and click Apply; nothing is built on your laptop.
 
 1. Open `https://dashboard.render.com/blueprint/new?repo=https://github.com/Harshith029/angatlo` and sign in.
 2. Give the Blueprint a name if it asks, and paste the Sarvam key into the `SARVAM_API_KEY` box. It is never stored in git.
@@ -61,7 +61,7 @@ What a visitor will notice on the free plan:
 - **Its disk is wiped** at every restart, deploy and sleep. Chats, her case, her labels and the helper's notes are lost then; a visitor with an old cookie simply gets a fresh, empty chat.
 - **One small instance:** 0.1 CPU and 512 MB of memory, no scaling. The label is drawn by a light headless Chromium, one at a time.
 - **There is no café helper.** With `ANGATLO_DEMO_HELPER=on`, a stand-in closes the FSSAI check and a failed listing check a few seconds after they open, with a made-up shop in Mysuru (example.com email, no real phone number), and tells her "In this demo, the café helper's step is simulated." Every other kind of task waits for a person, and nobody is there: it is a demo, not a service.
-- **The day's Sarvam spend is capped at ₹100** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait.
+- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait. The count is in the database, so a restart starts it again.
 
 ## Commands
 
