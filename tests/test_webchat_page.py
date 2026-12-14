@@ -885,13 +885,13 @@ def test_at_phone_size_the_last_language_she_chooses_is_the_one_she_gets(served,
     page = phone.page
     page.locator('.language[data-language="en-IN"]').click()
     angatlo_says(page, "Namaste! I am Angatlo")
-    held = []
-    page.route("**/chat/lines?*", lambda route: held.append(route))
+    held, holding = [], [True]
+    page.route("**/chat/lines?*", lambda route: held.append(route) if holding[0] else route.continue_())
     for name in ("Hindi", "English"):
         page.locator("#language-open").click()
         page.locator("#more .row:visible", has_text=name).click()
     expect(page.locator("#outbox .line")).to_have_count(2)
-    page.unroute("**/chat/lines?*")
+    holding[0] = False
     for route in held:
         route.continue_()
     expect(page.locator("#outbox .line")).to_have_count(0)
