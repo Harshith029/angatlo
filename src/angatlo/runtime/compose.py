@@ -15,6 +15,10 @@ from angatlo.runtime.ports import OutgoingButton, ServiceError, Translator
 
 ENGLISH = "en-IN"
 DIGIT_RUN = re.compile(r"\d+")
+# Messages that carry her money, dates or FSSAI number: a translation of these must keep their numbers in order.
+STRICT_MESSAGES = frozenset({"price_review", "price_review_courier", "price_below_floor", "price_above_mrp",
+                             "listing_passes", "readback", "fssai_on_label", "dates_expired", "dates_in_future",
+                             "freshness", "submitted"})
 COMMAND = re.compile(r"(?<![\w/])/[a-z]+")  # "/help", which she types as it is written
 
 
@@ -45,7 +49,7 @@ def compose(say: Say, language: str, translator: Translator, web: bool = False) 
         return Composed(body, buttons)
     translated = _translate(body, language, translator)
     # Never risk a changed price, date, FSSAI number or command in her language: she gets the English instead.
-    if translated is None or not keeps_fixed(body, translated):
+    if translated is None or not keeps_fixed(body, translated, strict=say.message in STRICT_MESSAGES):
         return Composed(body, buttons, len(body))
     titles = tuple(_translated_title(b, language, translator) for b in buttons)
     return Composed(translated, titles, len(body) + sum(len(b.title) for b in buttons))
@@ -59,12 +63,14 @@ def _translate(text: str, language: str, translator: Translator) -> str | None:
     return translated.strip() or None
 
 
-def keeps_fixed(original: str, translated: str) -> bool:
+def keeps_fixed(original: str, translated: str, strict: bool = False) -> bool:
     """Every number and every /command of the English came through translation whole, as often as the English has
     it, and the translation names no /command of its own. "120" keeps no "20", nor "25" a "2" and a "5" (code
     review, 4 Dec); she would type a command the English never named (security review, 4 Dec). The phrase cache
     keeps only such a translation (runtime/phrases.py)."""
     numbers = Counter(DIGIT_RUN.findall(original)) <= Counter(DIGIT_RUN.findall(translated))
+    if strict:  # a message about her money or dates: the same numbers in the same order and no extra one (BUG-18)
+        numbers = DIGIT_RUN.findall(original) == DIGIT_RUN.findall(translated)
     commands = Counter(COMMAND.findall(original)) <= Counter(COMMAND.findall(translated))
     return numbers and commands and not added_commands(original, translated)
 

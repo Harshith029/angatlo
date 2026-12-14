@@ -126,3 +126,22 @@ def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
 def test_other_messages_read_the_same_on_both_channels():
     say = Say("ask_fssai")
     assert compose(say, "en-IN", IdentityTranslator(), web=True) == compose(say, "en-IN", IdentityTranslator())
+
+
+@pytest.mark.parametrize("original, changed", [
+    ("Cost Rs 80, price Rs 95", "Cost Rs 95, price Rs 80"),  # BUG-18: swapped values
+    ("Rs 90", "Rs 90,000"),  # a value grown by a comma group
+    ("Rs 90", "Rs 90 and 7"),  # an extra number
+])
+def test_a_translation_that_swaps_grows_or_adds_numbers_is_never_kept(original, changed):
+    assert keeps_fixed(original, changed, strict=True) is False
+
+
+def test_numbers_in_the_same_order_are_kept():
+    assert keeps_fixed("Cost Rs 80, price Rs 95", "Cost 80 rupees, price 95 rupees", strict=True) is True
+
+
+def test_a_money_message_is_checked_strictly_and_others_keep_their_room_to_reorder():
+    from angatlo.runtime.compose import STRICT_MESSAGES
+    assert {"price_review", "price_below_floor", "price_above_mrp", "listing_passes", "readback"} <= STRICT_MESSAGES
+    assert keeps_fixed("Cost Rs 80, price Rs 95", "Cost Rs 95, price Rs 80") is True  # the loose check, as before
