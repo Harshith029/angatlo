@@ -300,3 +300,12 @@ def test_a_shelf_life_range_takes_the_shorter_safer_value(text, expected):
 @pytest.mark.parametrize("text", ["1 year 6 months", "30 days 5 days 2", "months"])
 def test_a_shelf_life_that_is_not_one_value_or_one_range_is_asked_again(text):
     assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text", ["no", "I do not have one", "I don't have FSSAI", "nahi", "not yet registered"])
+def test_no_fssai_number_is_a_clear_answer_to_the_fssai_question(text):
+    assert parse("q_fssai", text) == "none"
+
+
+def test_digits_win_over_a_no_word_in_the_fssai_answer():
+    assert parse("q_fssai", "no problem, it is 20123456789012") == "20123456789012"

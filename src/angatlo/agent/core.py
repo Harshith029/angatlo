@@ -68,7 +68,7 @@ from angatlo.agent.planner import (
 )
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.readings import combine_readings
-from angatlo.agent.questions import QUESTIONS, Choice, Kind, Question
+from angatlo.agent.questions import NO_FSSAI, QUESTIONS, Choice, Kind, Question
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 
 PHOTOS_SETTLED = "photos_settled"
@@ -299,6 +299,9 @@ def _chose(case: Case, question: Question, choice: Choice, now: datetime, policy
 
 
 def _answered(case: Case, question: Question, value: str, now: datetime, policy: Policy) -> StepResult:
+    if question.field == "fssai_number" and value == NO_FSSAI:  # she has none: what to apply for, and a helper
+        return handoff(with_fact(case, "fssai_verified", "no", Source.MAKER), "register_fssai", {"number": ""},
+                       (_say("register_fssai_steps"),))
     choice = question.choice(value)
     if choice is not None:  # a spoken or typed choice ("new", "none") counts the same as its button
         return _chose(case, question, choice, now, policy)

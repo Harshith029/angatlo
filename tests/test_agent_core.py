@@ -460,6 +460,24 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     assert any(isinstance(c, RenderLabel) for c in commands)
 
 
+def test_a_maker_with_no_fssai_registration_is_told_what_to_do_next_and_a_helper_is_asked():
+    """BUG-16: "I do not have one" was misheard until a helper was asked about "your last answer"."""
+    case = read_and_categorised()
+    assert case.pending == "q_fssai"
+    case, commands = run(case, TextIn(text="I do not have one", answer="none"))
+    assert case.stage == Stage.WAITING and "register_fssai" in case.open_handoffs
+    assert said(commands)[0] == "register_fssai_steps"
+    assert any(isinstance(c, OpenHandoff) and c.kind == "register_fssai" for c in commands)
+    text = MESSAGES["register_fssai_steps"]
+    assert "FoSCoS" in text and "1.5 crore" in text and "I do not apply" in text
+
+
+def test_a_number_the_check_says_is_not_registered_gets_the_same_next_steps():
+    case, _ = _through_label_questions()
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_checked": "20123456789012", "fssai_verified": "no"}))
+    assert said(commands)[0] == "register_fssai_steps"
+
+
 def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_closes():
     """Live run, 4 Dec: she said she has a lab report, so a helper took over the nutrition values. When the FSSAI
     check closed first, she was asked about the lab report again."""

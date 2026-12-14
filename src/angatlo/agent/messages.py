@@ -90,6 +90,10 @@ MESSAGES = MappingProxyType({
     "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
                           "Rs {floor}. Please choose a higher price."),
     # where she may sell, one message for each GST reason (registration.GstReason)
+    "register_fssai_steps": ("To sell food you need an FSSAI registration. If your yearly sales are up to Rs 1.5 crore, "
+                             "apply for the basic registration on FoSCoS (foscos.fssai.gov.in); above that you need "
+                             "a licence. I do not apply for you. A helper at your nearby JanAI Café can help you "
+                             "apply."),
     "radius_registered_state": ("You have GST registration, but you chose to sell only inside your own state, so "
                                 "your listing stays in your state."),
     "radius_registered":"You have GST registration, so your listing can reach buyers in every state.",

@@ -268,7 +268,7 @@ def advance(case: Case, policy: Policy) -> StepResult:
         waiting = replace(case, stage=Stage.WAITING, pending=None)
         return StepResult(waiting, (*opened, Say("waiting", MappingProxyType({"topic": topic(first)}))))
     if case.fact("fssai_verified") == "no":
-        return handoff(case, "register_fssai", {"number": merged.fssai_number}, opened)
+        return handoff(case, "register_fssai", {"number": merged.fssai_number}, (*opened, Say("register_fssai_steps")))
     full_hash = content_hash(merged, product)
     if f"G1:{short(full_hash)}" not in case.approvals:
         if _is_made(case, full_hash):

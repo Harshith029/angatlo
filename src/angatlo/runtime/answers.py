@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
 from angatlo.agent.events import Intent
-from angatlo.agent.questions import Kind, Question
+from angatlo.agent.questions import NO_FSSAI, Kind, Question
 from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 # Zero of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam digits.
@@ -75,6 +75,7 @@ MAX_SHELF_DAYS = 3650  # ten years is a mishearing for food from a home kitchen
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 GLUED_UNIT = re.compile(r"(\d)(?=[^\d\s.,])")  # "12months" is read as "12 months"
 FSSAI_DIGITS = 14
+NO_FSSAI_PHRASES = ("don't have", "dont have", "do not have", "not have", "not yet", "no licence", "no license")
 INDIA_CODE = "91"
 MOBILE_FIRST_DIGITS = "6789"
 MIN_TEXT = 2
@@ -232,6 +233,13 @@ def _quantity(clean: str) -> str | None:
     return str(found) if found else None
 
 
+def _has_no_fssai(clean: str) -> bool:
+    """She says she has no FSSAI number: a no word, or "do not have one", with no digits of a number in it."""
+    if any(token in NO_WORDS for token in _tokens(clean)):
+        return True
+    return any(phrase in clean for phrase in NO_FSSAI_PHRASES)
+
+
 def _fssai(clean: str) -> str | None:
     digits = re.sub(r"\D", "", clean)
     return digits if len(digits) == FSSAI_DIGITS else None
@@ -313,7 +321,7 @@ class RuleAnswerParser:
     @staticmethod
     def _text(clean: str, original: str, field: str) -> str | None:
         if field == "fssai_number":
-            return _fssai(clean)
+            return _fssai(clean) or (NO_FSSAI if _has_no_fssai(clean) else None)
         if field == "consumer_care":
             return _care(clean)
         if field == "net_quantity":
