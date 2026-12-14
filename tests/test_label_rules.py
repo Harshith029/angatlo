@@ -736,6 +736,25 @@ def test_a_serving_column_headed_on_a_line_above_is_not_read_as_the_per_100_one(
     assert nutrition_problems(text) == []
 
 
+NOTE_ABOVE = ("Nutrition information\nPer 100 g\nEnergy (kcal) 500\nProtein (g) 20\nCarbohydrate (g) 120\n"
+              "Total sugars (g) 10\nTotal fat (g) 20")
+
+
+@pytest.mark.parametrize("note", ["Per serving (30 g): 150 kcal", "Per pack 4 servings", "Best enjoyed 1 spoon per serving"])
+def test_a_note_about_servings_above_the_table_is_no_column(note):
+    """CodeRabbit on #17: the note was taken for a column, so 120 g of carbohydrate in 100 g passed unchecked."""
+    for text in (f"{note}\n{NOTE_ABOVE}", f"{note}\n{NOTE_ABOVE.partition(chr(10))[2]}"):
+        assert read_values(text)["carbohydrate"] == 120
+        assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+
+
+def test_two_values_that_both_name_their_unit_are_the_two_columns():
+    """CodeRabbit on #17: the row's name has two units, but each value says which one it is in."""
+    heading = "Per serving (30 g), per 100 g\n"
+    assert read_values(heading + "Energy (kcal/kJ) 300 kcal 1000 kcal")["energy"] == 1000
+    assert "energy" not in read_values(heading + "Energy 250 kcal 1046 kJ")  # one column, in two units
+
+
 def test_how_many_servings_a_pack_holds_is_no_column():
     values = read_values("Servings per pack: 8\nPer 100 g\nEnergy (kcal) 500\nCarbohydrate (g) 120")
     assert (values["energy"], values["carbohydrate"]) == (500, 120)

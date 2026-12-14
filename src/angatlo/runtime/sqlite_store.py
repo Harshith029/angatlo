@@ -34,6 +34,7 @@ from typing import Any
 from angatlo.agent.india_time import india_date
 from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
+from angatlo.runtime.answers import NEW_CHAT_COMMAND
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.ports import (
@@ -494,20 +495,33 @@ class SqliteIntake:
 
         Their inbox claims are released, so the runtime runs them again instead of dropping them as
         repeats. Call it only at startup, before any worker runs: a message running now would run twice.
-        A row that cannot be read is dropped with a warning, or it would block every start."""
+        A row that cannot be read is dropped with a warning, or it would block every start. A "/new" older than the
+        chat she has now was carried out already, so it is dropped too: run again, it would delete this chat."""
         with self._db.transaction() as connection:
-            rows = connection.execute("SELECT message_id, body FROM intake ORDER BY rowid").fetchall()
+            rows = connection.execute("SELECT message_id, body, received_at FROM intake ORDER BY rowid").fetchall()
             connection.execute("DELETE FROM inbox WHERE message_id IN (SELECT message_id FROM intake)")
-            found, damaged = [], []
-            for message_id, body in rows:
+            found, damaged, made = [], [], []
+            for message_id, body, received_at in rows:
                 try:
-                    found.append(_decode_inbound(body))
+                    inbound = _decode_inbound(body)
                 except (ValueError, KeyError, TypeError):
                     damaged.append((message_id,))
-            connection.executemany("DELETE FROM intake WHERE message_id = ?", damaged)
+                    continue
+                if inbound.text.strip() == NEW_CHAT_COMMAND and _chat_began_after(connection, inbound.maker_id, received_at):
+                    made.append((message_id,))
+                    continue
+                found.append(inbound)
+            connection.executemany("DELETE FROM intake WHERE message_id = ?", [*damaged, *made])
         if damaged:
             LOG.warning("unreadable intake rows dropped", extra={"message_ids": [row[0] for row in damaged]})
         return found
+
+
+def _chat_began_after(connection: sqlite3.Connection, maker_id: str, moment: str) -> bool:
+    """Whether the first step of the case she has now was recorded after this moment."""
+    [(began,)] = connection.execute("SELECT MIN(audit.at) FROM audit JOIN cases ON cases.case_id = audit.case_id "
+                                    "WHERE cases.maker_id = ?", (maker_id,)).fetchall()
+    return began is not None and began > moment
 
 
 @dataclass(frozen=True)

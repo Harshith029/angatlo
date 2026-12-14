@@ -865,6 +865,73 @@ def test_at_phone_size_a_new_chat_asks_first_and_then_brings_her_first_screen_ba
     assert phone.close() == []
 
 
+def test_at_phone_size_a_new_chat_typed_on_the_first_screen_asks_her_first_too(served, edge):
+    """CodeRabbit on #17: the first screen also shows while her saved chat is being read, or could not be read."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator("#text").fill("/new")
+    page.locator("#send").click()
+    expect(page.locator("#new-chat")).to_be_visible()
+    page.locator("#new-chat-close").click()
+    expect(page.locator("#outbox .line, #log .line")).to_have_count(0)  # nothing was sent
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_last_language_she_chooses_is_the_one_she_gets(served, edge):
+    """CodeRabbit on #17: back to English at once after Hindi was dropped, as the page still showed English."""
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    held = []
+    page.route("**/chat/lines?*", lambda route: held.append(route))
+    for name in ("Hindi", "English"):
+        page.locator("#language-open").click()
+        page.locator("#more .row:visible", has_text=name).click()
+    expect(page.locator("#outbox .line")).to_have_count(2)
+    page.unroute("**/chat/lines?*")
+    for route in held:
+        route.continue_()
+    expect(page.locator("#outbox .line")).to_have_count(0)
+    expect(page.locator("#log .line-her .words").last).to_have_text("English")
+    expect(page.locator("#log .line").last).to_have_attribute("data-side", "angatlo")
+    assert web.bot.cases.load(phone.maker()).language == "en-IN"
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_languages_close_when_her_chat_ends_under_them(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    page.locator("#menu-open").click()
+    page.locator("#new-chat-open").click()
+    page.route("**/chat/text", lambda route: (page.wait_for_timeout(600), route.continue_()), times=1)
+    page.locator("#new-chat-yes").click()
+    page.locator("#language-open").click()
+    expect(page.locator("#welcome")).to_be_visible()
+    expect(page.locator("#more")).not_to_be_visible()  # its rows were for the chat that is gone
+    assert phone.close() == []
+
+
+def test_at_phone_size_what_angatlo_said_in_hindi_is_still_read_as_hindi_after_marathi(served, edge):
+    """Hindi and Marathi share their letters. After a reload, lines from before her change keep their language."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="hi-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    page.locator("#language-open").click()
+    page.locator("#more .row:visible", has_text="Marathi").click()
+    expect(page.locator("#log .line").last).to_have_attribute("data-side", "angatlo")
+    page.reload()
+    expect(page.locator("#log .line-her .words").last).to_have_attribute("lang", "mr")
+    expect(page.locator("#log .line-her .words").first).to_have_attribute("lang", "hi")
+    assert phone.close() == []
+
+
 def test_at_phone_size_a_message_that_never_went_does_not_keep_her_in_the_old_chat(served, edge):
     web, address = served
     phone = Watched(edge, address, PHONE)

@@ -46,6 +46,7 @@
   const state = {
     language: chosenLanguage(), // the page's own words
     replies: "", // the language Angatlo answers her in, any of the eleven; "" until her chat has started
+    asked: "", // the language she chose last, until her chat is in it
     first: undefined, // her chat's first line at the last read: null while it is empty, undefined before a read
     last: 0, // the last line shown
     agreed: false, // whether she has agreed to start, which shows her the camera and the mic
@@ -219,14 +220,24 @@
     state.timer = setTimeout(read, Date.now() < state.quickUntil ? QUICK_MS : SLOW_MS);
   }
 
+  function choiceIn(line) {
+    const choice = line.side === "her" && LANGUAGE_CHOICE.exec((line.text || "").trim());
+    return choice ? choice[1] : "";
+  }
+
   function showLines(lines) {
+    // Hindi and Marathi share their letters, so each line is read in the language her chat had then
+    const first = lines.map(choiceIn).find(Boolean);
+    if (first && !state.last) chatIn(first === "hi-IN" ? "mr-IN" : "hi-IN");
     for (const line of lines) {
       if (line.id <= state.last) continue;
+      if (choiceIn(line)) chatIn(choiceIn(line));
       const mine = state.outbox.find((item) => item.line === line.id);
       if (mine) dropFromOutbox(mine); // her own message, now read back
       view.log.append(drawLine(line));
       state.last = line.id;
     }
+    chatIn(state.replies);
     showWelcome();
     settleChips();
     if (lines.length) showTimes();
@@ -277,6 +288,7 @@
     const home = (state.first === null || unread) && !view.log.children.length && !state.outbox.length;
     const screen = home ? "welcome" : "chat";
     if (document.body.dataset.view === screen) return;
+    if (view.more.open) view.more.close(); // its languages were listed for the other view
     $("loading").hidden = true;
     document.body.dataset.view = screen;
     view.welcome.hidden = !home;
@@ -301,6 +313,7 @@
 
   function showReplies(code) {
     const replies = code || "";
+    if (replies === state.asked) state.asked = "";
     if (replies === state.replies) return;
     state.replies = replies;
     chatIn(replies);
@@ -858,7 +871,9 @@
     // the page's own words change too, or turn to English for a language the page is not written in. In her chat
     // Angatlo then asks her step again in it, and everything she has sent stays (languages.py)
     useLanguage(PAGE.order.includes(code) ? code : ENGLISH);
-    if (chatting() && code !== state.replies) send({ kind: "text", text: `/language ${code}` });
+    if (!chatting() || code === (state.asked || state.replies)) return;
+    state.asked = code; // the one she wants now: her chat may still be read in the one before
+    send({ kind: "text", text: `/language ${code}` });
   }
 
   function startAgain() {
@@ -866,6 +881,7 @@
     view.fresh.close();
     stopRecording(false);
     state.outbox.filter((item) => item.status !== "sending").forEach(dropFromOutbox);
+    state.asked = "";
     send({ kind: "text", text: NEW_CHAT });
   }
 
@@ -877,7 +893,7 @@
     if (!words) return;
     view.text.value = "";
     showCounter();
-    if (words === NEW_CHAT && chatting()) view.fresh.showModal(); // typed, it asks her first as well
+    if (words === NEW_CHAT) view.fresh.showModal(); // typed, it asks her first as well, whichever view shows
     else send({ kind: "text", text: words });
   });
   view.text.addEventListener("input", showCounter);

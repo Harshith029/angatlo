@@ -5,7 +5,7 @@
 {% elif superseded %}
 <p class="note">That task was out of date: a newer one of the same kind is waiting for her case. The old one is closed without changing her case. Open the newer one below.</p>
 {% elif sent %}
-<p class="note">Sent to her case. It is still being handled: reload in a minute to see the task leave the list.</p>
+<p class="note">Your answer is waiting for its turn, and is still being handled. Reload in a minute. If the task is still in the list then, open it and check it again: its details may have changed.</p>
 {% endif %}
 <h1>Waiting for a helper ({{ tasks|length }})</h1>
 {% if not tasks %}

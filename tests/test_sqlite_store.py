@@ -429,6 +429,26 @@ def test_a_message_taken_but_not_finished_runs_again_after_a_restart(path):
     again.close()
 
 
+@pytest.mark.parametrize("later, kept", [(True, False), (False, True)])
+def test_a_new_chat_already_made_is_not_made_again_after_a_restart(path, later, kept):
+    """CodeRabbit on #17: "/new" was carried out, but its journal row could not be removed. Run again at the next
+    start, it would delete the chat she began since. One that was not carried out yet still runs."""
+    asked, began = NOW, NOW + timedelta(minutes=1) if later else NOW - timedelta(minutes=1)
+    first = Database(path)
+    new_chat = Inbound("web.1", "web:a1", InboundKind.TEXT, text="/new")
+    hi = Inbound("web.2", "web:a1", InboundKind.TEXT, text="hi")
+    intake = SqliteIntake(first, clock=lambda: asked)
+    assert intake.add(new_chat) and intake.add(hi)
+    SqliteCaseStore(first).save(Case("c2", "web:a1"), 0)
+    SqliteAudit(first, clock=lambda: began).record("c2", "event", "TextIn")
+    first.close()
+    again = Database(path)
+    intake = SqliteIntake(again)
+    assert intake.unfinished() == ([new_chat, hi] if kept else [hi])
+    assert intake.count() == (2 if kept else 1)
+    again.close()
+
+
 def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(database, path):
     intake = SqliteIntake(database)
     intake.add(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi"))

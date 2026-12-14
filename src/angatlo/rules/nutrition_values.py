@@ -21,8 +21,10 @@ from angatlo.rules.plain_numbers import plain
 PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|rams?)?)\b", re.IGNORECASE)
 # A column for one serving or one pack, printed before the per-100 column: "Per serving (30 g), per 100 g".
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
-# The same on a line above that one. "Servings per pack: 8" only counts them, so there a pack's line must begin with it.
-_SERVING_ABOVE = re.compile(r"\bper\s++(?:serving|serve|portion)\b|^[^\w\n]*+per\s++pack\b", re.IGNORECASE | re.MULTILINE)
+# What such a heading may say besides, on a line of its own: the size of the serving ("200 g").
+_SERVING_SIZE = re.compile(r"\d++(?:[.,]\d++)?\s?(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
+# "Servings per pack" counts them, and so does "4 servings": such a line is about the pack, not a column.
+_SERVINGS = re.compile(r"\bservings\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.
 _NAME = re.compile(r"\b(?:(?P<saturated>saturate[ds])(?: fats?)?|(?P<trans>trans)(?: fats?)?|(?P<energy>energy|calories?)"
                    r"|(?P<protein>proteins?)|(?P<carbohydrate>carb(?:ohydrate)?s?)|(?P<sugars>sugars?)|(?P<fat>fats?))\b")
@@ -185,13 +187,21 @@ def _another_row(words: str) -> bool:
 
 def _per_100_column(text: str) -> int:
     """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, on the
-    heading's line or a line above (CodeRabbit on #16), else the first."""
+    heading's line or as a heading on the line above (CodeRabbit on #16), else the first."""
     heading = PER_100.search(text)
     if heading is None:
         return 0
     line = text.rfind("\n", 0, heading.start()) + 1
-    serving_first = _SERVING_COLUMN.search(text, line, heading.start()) or _SERVING_ABOVE.search(text, 0, line)
-    return 1 if serving_first else 0
+    above = text[:line].rstrip().rpartition("\n")[2]
+    return 1 if _SERVING_COLUMN.search(text, line, heading.start()) or _heads_a_serving(above) else 0
+
+
+def _heads_a_serving(line: str) -> bool:
+    """Whether the line is only a serving's heading: "Per serving (200 g)". One with a value or a count in it is a note
+    ("Per serving (30 g): 150 kcal"), and the table below it has one column (CodeRabbit on #17)."""
+    if not _SERVING_COLUMN.search(line) or _SERVINGS.search(line):
+        return False
+    return re.search(r"\d", _SERVING_SIZE.sub(" ", line, count=1)) is None
 
 
 def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: int = 0) -> _Amount | None:
@@ -204,7 +214,7 @@ def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: i
     if not own:
         return None
     beside_name = list(dict.fromkeys(word for word in after if word in units))
-    if column and (len(own) != column + 1 or len(beside_name) > 1):
+    if column and not _one_for_each_column(own, column, beside_name):
         return _Amount(None)
     first = own[column]
     if first.unit:
@@ -216,6 +226,13 @@ def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: i
     else:
         unit = next(iter(units))
     return _Amount(None if first.value is None else first.value * units[unit])
+
+
+def _one_for_each_column(own: list[_Amount], column: int, beside_name: list[str]) -> bool:
+    """Whether the row's values are surely one for each column: as many as columns, and not one amount in two units."""
+    units = {amount.unit for amount in own}
+    in_one_unit = len(units) == 1 and "" not in units  # "300 kcal 1000 kcal", whatever its name says
+    return len(own) == column + 1 and (in_one_unit or (len(units - {""}) < 2 and len(beside_name) < 2))
 
 
 def nutrition_problems(text: str) -> list[str]:
