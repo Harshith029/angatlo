@@ -615,6 +615,22 @@ def _listing_being_saved():
     return case
 
 
+def test_the_final_approval_shows_her_the_whole_listing():
+    """BUG-14: she was asked to submit a listing she had not seen."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn("A:q_other_states:no"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:no"))
+    case, commands = run(case, Validated())
+    review = next(c for c in commands if c.__class__ is Say and c.message == "listing_passes")
+    assert {"name", "price", "mrp", "quantity", "fssai", "batch", "where"} <= set(review.params)
+    assert review.params["price"] == "85" and review.params["quantity"] == "200 g"
+    assert review.params["fssai"] == "20123456789012" and review.params["where"] == "your own state"
+
+
 def test_full_spice_journey_ends_submitted_in_test_mode():
     case, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
     assert case.stage == Stage.SUBMITTED

@@ -103,8 +103,9 @@ MESSAGES = MappingProxyType({
     "validator_down": "The ONDC checker is not answering. I will try again in a minute.",
     "listing_needs_fix": "The listing check found a problem with {problem}. Let us fix it.",
     # Until a real seller app takes Angatlo on, her listing is kept as a test listing: she is told so plainly.
-    "listing_passes": ("Your listing passes ONDC's checks. Shall I submit it as a test listing? It will not go "
-                       "live on ONDC yet."),
+    "listing_passes": ("Your listing passes ONDC's checks. Please read it once more: {name}, {quantity}. MRP Rs {mrp}, "
+                       "your price Rs {price}. FSSAI number {fssai}. Batch {batch}. It can reach buyers in "
+                       "{where}. Shall I submit it as a test listing? It will not go live on ONDC yet."),
     "later_ok": "Okay. Press Submit when you are ready.",
     "submitting": "Submitting your test listing now.",
     "submitted": ("Done! Your test listing is saved (reference {reference}). It is not live on ONDC, so buyers "

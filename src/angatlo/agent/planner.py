@@ -7,6 +7,7 @@ submission (G3). Every approval key is a content hash, so any later change asks 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -325,6 +326,15 @@ def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
     return with_fact(case, "radius", radius, Source.ANGATLO), (Say(f"radius_{gst.code.value}"),)
 
 
+def _listing_summary(case: Case) -> Mapping[str, str]:
+    """What she approves at the last step, in her words: the listing she is about to submit (BUG-14)."""
+    facts = listing_facts(case)
+    return MappingProxyType({
+        "name": facts["common_name"], "quantity": facts["net_quantity"], "mrp": facts["mrp"], "price": facts["price"],
+        "fssai": facts["fssai_number"], "batch": facts["batch"] or "not given",
+        "where": "all of India" if facts["radius"] == "india" else "your own state"})
+
+
 def _after_label(case: Case, policy: Policy) -> StepResult:
     price_step = _price_step(case, policy)
     if price_step:
@@ -344,7 +354,7 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
     if f"G3:{short(key)}" not in case.approvals:
         buttons = (Button(f"G3:{short(key)}", "btn_submit"), Button("LATER", "btn_later"))
         return StepResult(replace(case, stage=Stage.SUBMIT_REVIEW, pending=None),
-                          (*said, Say("listing_passes", buttons=buttons)))
+                          (*said, Say("listing_passes", _listing_summary(case), buttons)))
     if case.submission_ref is None:
         return StepResult(replace(case, stage=Stage.SUBMITTING), (Say("submitting"),))
     return StepResult(replace(case, stage=Stage.SUBMITTED),
