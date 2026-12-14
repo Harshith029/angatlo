@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_runtime import MAKER, NOW, finish_demo, make_world, run_demo
+from test_runtime import CHECKED, MAKER, NOW, finish_demo, make_world, run_demo
 
 from angatlo.agent.state import Case, Source, Stage, with_fact
 from angatlo.runtime.answers import RuleAnswerParser
@@ -701,15 +701,76 @@ def test_a_damaged_batch_row_is_left_out_not_guessed_at(database, path):
     assert [kept.batch for kept in batches.for_case("c1")] == ["SP-261202-1"]
 
 
+def test_a_task_opened_again_while_it_is_open_stays_one_task_with_the_newest_details(database):
+    handoffs = SqliteHandoffs(database, clock=ticking(T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2)))
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})
+    [first] = handoffs.waiting()
+    handoffs.open("c1", "verify_fssai", {"number": "20999999999999"})
+    [task] = handoffs.waiting()
+    assert (task.id, task.opened_at, task.detail["number"]) == (first.id, first.opened_at, "20999999999999")
+    handoffs.close([task.id])
+    handoffs.open("c1", "verify_fssai", {"number": "20123456789012"})  # a closed task never stands in for a new one
+    assert [left.id for left in handoffs.waiting()] != [task.id] and len(handoffs.waiting()) == 1
+
+
+def test_a_message_run_again_after_its_turn_failed_opens_no_second_helper_task(path, monkeypatch):
+    """Review, 14 Dec: her task was already written when her case could not be saved, so the retry opened it twice."""
+    world, database = make_world(), Database(path)
+    world.runtime = sqlite_runtime(world, database)
+    run_demo(world)
+    save, failures = SqliteCaseStore.save, [TemporaryError("disk busy")]
+
+    def fails_once(self, case, expected_version):
+        if failures:
+            raise failures.pop()
+        return save(self, case, expected_version)
+    monkeypatch.setattr(SqliteCaseStore, "save", fails_once)
+    asks = Inbound(message_id="wamid.again", maker_id=MAKER, kind=InboundKind.TEXT, text="helper")
+    with pytest.raises(TemporaryError):
+        world.runtime.handle(asks)
+    world.runtime.handle(asks)
+    case = SqliteCaseStore(database).load(MAKER)
+    kinds = [task.kind for task in SqliteHandoffs(database).waiting()]
+    assert kinds.count("maker_asked") == 1 and set(kinds) == case.open_handoffs
+    database.close()
+
+
+def test_a_task_that_closing_it_opens_again_is_a_new_task(path):
+    """Her label fails twice: the second failure comes while the helper closes the first, so it needs its own task, or
+    she would wait for nobody."""
+    world, database = make_world(), Database(path)
+    world.runtime = sqlite_runtime(world, database)
+    run_demo(world)
+    world.renderer.fail_with = TemporaryError("browser crashed")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    handoffs, case_id = SqliteHandoffs(database), SqliteCaseStore(database).load(MAKER).case_id
+    first = handoffs.open_ids(case_id, "render_failed")
+    world.runtime.resolve_handoff(MAKER, "render_failed", {})  # as the console does: the case first, then the row
+    assert handoffs.close(first) == 1
+    [second] = handoffs.open_ids(case_id, "render_failed")
+    assert second > first[0] and SqliteCaseStore(database).load(MAKER).open_handoffs == {"render_failed"}
+    database.close()
+
+
+def test_two_lost_messages_of_one_maker_are_one_helper_task(path):
+    world, database = make_world(), Database(path)
+    world.runtime = sqlite_runtime(world, database)
+    run_demo(world)
+    world.messenger.fail_sends_with = TemporaryError("whatsapp 503")  # not even "please send it again" reaches her
+    for number in (1, 2):
+        world.runtime.give_up(Inbound(message_id=f"wamid.lost{number}", maker_id=MAKER, kind=InboundKind.TEXT, text="hi"))
+    assert [task.kind for task in SqliteHandoffs(database).waiting()].count("message_lost") == 1
+    database.close()
+
+
 def test_a_helper_closes_the_rows_that_were_open_and_never_one_opened_later(database):
     handoffs = SqliteHandoffs(database, clock=lambda: T0)
     handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
-    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # opened again before anyone closed it
     handoffs.open("c1", "maker_asked", {})
     handoffs.open("c2", "listing_error", {"errors": "seller_profile"})
     covered = handoffs.open_ids("c1", "listing_error")
-    handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # the check failed again meanwhile
-    assert handoffs.close(covered) == 2
+    handoffs.open("c1", "listing_error", {"errors": "seller_profile"}, again=True)  # the check failed again meanwhile
+    assert handoffs.close(covered) == 1
     assert handoffs.close(covered) == 0  # a second click changes nothing
     assert handoffs.close([]) == 0
     assert sorted((task.case_id, task.kind) for task in handoffs.waiting()) == [

@@ -527,10 +527,15 @@ class SqliteHandoffs:
         self._db = database
         self._clock = clock
 
-    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
-        self._db.change("INSERT INTO handoffs (case_id, kind, detail, opened_at) VALUES (?, ?, ?, ?)",
-                        (case_id, kind, json.dumps(dict(detail), ensure_ascii=False, sort_keys=True),
-                         _stamp(self._clock())))
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str], again: bool = False) -> None:
+        details = json.dumps(dict(detail), ensure_ascii=False, sort_keys=True)
+        with self._db.transaction() as connection:
+            if not again and connection.execute(
+                    "UPDATE handoffs SET detail = ? WHERE case_id = ? AND kind = ? AND resolved_at IS NULL",
+                    (details, case_id, kind)).rowcount:
+                return
+            connection.execute("INSERT INTO handoffs (case_id, kind, detail, opened_at) VALUES (?, ?, ?, ?)",
+                               (case_id, kind, details, _stamp(self._clock())))
 
     def purge(self, case_id: str) -> None:
         """Her case's tasks go, and the older copies of them are erased: a task can hold her number. "Delete my data"
