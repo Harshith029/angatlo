@@ -131,8 +131,10 @@ class StandInPlaywright:
     def __init__(self, *launches) -> None:
         self.launches, self.launched = list(launches), 0
         self.chromium = self
+        self.options: list[dict] = []
 
-    def launch(self, channel, headless):
+    def launch(self, headless, channel=None, **more):
+        self.options.append({"headless": headless, "channel": channel, **more})
         self.launched += 1
         found = self.launches.pop(0)
         if isinstance(found, Exception):
@@ -165,6 +167,21 @@ def test_a_crash_while_drawing_is_worth_trying_again_and_edge_starts_afresh(monk
         assert playwright.launched == 2
     finally:
         drawer.close()
+
+
+def test_edge_is_launched_by_its_channel_and_chromium_means_playwrights_light_headless_shell(monkeypatch):
+    playwright = StandInPlaywright(StandInBrowser(), StandInBrowser())
+    playwright_as(monkeypatch, playwright)
+    for channel in ("msedge", "chromium"):
+        drawer = EdgeLabelDrawer(channel=channel, wait_seconds=5)
+        try:
+            drawer.draw(*pages())
+        finally:
+            drawer.close()
+    edge, shell = playwright.options
+    assert edge == {"headless": True, "channel": "msedge"}  # as before
+    assert shell["channel"] is None and shell["headless"] is True  # no channel: the headless shell, not full Chromium
+    assert shell["args"] == ["--disable-dev-shm-usage"]  # a container's /dev/shm is small
 
 
 def test_edge_that_cannot_start_sends_her_label_to_a_helper(monkeypatch):

@@ -29,6 +29,7 @@ from angatlo.runtime.ports import PermanentError, ServiceError, TemporaryError
 
 LOG = logging.getLogger(__name__)
 CHANNEL = "msedge"
+CONTAINER_CHANNEL = "chromium"  # ANGATLO_BROWSER_CHANNEL in the container: the headless shell Playwright installs
 WAIT_SECONDS = 60.0
 PAGE_TIMEOUT_MS = 30_000
 SCALE = 3  # three device pixels to each CSS pixel: about 1191 x 1678 for A6
@@ -170,11 +171,21 @@ class EdgeLabelDrawer:
         _close_quietly(browser)
         return None
 
+    def _launch_options(self) -> dict[str, Any]:
+        """Edge by its channel. "chromium" (the container) is no channel at all: with headless on and no channel,
+        Playwright starts its light chromium-headless-shell; channel="chromium" would start the full browser,
+        which takes more of the free plan's 512 MB. /dev/shm is small in a container, so Chromium keeps its
+        shared memory in /tmp there. Playwright's own default already runs Chromium without its sandbox: see
+        ADR 0005."""
+        if self._channel == CONTAINER_CHANNEL:
+            return {"headless": True, "args": ["--disable-dev-shm-usage"]}
+        return {"channel": self._channel, "headless": True}
+
     def _launch(self, playwright: Any, playwright_error: type[Exception]) -> Any:
         from playwright.sync_api import TimeoutError as PlaywrightTimeout  # there for sure: _work imported Playwright
 
         try:
-            browser = playwright.chromium.launch(channel=self._channel, headless=True)
+            browser = playwright.chromium.launch(**self._launch_options())
         except PlaywrightTimeout as error:  # Edge is there but was slow, as on a busy laptop: worth trying again
             LOG.warning("Edge was slow to start for labels", extra={"error": type(error).__name__})
             raise TemporaryError("render: Edge was slow to start") from error

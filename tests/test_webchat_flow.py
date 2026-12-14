@@ -120,7 +120,7 @@ class Web:
 
     def __init__(self, tmp_path, monkeypatch) -> None:
         self.clock, self.sarvam, self.drawer = Clock(), Sarvam(), Drawer()
-        monkeypatch.setattr("angatlo.app.EdgeLabelDrawer", lambda: self.drawer)
+        monkeypatch.setattr("angatlo.app.EdgeLabelDrawer", lambda **_: self.drawer)
         self.database = Database(tmp_path / "angatlo.db")
         settings = Settings(sarvam_api_key="test-key")  # web mode, the default: no WhatsApp keys at all
         self.bot: Bot = build(settings, self.database, http=httpx.Client(transport=httpx.MockTransport(self.sarvam)),
