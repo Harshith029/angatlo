@@ -7,7 +7,7 @@ from conftest import GOOD_LABEL, PICKLE
 from angatlo.models import Additive, FixKind, Product, Status
 from angatlo.rules.items import ITEM_KEYS
 from angatlo.rules.label_rules import check_label
-from angatlo.rules.nutrition_values import read_values
+from angatlo.rules.nutrition_values import nutrition_problems, read_values
 from angatlo.rules.printed_dates import printed_date
 
 
@@ -622,6 +622,54 @@ def test_a_nutrient_given_in_milligrams_is_not_read_as_grams(protein):
 def test_a_nutrient_given_in_milligrams_is_still_checked():
     f = nutrition(GOOD_VALUES.replace("Protein 2 g", "Protein (mg) 120000"))
     assert f.status == Status.UNCLEAR and "Protein is more than 100 g" in f.note
+
+
+BELOW_A_BOUND = ("Per 100 g: Energy 40 kcal; Protein 0 g; Carbohydrate 10 g; Total sugars <0.1 g; Total fat 0 g; "
+                 "Saturated fat <0.1 g; Trans fat ≤ 0.1 g")
+
+
+def test_an_amount_given_only_as_below_a_bound_counts_as_given_but_is_never_called_wrong():
+    """"Saturated fat <0.1 g" with "Total fat 0 g" was read as 0.1 g, so a right table was "not clear"."""
+    f = nutrition(BELOW_A_BOUND)
+    assert f.status == Status.PRESENT, f.note
+    assert {"sugars", "saturated", "trans"}.isdisjoint(read_values(BELOW_A_BOUND))
+    assert nutrition(BELOW_A_BOUND.replace("<0.1 g", "0.1 g", 1)).status == Status.PRESENT  # an exact one is read
+    wrong = nutrition(BELOW_A_BOUND.replace("Saturated fat <0.1 g", "Saturated fat 2 g"))
+    assert wrong.status == Status.UNCLEAR and "Saturated plus trans fat" in wrong.note
+
+
+@pytest.mark.parametrize("title", ["Nutrition per 100 g:", "Nutritional information (per 100 g)", "Typical values per 100 g"])
+def test_a_title_before_values_given_first_does_not_move_them_to_other_nutrients(title):
+    text = f"{title} 250 kcal energy, 2 g protein, 10 g carbohydrate, 1 g sugars, 22 g fat"
+    assert nutrition(text).status == Status.PRESENT, nutrition(text).note
+    assert read_values(text) == {"energy": 250, "protein": 2, "carbohydrate": 10, "sugars": 1, "fat": 22}
+
+
+def test_a_table_that_starts_with_its_serving_size_keeps_its_names_first():
+    text = "Serving size 30 g; Energy 250 kcal; Protein 2 g; Carbohydrate 10 g; Total sugars 1 g; Total fat 22 g; Sugars"
+    assert read_values(text) == {"energy": 250, "protein": 2, "carbohydrate": 10, "sugars": 1, "fat": 22}
+
+
+@pytest.mark.parametrize("row, kind, value", [
+    ("Carbohydrate (including sugars) 10 g", "carbohydrate", 10), ("Carbohydrate [of which sugars] 10 g", "carbohydrate", 10),
+    ("Total fat (saturated) 22 g", "fat", 22), ("Fat (saturated) 2 g", "saturated", 2),
+])
+def test_a_part_named_in_brackets_leaves_the_value_with_the_nutrient_the_row_is_about(row, kind, value):
+    """"Carbohydrate (including sugars) 10 g" gave its 10 g to sugars, so carbohydrate had none. A row that calls
+    itself the total keeps its value; "Fat (saturated)" is the part, as the label check reads it."""
+    values = read_values(f"Per 100 g: Energy 250 kcal; Protein 2 g; {row}; Total sugars 1 g")
+    assert values[kind] == value and values["sugars"] == 1
+
+
+def test_a_value_inside_the_brackets_stays_with_the_part_named_there():
+    values = read_values("Per 100 g: Energy 250 kcal; Protein 2 g; Total fat 22 g (of which saturated 2 g)")
+    assert values["saturated"] == 2 and values["fat"] == 22
+
+
+def test_sugars_are_compared_with_carbohydrate_only_when_both_are_given():
+    """A syrup's 110 g of sugars in 100 ml was "more than carbohydrate" when the table gave no carbohydrate."""
+    assert "Sugars are more than carbohydrate." not in nutrition_problems("Per 100 ml: Energy 440 kcal; Sugars 110 g")
+    assert "Sugars are more than carbohydrate." in nutrition_problems("Per 100 ml: Carbohydrate 100 g; Sugars 110 g")
 
 
 SYRUP = "Per 100 ml: Energy 440 kcal; Protein 0 g; Carbohydrate 110 g; Sugars 100 g; Total fat 0 g"

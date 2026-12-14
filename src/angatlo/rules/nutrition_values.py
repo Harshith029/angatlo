@@ -3,7 +3,8 @@
 These catch values that cannot be right, such as 120 g of protein in 100 g or more sugars than carbohydrate. They
 do not prove a table is right: a table that passes still needs the lab report. A table copied as "|"-divided cells
 has several columns (per 100 g, per serving), so its numbers are not read here: it is only checked for having
-numbers at all. A table nobody can read cleanly is never called wrong; it simply gets no number checks.
+numbers at all. A table nobody can read cleanly is never called wrong; it simply gets no number checks. An amount
+given only as under a bound ("<0.1 g") counts as given, but its number is not checked.
 
 The text is read word by word, once from start to end, so a long or odd one never takes long.
 """
@@ -32,10 +33,14 @@ _OTHER_ROWS = frozenset({"serving", "servings", "serve", "serves", "portion", "p
                          "potassium", "starch", "moisture", "ash", "water", "mineral", "minerals"})
 # Numbers that belong to a name, not to a value: "Protein (N x 6.25)", "Omega-3".
 _NAME_NUMBER = re.compile(r"\bn\s?[x×*]\s?\d+(?:\.\d+)?|(?<=\bomega)[\s-]?\d+")
+# An amount given only as under a bound ("<0.1 g", "less than 0.5 g") is there, but its number is not its value.
 _TOKEN = re.compile(
+    r"(?P<below>(?:[<≤]|\bless than|\bbelow)\s?)?"
     r"(?P<number>\d+(?:[.,]\d+)*)(?:\s?(?:(?P<share>%)|(?P<unit>kcal|kj|cals?|g(?:ms?|rams?)?|mg|mcg|[uµμ]g)(?![^\W\d_])))?"
-    r"|(?P<nothing>\b(?:nil|none|zero|traces?|absent|negligible|detected|nd|bdl)\b)|(?P<word>[^\W\d_]+)|(?P<stop>[,;:|.)\n])")
-_STOP = ","  # any mark that ends a name, in a row's words
+    r"|(?P<nothing>\b(?:nil|none|zero|traces?|absent|negligible|detected|nd|bdl)\b)|(?P<open>[(\[])|(?P<word>[^\W\d_]+)"
+    r"|(?P<stop>[,;:|.)\]\n])")
+_STOP = ","  # any mark that ends a name, in a row's words (a closing bracket too)
+_OPEN = "("  # a bracket that opens, in a row's words
 _LONGEST_NUMBER = 9  # characters; a longer one is no value of a nutrition table
 _GRAMS = MappingProxyType({"g": Decimal(1), "gm": Decimal(1), "gms": Decimal(1), "gram": Decimal(1), "grams": Decimal(1),
                            "mg": Decimal("0.001"), "mcg": Decimal("0.000001"), "ug": Decimal("0.000001"),
@@ -91,18 +96,21 @@ def _rows(text: str) -> list[_Row]:
         if token["share"]:  # "12%" of the daily need is no amount
             continue
         if token["number"]:
-            amounts.append(_Amount(_decimal(token["number"]), token["unit"] or ""))
+            amounts.append(_Amount(None if token["below"] else _decimal(token["number"]), token["unit"] or ""))
         elif token["nothing"]:
             amounts.append(_Amount(Decimal(0)))
         elif token["stop"]:
             words.append(_STOP)
+        elif token["open"]:
+            words.append(_OPEN)
         else:
             if amounts:
                 rows.append(_Row(" ".join(words), tuple(amounts)))
                 words, amounts = [], []
             words.append(token["word"])
     rows.append(_Row(" ".join(words), tuple(amounts)))
-    if not rows[0].words.strip(f" {_STOP}") and _NAME.search(rows[-1].words) and not rows[-1].amounts:
+    title = rows[0].words  # no name, or only a title such as "Nutrition" in a table that gives its values first
+    if not _NAME.search(title) and not _another_row(title) and _NAME.search(rows[-1].words) and not rows[-1].amounts:
         return [_Row(name.words, value.amounts) for value, name in zip(rows, rows[1:])]  # "250 kcal energy, 2 g protein"
     return rows
 
@@ -132,8 +140,9 @@ def _read(text: str) -> tuple[set[str], dict[str, Decimal | None]]:
 
 def _names(words: str) -> list[tuple[str, str]]:
     """Each nutrient the words name, in order, with all the words after its name. One that is only a part of a nutrient
-    ("added sugars") has the kind ""."""
-    found = list(_NAME.finditer(words))
+    ("added sugars") has the kind "". A name in brackets that only describes the nutrient before them is left out, so
+    the value after the brackets stays with the nutrient the row is about, as the label check reads it."""
+    found = [name for name in _NAME.finditer(words) if not _describes(words, name)]
     starts, ends = [0, *(one.end() for one in found)], [*(one.start() for one in found[1:]), len(words)]
     names = []
     for name, start, end in zip(found, starts, ends):  # its own words run from the last name or stop to the next
@@ -141,6 +150,19 @@ def _names(words: str) -> list[tuple[str, str]]:
         kind = name.lastgroup or ""
         names.append(("" if kind not in _KINDS_OF_FAT and _PARTS.intersection(beside) else kind, words[name.end():]))
     return names
+
+
+def _describes(words: str, name: re.Match[str]) -> bool:
+    """Whether the name stands in brackets that follow another name and close before the row's value: "Carbohydrate
+    (including sugars) 10 g" is carbohydrate. "Fat (saturated) 2 g" is the saturated fat, unless the row calls itself
+    the total: "Total fat (saturated) 22 g". A value inside the brackets is the bracketed name's own."""
+    before = words[:name.start()]
+    opened = before.rfind(_OPEN)
+    if opened == -1 or opened < before.rfind(_STOP) or not _NAME.search(before[:opened]):
+        return False
+    if _STOP not in words[name.end():]:
+        return False
+    return name.lastgroup not in _KINDS_OF_FAT or "total" in before[:opened].split()
 
 
 def _another_row(words: str) -> bool:
@@ -175,7 +197,7 @@ def nutrition_problems(text: str) -> list[str]:
     values = read_values(text)
     by_volume = any(heading["unit"].lower() == "ml" for heading in PER_100.finditer(text))
     problems = [] if by_volume else _weight_problems(values)  # 100 ml can weigh more than 100 g, as syrup does
-    if values.get("sugars", 0) > values.get("carbohydrate", MAX_GRAMS_PER_100):
+    if "sugars" in values and "carbohydrate" in values and values["sugars"] > values["carbohydrate"]:
         problems.append("Sugars are more than carbohydrate.")
     parts = values.get("saturated", Decimal(0)) + values.get("trans", Decimal(0))
     if "fat" in values and parts > values["fat"]:
