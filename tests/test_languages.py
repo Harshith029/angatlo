@@ -35,5 +35,41 @@ def test_her_letters_name_her_language_whatever_digits_she_types(text, language)
     assert script_language(text) == language
 
 
+@pytest.mark.parametrize("text", [
+    "माझे फूड लेबल तपासा",  # the page's Marathi first message (webchat_words.py)
+    "मराठी", "हे आंब्याचे लोणचे आहे", "मीठ आणि मसाला", "मला मदत पाहिजे", "तिळाची चटणी, हळद",
+])
+def test_marathi_is_told_from_hindi_by_its_own_words_and_letter(text):
+    """Both are written in Devanagari: a maker who typed Marathi was answered in Hindi."""
+    assert script_language(text) == "mr-IN"
+
+
+@pytest.mark.parametrize("text", [
+    "मेरा फ़ूड लेबल जाँचें", "हाँ, यह सही है", "आम का अचार", "नमक और मसाला", "मुझे मदद चाहिए", "नहीं",
+    "आमआहेर",  # a Marathi word inside another word says nothing
+])
+def test_hindi_stays_hindi(text):
+    assert script_language(text) == "hi-IN"
+
+
+@pytest.mark.parametrize("text, language", [
+    ("120 ग्रॅम", "mr-IN"), ("मसाला", "mr-IN"),  # could be either: her chat is in Marathi, so it stays so
+    ("यह सही है", "hi-IN"), ("मुझे मदद चाहिए", "hi-IN"),  # plainly Hindi: she has changed to it
+    ("ಹೌದು ಸರಿ", "kn-IN"), ("ok", ""),
+])
+def test_in_a_marathi_chat_devanagari_stays_marathi_unless_it_is_plainly_hindi(text, language):
+    assert script_language(text, now="mr-IN") == language
+
+
+@pytest.mark.parametrize("text", ["मुझे ग्रॅम में बताओ", "बॅटरी खत्म है", "120 ग्रॅम"])
+def test_the_short_a_of_a_loanword_does_not_turn_a_hindi_chat_marathi(text):
+    """Marathi writes it, and some keyboards put it in a Hindi maker's loanwords too."""
+    assert script_language(text, now="hi-IN") == "hi-IN"
+
+
+def test_the_short_a_says_marathi_while_nothing_else_tells():
+    assert script_language("120 ग्रॅम") == "mr-IN"
+
+
 def test_every_script_names_a_language_sarvam_reads_and_speaks():
     assert {language for _, _, language in SCRIPTS} <= SUPPORTED_LANGUAGES

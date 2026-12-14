@@ -64,6 +64,7 @@ MESSAGES = MappingProxyType({
     "ask_gst_registered": "Do you have GST registration?",
     "readback": "I understood: {value}. Is that correct?",  # fits a typed answer and a voice note alike
     "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
+    "demo_helper_note": "In this demo, the café helper's step is simulated.",  # demo_helper.py, demo only
     "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",
     # helpers and waiting
     "helper_takes_over": "A helper at your nearby JanAI Café will help with {topic}. I will message you when it is done.",
@@ -72,15 +73,36 @@ MESSAGES = MappingProxyType({
     # label
     "rendering": "Your corrected label is being made now.",
     "label_ready": "Here is your corrected label. Please check it carefully. Shall I use this label?",
+    "dates_expired": "A batch packed on {packed} with a shelf life of {days} days is already past its use-by date "
+                     "({use_by}), so I cannot make a label for it. Please tell me the packing date and the shelf "
+                     "life again.",
+    "dates_in_future": "The packing date {packed} has not come yet. I make a label only for a batch you have "
+                       "already packed. Please tell me the packing date again when it is packed.",
+    "batch_not_saved": "I could not save the record of this batch, so your approval is not final yet. "
+                       "Please tap the button to approve your label again.",
     # price and where to sell
     "price_review": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission, the lowest "
                      "safe price is Rs {floor}. You chose Rs {price}. Shall I use Rs {price}?"),
     "price_review_courier": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and "
                              "Rs {courier} for the courier, the lowest safe price is Rs {floor}. You chose "
                              "Rs {price}. Shall I use Rs {price}?"),
+    "price_above_mrp": "Rs {price} is more than the MRP on your label, Rs {mrp}. You cannot sell above the MRP. "
+                       "Please give a price of Rs {mrp} or less.",
     "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
                           "Rs {floor}. Please choose a higher price."),
+    "mrp_below_floor": ("The lowest safe price for one pack is Rs {floor}, but your MRP is Rs {mrp}, so you would lose "
+                        "money on each pack. Please give a new MRP. I will then make a new label for you to approve."),
     # where she may sell, one message for each GST reason (registration.GstReason)
+    "register_fssai_steps": ("To sell food you need an FSSAI registration. If your yearly sales are up to Rs 1.5 crore, "
+                             "apply for the basic registration on FoSCoS (foscos.fssai.gov.in); above that you need "
+                             "a licence. I do not apply for you. A helper at your nearby JanAI Café can help you "
+                             "apply."),
+    "gst_state_unknown": ("One more check: in some States the GST limit for selling food is lower than Rs 40 lakh a "
+                          "year. In Manipur, Mizoram, Nagaland and Tripura it is Rs 10 lakh. In Arunachal Pradesh, "
+                          "Meghalaya, Puducherry, Sikkim, Telangana and Uttarakhand it is Rs 20 lakh. If your shop is "
+                          "in one of these, tell your café helper."),
+    "radius_registered_state": ("You have GST registration, but you chose to sell only inside your own state, so "
+                                "your listing stays in your state."),
     "radius_registered": "You have GST registration, so your listing can reach buyers in every state.",
     "radius_other_states": ("Selling to buyers in other states needs GST registration (CGST Act, section "
                             "24(i)). Until you register, your listing stays in your own state."),
@@ -94,8 +116,9 @@ MESSAGES = MappingProxyType({
     "validator_down": "The ONDC checker is not answering. I will try again in a minute.",
     "listing_needs_fix": "The listing check found a problem with {problem}. Let us fix it.",
     # Until a real seller app takes Angatlo on, her listing is kept as a test listing: she is told so plainly.
-    "listing_passes": ("Your listing passes ONDC's checks. Shall I submit it as a test listing? It will not go "
-                       "live on ONDC yet."),
+    "listing_passes": ("Your listing passes ONDC's checks. Please read it once more: {name}, {quantity}. MRP Rs {mrp}, "
+                       "your price Rs {price}. FSSAI number {fssai}. Batch number {batch}. It can reach buyers in "
+                       "{where}. Shall I submit it as a test listing? It will not go live on ONDC yet."),
     "later_ok": "Okay. Press Submit when you are ready.",
     "submitting": "Submitting your test listing now.",
     "submitted": ("Done! Your test listing is saved (reference {reference}). It is not live on ONDC, so buyers "
@@ -137,10 +160,10 @@ MESSAGES = MappingProxyType({
 # The web chat's own wording for a message that names WhatsApp's commands (runtime/compose.py).
 WEB_WORDING = MappingProxyType({GUIDE: GUIDE_WEB})
 
-# Under the guide while her language is not known yet (she has written only in Latin letters, or sent only a
-# photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns every
-# reply into her language (languages.py). Sent as written, never translated; a Kannada speaker still has to
-# check the Kannada line.
+# Under the guide on WhatsApp while her language is not known yet (she has written only in Latin letters, or sent
+# only a photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns
+# every reply into her language (languages.py). Sent as written, never translated; a Kannada speaker still has to
+# check the Kannada line. The web chat needs none: its first screen lists every language (webchat_words.py).
 LANGUAGE_HINTS = MappingProxyType({
     "kn-IN": "ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರ ಬೇಕಾದರೆ, ಕನ್ನಡದಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ.",
     "te-IN": "తెలుగులో జవాబులు కావాలంటే, తెలుగులో టైప్ చేయండి.",
@@ -169,6 +192,7 @@ HANDOFF_TOPICS = MappingProxyType({
     "shelf_life_test": "a shelf-life test",
     "listing_error": "your online listing",
     "render_failed": "making your label",
+    "label_delivery": "sending your label to you",
     "maker_asked": "your question",
     "message_lost": "your last message",
 })

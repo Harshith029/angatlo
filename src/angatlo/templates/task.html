@@ -26,6 +26,7 @@
     <input type="hidden" name="secret" value="{{ secret }}">
     <input type="hidden" name="case" value="{{ task.case_id }}">
     <input type="hidden" name="kind" value="{{ task.kind }}">
+    <input type="hidden" name="detail" value="{{ fingerprint }}">
     {% for field in form.fields %}
     <div class="field">
       <span>{{ field.label }}</span>

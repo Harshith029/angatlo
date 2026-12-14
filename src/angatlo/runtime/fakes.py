@@ -33,6 +33,7 @@ class FakeMessenger:
     def __init__(self) -> None:
         self.outbox: list[tuple[str, str, str, tuple[str, ...]]] = []  # (to, kind, text or mime, button ids)
         self.fail_sends_with: Exception | None = None
+        self.fail_media_with: Exception | None = None  # only files fail; her texts still go out
         self.media: dict[str, Media] = {}  # files she "sent", for tests that need real bytes (a real photo check)
         self.sent_media: list[tuple[str, Media]] = []  # files sent to her, bytes and all
         self.unreachable: set[str] = set()  # makers on the channel that is off, as WhatsApp's are in web mode
@@ -53,6 +54,8 @@ class FakeMessenger:
         return self._record(to, "buttons", body, tuple(b.id for b in buttons))
 
     def send_media(self, to: str, media: Media, caption: str = "") -> str:
+        if self.fail_media_with is not None:
+            raise self.fail_media_with
         sent = self._record(to, "media", media.mime_type)
         self.sent_media.append((to, media))
         return sent
@@ -230,11 +233,16 @@ class InMemoryInbox:
 
 
 class RecordingHandoffs:
+    """Every call, in order, also one that the real queue (SqliteHandoffs) takes as a task already open."""
+
     def __init__(self) -> None:
         self.opened: list[tuple[str, str, dict[str, str]]] = []
+        self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
-    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str], again: bool = False) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         with self._guard:
             self.opened.append((case_id, kind, dict(detail)))
 
@@ -248,9 +256,12 @@ class ManualTimers:
 
     def __init__(self) -> None:
         self.scheduled: list[tuple[str, str, int]] = []
+        self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
     def schedule(self, maker_id: str, name: str, seconds: int) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         with self._guard:
             self.scheduled.append((maker_id, name, seconds))
 
@@ -290,10 +301,13 @@ class RecordingBatches:
 
     def __init__(self) -> None:
         self.kept: list[tuple[str, str, str, str, int, str]] = []
+        self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
     def record(self, maker_id: str, case_id: str, batch: str, packed_on: str, shelf_life_days: int,
                label_hash: str) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         entry = (maker_id, case_id, batch, packed_on, shelf_life_days, label_hash)
         with self._guard:  # labelled again: the same entry, in its place, with the latest
             if any((kept[0], kept[2]) == (maker_id, batch) for kept in self.kept):

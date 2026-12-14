@@ -219,6 +219,12 @@ def test_negated_future_or_very_old_dates_are_asked_again(text):
     assert parse("q_packing_date", text) is None
 
 
+def test_a_packing_date_after_today_is_asked_again_and_today_still_works():
+    """BUG-07: a batch not yet packed is a plan, not a batch."""
+    assert parse("q_packing_date", "4/12/2026") is None
+    assert parse("q_packing_date", "3/12/2026") == "2026-12-03"
+
+
 def test_fssai_number_needs_all_fourteen_digits():
     assert parse("q_fssai", "2012345678901") is None
 
@@ -265,3 +271,80 @@ def test_help_inside_her_answer_stays_her_answer(text):
 ])
 def test_the_whatsapp_commands_and_her_own_words_for_help(text, intent):
     assert PARSER.intent(text) == intent
+
+
+# ---------- BUG-09: amounts and durations keep every part of what she said ----------
+
+@pytest.mark.parametrize("text, expected", [
+    ("2 lakh 50 thousand", "250000"), ("2 lakh and 50 thousand", "250000"), ("1 crore 20 lakh", "12000000"),
+    ("3 lakh", "300000"), ("1.5 lakh", "150000"), ("2 lakh 50 thousand 500", "250500"),
+])
+def test_a_spoken_amount_in_parts_is_added_up(text, expected):
+    assert parse("q_annual_sales", text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("₹120/-", "120"), ("Rs. 120", "120"), ("120 rupees", "120"), ("Rs.120/- only", "120"), ("MRP - 120", "120"),
+    ("₹1,250", "1250"), ("Rs 1,00,000/-", "100000"), ("12 lakh 50 thousand", "1250000"),
+    ("2 lakh, 50 thousand", "250000"), ("₹ 1,250.50", "1250.50"),
+])
+def test_an_amount_written_with_its_sign_words_or_commas_is_read_whole(text, expected):
+    assert parse("q_annual_sales", text) == expected
+
+
+@pytest.mark.parametrize("text", ["100-120", "100 or 120", "-120", "− 120", "+120", "99,50", "1,5 lakh", "1,00 rupees"])
+def test_an_amount_that_is_not_one_clear_number_is_asked_again(text):
+    """"99,50" was read as 9950 and "1,5 lakh" as 15 lakh: a comma that groups nothing is not left out."""
+    assert parse("q_selling_price", text) is None
+
+
+@pytest.mark.parametrize("text", ["50+10", "-95", "95 to 100", "95-100", "50 or 60", "2 lakh 3 lakh", "50 thousand 2 lakh",
+                                  "100 x 3"])
+def test_a_sum_a_range_or_a_sign_is_asked_again_never_half_read(text):
+    assert parse("q_selling_price", text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("30-60 days", "30"), ("3 to 4 months", "90"), ("6 months", "180"), ("1.5 years", "547"),
+    ("2 or 3 weeks", "14"),
+])
+def test_a_shelf_life_range_takes_the_shorter_safer_value(text, expected):
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", ["1 year 6 months", "30 days 5 days 2", "months"])
+def test_a_shelf_life_that_is_not_one_value_or_one_range_is_asked_again(text):
+    assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text", ["no", "I do not have one", "I don't have FSSAI", "nahi", "not yet registered"])
+def test_no_fssai_number_is_a_clear_answer_to_the_fssai_question(text):
+    assert parse("q_fssai", text) == "none"
+
+
+@pytest.mark.parametrize("text", ["no", "No.", "no sir", "no fssai", "No, I do not have it", "nahi hai", "ledu andi", "లేదు",
+                                  "ನನ್ನ ಬಳಿ ಇಲ್ಲ"])
+def test_a_short_or_plain_no_still_says_she_has_no_fssai_number(text):
+    assert parse("q_fssai", text) == "none"
+
+
+@pytest.mark.parametrize("text", ["What is FSSAI no?", "my fssai no is on the pack", "FSSAI no", "licence no",
+                                  "na FSSAI number pack meeda undi", "where do I find the fssai no"])
+def test_no_for_number_and_na_for_my_do_not_say_that_she_has_none(text):
+    """14 Dec: "no" is also short for "number", and "na" is Telugu for "my", so a question about the number opened a task
+    to register her."""
+    assert parse("q_fssai", text) is None
+
+
+def test_digits_win_over_a_no_word_in_the_fssai_answer():
+    assert parse("q_fssai", "no problem, it is 20123456789012") == "20123456789012"
+
+
+def test_a_mistyped_fssai_number_is_asked_again_not_taken_as_having_none():
+    assert parse("q_fssai", "FSSAI no 1234567890123") is None
+
+
+@pytest.mark.parametrize("text", ["No. on pack", "No: on the pack", "no. printed on the label"])
+def test_no_with_a_mark_after_it_is_short_for_number_not_a_no(text):
+    """CodeRabbit on #16: "No. on pack" means her number is on the pack; it opened a task to register her."""
+    assert parse("q_fssai", text) is None

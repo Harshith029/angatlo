@@ -29,6 +29,7 @@ from angatlo.app import (
     Plain,
     build,
     main,
+    web_chat_for,
 )
 from angatlo.adapters.render import EdgeLabelDrawer
 from angatlo.adapters.webchat import WebChat
@@ -513,3 +514,80 @@ def test_log_lines_leave_out_uvicorns_coloured_copy_of_the_message():
     for formatter in (Plain(), JsonLines()):
         line = formatter.format(record)
         assert "color_message" not in line and "Started server process [7]" in line
+
+
+def run_main(monkeypatch, tmp_path, env):
+    """main() with uvicorn, the console, the demo helper and the label drawer replaced by recorders."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    seen: dict = {"helpers": [], "drawers": [], "served": {}}
+
+    def run(app, **options):
+        seen["served"].update(options)
+        with TestClient(app):
+            pass
+
+    class Helper:
+        def __init__(self, **parts):
+            self.events = []
+            seen["helpers"].append(self)
+
+        def start(self):
+            self.events.append("started")
+
+        def stop(self):
+            self.events.append("stopped")
+
+    class Drawer:
+        def __init__(self, channel="msedge", **options):
+            self.channel = channel
+            seen["drawers"].append(self)
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("angatlo.app.uvicorn.run", run)
+    monkeypatch.setattr("angatlo.app.ConsoleServer", Quiet)
+    monkeypatch.setattr("angatlo.app.DemoHelper", Helper)
+    monkeypatch.setattr("angatlo.app.EdgeLabelDrawer", Drawer)
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        assert main(env={"SARVAM_API_KEY": "k", "ANGATLO_CONSOLE_PORT": "8101"} | env) == 0
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:], root.level = saved
+    return seen
+
+
+def test_in_the_container_the_chat_listens_on_renders_port_and_draws_with_chromium(monkeypatch, tmp_path):
+    seen = run_main(monkeypatch, tmp_path, {"ANGATLO_HOST": "0.0.0.0", "PORT": "10000",
+                                            "ANGATLO_BROWSER_CHANNEL": "chromium", "ANGATLO_DEMO_HELPER": "on",
+                                            "RENDER_EXTERNAL_HOSTNAME": "angatlo.onrender.com"})
+    assert (seen["served"]["host"], seen["served"]["port"]) == ("0.0.0.0", 10000)
+    assert [drawer.channel for drawer in seen["drawers"]] == ["chromium"]
+    [helper] = seen["helpers"]
+    assert helper.events == ["started", "stopped"]  # with the bot's server
+
+
+def test_by_default_it_is_todays_bot_with_no_demo_helper(monkeypatch, tmp_path):
+    seen = run_main(monkeypatch, tmp_path, {"ANGATLO_PORT": "8100"})
+    assert (seen["served"]["host"], seen["served"]["port"]) == ("127.0.0.1", 8100)
+    assert [drawer.channel for drawer in seen["drawers"]] == ["msedge"] and seen["helpers"] == []
+
+
+def test_the_chat_takes_renders_name_and_trusts_its_proxies_only_when_told_to(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    bot = build(Settings(sarvam_api_key="k"), database)
+    try:
+        plain = web_chat_for(bot, Settings(sarvam_api_key="k"))
+        render = web_chat_for(bot, Settings(sarvam_api_key="k", public_host="angatlo.onrender.com",
+                                            trust_forwarded=True))
+        assert (plain.trust_forwarded, render.trust_forwarded) == (False, True)
+        assert "angatlo.onrender.com" in render.hosts and "angatlo.onrender.com" not in plain.hosts
+    finally:
+        bot.close()
+        database.close()

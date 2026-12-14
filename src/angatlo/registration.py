@@ -10,12 +10,33 @@ inside one state after enrolling with a PAN (Notification 34/2023-Central Tax).
 """
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
+
+from angatlo.areas import state_key
 
 BASIC_REGISTRATION_LIMIT_RUPEES = 15_000_000  # Rs 1.5 crore
 DAILY_OUTPUT_CHECK_KG = 100  # petty-manufacturer limit in the 2011 rules; confirm on FoSCoS
 # Rs 40 lakh in most states, lower in a few. Her state is not known when this is worked out (a helper fills in her
 # shop later) and nothing checks it then, so a maker under Rs 40 lakh but over a lower limit is told the PAN route.
 GST_GOODS_THRESHOLD_RUPEES = 4_000_000
+# Ten States and Union territories are left out of the Rs 40 lakh limit (Notification 10/2019-Central Tax, read in a
+# published copy and in CBIC's "GST: An Update" of April 2019: cbic-gst.gov.in/pdf/01042019_GST-Concept-Status.pdf). They
+# keep the limits of the CGST Act, section 22(1): Rs 10 lakh in the four "special category States" of its Explanation
+# (iii), as changed from 1 February 2019, and Rs 20 lakh in the other six. CBIC's own page of section 22 did not open on
+# 14 Dec, so its text was read in a search result; the GST Council's 31st meeting agenda (gstcouncil.gov.in/node/4678)
+# names the same four. A helper confirms her State's limit.
+RS_10_LAKH_STATES = ("Manipur", "Mizoram", "Nagaland", "Tripura")
+RS_20_LAKH_STATES = ("Arunachal Pradesh", "Meghalaya", "Puducherry", "Sikkim", "Telangana", "Uttarakhand")
+LOWEST_GST_GOODS_THRESHOLD_RUPEES = 1_000_000
+_LOWER_LIMITS = MappingProxyType({
+    **{state_key(name): LOWEST_GST_GOODS_THRESHOLD_RUPEES for name in RS_10_LAKH_STATES},
+    **{state_key(name): 2_000_000 for name in RS_20_LAKH_STATES}})
+
+
+def gst_goods_threshold(state: str | None) -> int:
+    """The yearly sales above which a seller of goods in this State needs GST registration. A State not known keeps
+    the usual Rs 40 lakh: the caller says so to her."""
+    return _LOWER_LIMITS.get(state_key(state or ""), GST_GOODS_THRESHOLD_RUPEES)
 
 
 class FssaiTier(str, Enum):
@@ -74,7 +95,8 @@ def fssai_tier(annual_turnover_rupees: int, daily_output_kg: float | None = None
                        "Turnover is up to Rs 1.5 crore, so basic FSSAI registration is enough.", False)
 
 
-def gst_route(annual_turnover_rupees: int, sells_to_other_states: bool, gst_registered: bool) -> GstResult:
+def gst_route(annual_turnover_rupees: int, sells_to_other_states: bool, gst_registered: bool,
+              state: str | None = None) -> GstResult:
     """Work out whether she can sell online without GST registration, and where."""
     _check_not_negative("annual_turnover_rupees", annual_turnover_rupees)
     if gst_registered:
@@ -85,7 +107,7 @@ def gst_route(annual_turnover_rupees: int, sells_to_other_states: bool, gst_regi
                          "Selling to buyers in another state needs GST registration "
                          "(CGST Act, section 24(i)). Until then, listings stay in her state.", True,
                          GstReason.OTHER_STATES)
-    if annual_turnover_rupees > GST_GOODS_THRESHOLD_RUPEES:
+    if annual_turnover_rupees > gst_goods_threshold(state):
         return GstResult(GstRoute.NEEDS_REGISTRATION,
                          "Turnover is above the GST threshold, so she needs GST registration.", True,
                          GstReason.OVER_THRESHOLD)

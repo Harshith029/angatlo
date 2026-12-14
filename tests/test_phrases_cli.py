@@ -237,6 +237,21 @@ def test_a_sheet_excel_saved_with_semicolons_is_read_as_well(db, capsys):
     assert "Saved 1 correction, in Kannada." in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("words", ["हे शाकाहारी आहे का?", "शाकाहारी?"], ids=["marathi-only", "hindi-has-it-too"])
+def test_a_marathi_correction_is_saved_as_marathi(db, words):
+    """Marathi and Hindi share a script, so the check of a correction's letters takes either for Marathi."""
+    rows = sheet(db, "mr-IN")
+    by_name(rows)["ask_veg"]["corrected"] = words
+    path = db.parent / "reviewed.csv"
+    write(path, rows)
+    assert run("apply", str(path), "--db", str(db)) == 0
+    database, store = phrase_store(db)
+    try:
+        assert store.correction(MESSAGES["ask_veg"], "mr-IN") == words
+    finally:
+        database.close()
+
+
 def test_no_two_fixed_messages_share_their_english():
     """A correction is kept by its English, so two messages with one English would share it, and a button's
     20-character check would not see the other row's words (code review, 4 Dec)."""

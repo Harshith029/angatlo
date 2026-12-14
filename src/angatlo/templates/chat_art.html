@@ -1,0 +1,133 @@
+{#- The pictures of her chat page: flat shapes in the logo's own colours, drawn here so that a phone fetches no
+    image for them. Each is written once (sprite) and shown wherever the page names it (art). They are decoration,
+    so every one is hidden from a screen reader. welcome.css sizes and moves them. -#}
+
+{%- macro sprite() -%}
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  {#- The logo's jar, with the pickle showing. -#}
+  <symbol id="art-jar" viewBox="0 0 260 324" fill="none">
+    <path d="M66 12h128a14 14 0 0 1 14 14v30H52V26a14 14 0 0 1 14-14Z" fill="#c8361f"/>
+    <path d="M66 12h36v44H52V26a14 14 0 0 1 14-14Z" fill="#dc4b32"/>
+    <path d="M78 22v26M96 22v26M114 22v26M132 22v26M150 22v26M168 22v26M186 22v26" stroke="#8f2110" stroke-opacity=".45" stroke-width="4" stroke-linecap="round"/>
+    <rect x="44" y="50" width="172" height="16" rx="8" fill="#a12814"/>
+    <path d="M64 66h132v18H64z" fill="#e9d9b0"/>
+    <path d="M62 78h136c28 0 44 19 44 46v142c0 28-19 46-47 46H65c-28 0-47-18-47-46V124c0-27 16-46 44-46Z" fill="#fbf3df"/>
+    <path d="M34 134c6-8 13-9 20-5 9 5 17 5 26 0s17-5 26 0 17 5 26 0 17-5 26 0 17 5 26 0c9-5 17-5 26 0 7 4 12 3 16 1v134c0 21-12 32-33 32H67c-21 0-33-11-33-32Z" fill="#d95f17"/>
+    <path d="M190 129c8-4 13-4 20 0 7 4 12 3 16 1v134c0 21-12 32-33 32h-22c16-30 24-92 19-167Z" fill="#b94a0e"/>
+    <path d="m48 142 24-5 8 19-22 9Zm56-4 25 5-4 20-25-3Zm64 2 22 6-7 19-21-6ZM50 270l25-4 5 16-22 5Zm62 2 24-7 8 15-24 8Zm60-4 23 3-6 17-21-5Z" fill="#f6a832"/>
+    <path d="m48 142 24-5 2 6-23 6Zm56-4 25 5-1 6-25-4Zm64 2 22 6-2 6-21-6Zm-56 132 24-7 2 6-23 7Z" fill="#ffc85a"/>
+    <path d="M84 144c5 7 4 13-1 18m65-12c6 3 8 8 6 14m-62 108c-1 6 1 10 6 13m56-9c5 2 9 1 12-3" stroke="#a81f12" stroke-width="5" stroke-linecap="round"/>
+    <path d="M90 170h.1M150 143h.1M140 290h.1M102 290h.1M202 154h.1M64 170h.1M206 274h.1" stroke="#5d2610" stroke-width="5.4" stroke-linecap="round"/>
+    <path d="M18 176h224v86H18z" fill="#fbf3df"/>
+    <path d="M18 182h224v74H18z" fill="#f4a51c"/>
+    <path d="M192 182h50v74h-50z" fill="#d98410" opacity=".55"/>
+    <path d="m98 220 22 22 44-47" stroke="#155e3b" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 114c2-12 9-19 20-21" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+    <path d="M31 130v30" stroke="#fff" stroke-width="8" stroke-linecap="round" opacity=".6"/>
+  </symbol>
+  <symbol id="art-mango" viewBox="0 0 170 150" fill="none">
+    <path d="M123 33C92 10 50 22 30 58 16 83 4 105 14 118c9 12 26 6 44 10 46 10 90-12 98-50 4-20-8-34-33-45Z" fill="#f4a51c"/>
+    <path d="M123 33c25 11 37 25 33 45-8 38-52 60-98 50-18-4-35 2-44-10-2-3-3-7-2-11 12 6 26 2 44 4 46 5 80-16 84-48 2-12-4-22-17-30Z" fill="#e0791a"/>
+    <path d="M123 33c25 11 37 25 33 45-2 8-5 16-10 23 2-28-10-52-38-72 5 0 10 1 15 4Z" fill="#d1492c" opacity=".8"/>
+    <path d="M41 62c8-14 19-22 34-25" stroke="#ffdc94" stroke-width="8" stroke-linecap="round"/>
+    <path d="M121 34c0-8 3-14 9-18" stroke="#7a4a22" stroke-width="7" stroke-linecap="round"/>
+    <path d="M124 21C108 2 84 0 66 12c14 16 40 20 58 9Z" fill="#54b982"/>
+    <path d="M124 21c-20 0-38-3-58-9 14 16 40 20 58 9Z" fill="#3aa06a"/>
+  </symbol>
+  <symbol id="art-chilli" viewBox="0 0 170 120" fill="none">
+    <path d="M30 34c4 34 40 60 108 66 8 1 10-5 4-9C104 70 84 52 72 24 62 8 28 12 30 34Z" fill="#dc4b32"/>
+    <path d="M30 34c4 34 40 60 108 66 8 1 10-5 4-9-50-4-88-22-104-66-6 1-8 5-8 9Z" fill="#a12814"/>
+    <path d="M55 28c8 18 18 31 32 42" stroke="#f39a86" stroke-width="6" stroke-linecap="round"/>
+    <path d="M26 30c6-16 36-20 46-6-7 8-13 3-19 7s-12 8-18 4c-3-2-6-2-9-5Z" fill="#54b982"/>
+    <path d="M46 20C42 12 34 8 24 8" stroke="#54b982" stroke-width="7" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="art-leaves" viewBox="0 0 150 130" fill="none">
+    <path d="M8 124C40 92 74 60 136 22" stroke="#3aa06a" stroke-width="5" stroke-linecap="round"/>
+    <path d="M36 98C18 92 8 78 10 60c17 4 28 18 26 38Zm26-24C46 64 40 48 46 32c15 8 22 23 16 42Zm30-24C80 38 78 22 88 8c12 11 14 27 4 42Zm44-28c-4-10-2-16 6-20 6 8 4 16-6 20Z" fill="#3aa06a"/>
+    <path d="M40 96c18 8 34 4 44-10-16-8-33-5-44 10Zm28-26c17 9 33 6 44-7-15-9-32-7-44 7Zm30-24c15 8 29 6 39-5-13-8-28-7-39 5Z" fill="#54b982"/>
+  </symbol>
+  {#- The rays behind the jar, as on a matchbox or a packet. -#}
+  <symbol id="art-sun" viewBox="0 0 800 800">
+    <path d="M400 400 355 0h90ZM400 400 530 22l82 37ZM400 400 682 112l62 66ZM400 400 786 285l14 90ZM400 400l396 60-18 88ZM400 400l356 188-50 75ZM400 400l237 324-80 44ZM400 400l48 400h-90ZM400 400 241 768l-80-45ZM400 400 93 662l-50-75ZM400 400 22 548 4 460ZM400 400 0 375l14-90ZM400 400 56 178l62-66ZM400 400 188 59l82-37Z" fill="#1c6e46"/>
+    <circle cx="400" cy="400" r="43" fill="#237a50"/>
+  </symbol>
+  {#- Mango fields, a tiled house and palms. The ground fills the foot of whatever box it is in. -#}
+  <symbol id="art-land" viewBox="0 0 1600 300" preserveAspectRatio="xMinYMax slice">
+    <path d="M0 118c90-40 170-46 270-20 70 18 120 8 190-20 100-40 190-20 280 12 80 28 150 20 240-10 110-36 200-30 290 4 120 44 220 20 330-6v222H0Z" fill="#1c6e46"/>
+    <path d="M0 152c140-36 250-30 380-8 130 22 230 6 350-14 150-26 260-6 390 14 170 26 320 12 480-22v178H0Z" fill="#237a50"/>
+    <g class="far">
+    <g id="palm">
+      <path d="M86 176c6-44 4-92-12-130l9-3c18 40 22 88 17 133Z" fill="#8a5a2b"/>
+      <path d="M80 46C58 28 28 28 8 50c26-5 50-6 72-4Zm0 0C68 18 40 6 14 14c26 8 48 18 66 32Zm0 0c2-30 26-48 54-46-22 10-38 26-54 46Zm0 0c20-20 50-20 70 2-26-4-48-4-70-2Zm0 0C60 48 42 66 38 92c12-20 26-36 42-46Zm0 0c22 4 38 22 40 48-12-20-24-36-40-48Z" fill="#0d3b26"/>
+    </g>
+    <use href="#palm" transform="translate(500 46) scale(.78)"/>
+    <use href="#palm" transform="translate(1010 30) scale(.86)"/>
+    <g transform="translate(205 40) scale(.72)">
+    <path d="M176 178v-40h84v40Z" fill="#fbf3df"/><path d="M260 178v-40l34-6v46Z" fill="#dfcb98"/>
+    <path d="m158 140 34-40h82l36 34-50 6Z" fill="#c8361f"/><path d="m260 140 14-40 36 34Z" fill="#a12814"/>
+    <path d="M174 124h92m-78-13h84" stroke="#a12814" stroke-width="4" fill="none"/>
+    <path d="M208 178v-28h20v28Z" fill="#7a4a22"/><path d="M238 150h13v12h-13z" fill="#1c6e46"/>
+    </g>
+    </g>
+    <path d="M0 190c180-26 330-22 520 2 200 24 360 10 540-8 200-20 360-14 540 6v110H0Z" fill="#f4a51c"/>
+    <path d="m420 182-420 92M392 181 0 244M450 184 60 300M484 187 190 300M516 190 330 300M548 194l-74 106M580 197l40 103M612 199l156 101M646 201l270 99M684 202l376 94M728 202l470 82M780 201l540 66M846 198l600 50M930 192l670 34" stroke="#dc8d10" stroke-width="5" fill="none"/>
+    <path d="M0 250c190-34 330-4 520 16 220 22 400-2 590-12 180-10 330-4 490 12v34H0Z" fill="#2f8f5c"/>
+    <path d="M0 276c200-18 360 2 560 12 240 12 420-6 600-10 160-4 300 2 440 10v12H0Z" fill="#1c6e46"/>
+  </symbol>
+  {#- A pack from its front, its back and its side, for the photo tips. -#}
+  <symbol id="art-front" viewBox="0 0 64 72" fill="none">
+    <rect x="13" y="3" width="38" height="11" rx="3" fill="#c8361f"/><path d="M17 14h30v5H17z" fill="#e9d9b0"/>
+    <rect x="8" y="18" width="48" height="51" rx="10" fill="#d95f17"/><path d="M8 30h48v27H8z" fill="#fffdf6"/>
+    <circle cx="31" cy="44.5" r="8" fill="#f4a51c"/><path d="M32 37c3-5 8-6 12-4-2 5-7 7-12 4Z" fill="#1c6e46"/>
+  </symbol>
+  <symbol id="art-back" viewBox="0 0 64 72" fill="none">
+    <rect x="13" y="3" width="38" height="11" rx="3" fill="#c8361f"/><path d="M17 14h30v5H17z" fill="#e9d9b0"/>
+    <rect x="8" y="18" width="48" height="51" rx="10" fill="#d95f17"/><path d="M8 25h48v37H8z" fill="#fffdf6"/>
+    <path d="M14 32h22M14 38h36M14 44h30M14 50h34M14 56h18" stroke="#8ba193" stroke-width="2.6" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="art-sides" viewBox="0 0 64 72" fill="none">
+    <rect x="13" y="3" width="38" height="11" rx="3" fill="#c8361f"/><path d="M17 14h30v5H17z" fill="#e9d9b0"/>
+    <rect x="8" y="18" width="48" height="51" rx="10" fill="#d95f17"/><path d="M8 28h15v31H8zm29 0h19v31H37z" fill="#fffdf6"/>
+    <path d="M12 35h7m-7 6h7m-7 6h5M42 34v19m4-19v19m5-19v19" stroke="#8ba193" stroke-width="2.4" stroke-linecap="round"/>
+  </symbol>
+  {#- The three things she does: sends a photo, answers, reads her draft. -#}
+  <symbol id="art-shoot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+    <path d="M9 4.5h6l1.6 2.3H20a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7.8a1 1 0 0 1 1-1h3.4Z"/><circle cx="12" cy="13.2" r="3.6"/>
+  </symbol>
+  <symbol id="art-talk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4.5h16a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-8.5L7 20.8V17H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1ZM7.5 9h9m-9 3.7h6"/>
+  </symbol>
+  <symbol id="art-draft" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm2.5 4.5h7m-7 3.5h7m-7 4.7 1.9 1.9 3.6-3.9"/>
+  </symbol>
+</svg>
+{%- endmacro -%}
+
+{%- macro art(name) -%}
+<svg class="{{ name }}" aria-hidden="true" focusable="false"><use href="#art-{{ name }}"/></svg>
+{%- endmacro -%}
+
+{%- macro mark() -%}
+<svg class="mark" viewBox="0 0 24 24" focusable="false"><circle class="mark-disc" cx="12" cy="12" r="11"/><path class="mark-tick" d="m7.2 12.4 3.3 3.3 6.4-7"/><path class="mark-gap" d="M12 6.8v6.4m0 3.7v.1"/></svg>
+{%- endmacro -%}
+
+{#- A pack's label while Angatlo checks it. The facts named in `missing` were not on it, and are filled in as she
+    watches. Its words stay in English in every language, as on the labels Angatlo drafts. -#}
+{%- macro paper(missing) -%}
+<div class="paper" lang="en" aria-hidden="true">
+  <p class="paper-name">Mango pickle <svg class="veg" viewBox="0 0 24 24" focusable="false"><path d="M2.5 2.5h19v19h-19z"/><circle cx="12" cy="12" r="5"/></svg></p>
+  {%- for fact, value in [("Net quantity", "250 g"), ("MRP", "₹140"), ("Batch no.", "B-12"), ("Use by", "06/2027")] %}
+  <p class="fact{{ " found" if fact in missing }}"><span>{{ fact }}</span> <b>{{ value }}</b>{{ mark() }}</p>
+  {%- endfor %}
+  <span class="beam"></span>
+</div>
+{%- endmacro -%}
+
+{#- The whole picture: the rays, the fields, the jar and its label. -#}
+{%- macro scene() -%}
+<div class="scene" aria-hidden="true">
+  {{ art("sun") }}{{ art("land") }}
+  <div class="stall">{{ art("leaves") }}{{ art("chilli") }}{{ art("jar") }}{{ art("mango") }}</div>
+  {{ paper(["Batch no.", "Use by"]) }}
+</div>
+{%- endmacro -%}

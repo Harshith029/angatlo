@@ -6,6 +6,7 @@ catalogue a seller app would publish; validate_on_search mirrors the official va
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -15,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from angatlo.areas import pin_ranges, pincodes_in, state_named
+from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 from angatlo.catalogue import (
     ALL_INDIA,
     Catalogue,
@@ -39,7 +41,6 @@ UNKNOWN_STATE = "state"  # her shop's state is not one India Post knows: a helpe
 NOT_APPLICABLE = "NA"
 UNIT_BY_LABEL = {"g": Unit.GRAM, "kg": Unit.KILOGRAM, "ml": Unit.MILLILITRE, "l": Unit.LITRE}
 FOOD_MARK = {"veg": FoodMark.VEG, "non-veg": FoodMark.NON_VEG}
-QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kg|g|ml|l)\b", re.IGNORECASE)
 PHONE_LENGTHS = (10, 11)
 
 
@@ -61,7 +62,13 @@ def search_for(template: SearchRequest, profile: SellerProfile) -> SearchRequest
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    """The name as an id. Letters this id cannot hold (an Indian script) are lost, so a name with any gets a short
+    hash of the whole name: two products never share an id for losing their words (BUG-15). An English name keeps
+    its plain id."""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if text.isascii():
+        return slug
+    return f"{slug}-{hashlib.sha256(text.strip().encode()).hexdigest()[:6]}".strip("-")
 
 
 def _field(listing: Mapping[str, str], name: str) -> str:
@@ -88,10 +95,14 @@ def _money(listing: Mapping[str, str], field: str) -> Decimal:
 
 
 def _net_quantity(text: str) -> NetQuantity:
-    found = QUANTITY.search(text)
-    if not found:
+    """Her net quantity by the one shared reading (rules/quantity.py): an unclear one is a fix she is asked for."""
+    try:
+        found = parse_quantity(text)
+    except UnclearQuantity as error:
+        raise ValueError("net_quantity") from error
+    if found is None:
         raise ValueError("net_quantity")
-    return NetQuantity(Decimal(found.group(1)), UNIT_BY_LABEL[found.group(2).lower()])
+    return NetQuantity(found.amount, UNIT_BY_LABEL[found.unit])
 
 
 def _phone(care: str, profile: SellerProfile) -> str:

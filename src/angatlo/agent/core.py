@@ -15,11 +15,13 @@ from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, listing_facts
 from angatlo.agent.events import (
+    BatchNotSaved,
     Button,
     ButtonIn,
     Event,
     HelperResolved,
     Intent,
+    LabelNotSent,
     LabelRead,
     PhotoIn,
     Purge,
@@ -40,7 +42,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.hashing import short
-from angatlo.agent.india_time import india_time
+from angatlo.agent.india_time import india_date, india_time
 from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
     CHECKED_NUMBER,
@@ -51,6 +53,7 @@ from angatlo.agent.planner import (
     ask,
     batch_of,
     consent_say,
+    dates_problem,
     freshness_say,
     handoff,
     label_review,
@@ -65,8 +68,9 @@ from angatlo.agent.planner import (
 )
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.readings import combine_readings
-from angatlo.agent.questions import QUESTIONS, Choice, Kind, Question
+from angatlo.agent.questions import NO_FSSAI, QUESTIONS, Choice, Kind, Question
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
+from angatlo.models import LabelReading
 
 PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
@@ -89,6 +93,8 @@ LISTING_ERROR_FACTS = (
     ("common_or_generic_name", ("food_name",)),
     ("veg_mark", ("veg_mark",)),
 )
+
+DATE_FACTS = ("packing_date", "shelf_life_days")  # the two facts that make her batch's dates
 
 Handler = Callable[[Case, Event, datetime, Policy], StepResult]
 
@@ -116,10 +122,10 @@ def resend(case: Case, policy: Policy) -> StepResult:
         return StepResult(case, (question_say(case, QUESTIONS[case.pending], policy),))
     if case.stage == Stage.LABEL_REVIEW:
         return label_review(case)
-    if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW):
+    if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW, Stage.SUBMITTING):  # submitting: sent again, same key
         return advance(case, policy)
     fixed = {Stage.PHOTOS: "ask_photos", Stage.READING: "reading", Stage.RENDERING: "rendering",
-             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting"}
+             Stage.VALIDATING: "checking_listing"}
     if case.stage in fixed:
         return StepResult(case, (_say(fixed[case.stage]),))
     if case.stage == Stage.SUBMITTED:
@@ -161,7 +167,18 @@ def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepR
     return StepResult(updated, ())
 
 
+def _batch_not_saved(case: Case) -> StepResult:
+    """Her approval was not kept, because her batch could not be saved (BUG-03): the label waits for her yes again,
+    and she is told, so the case never goes on without the record. The helper tasks open before her approval stay
+    open; the engine has already put the case back to then, without any that the skipped step would have opened."""
+    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None)
+    review = label_review(reopened)
+    return StepResult(review.case, (_say("batch_not_saved"), *review.commands))
+
+
 def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
+    if isinstance(event, BatchNotSaved):
+        return _batch_not_saved(case)
     if isinstance(event, HelperResolved):
         return _helper_resolved(case, event, policy)
     if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
@@ -282,6 +299,9 @@ def _chose(case: Case, question: Question, choice: Choice, now: datetime, policy
 
 
 def _answered(case: Case, question: Question, value: str, now: datetime, policy: Policy) -> StepResult:
+    if question.field == "fssai_number" and value == NO_FSSAI:  # she has none: what to apply for, and a helper
+        return handoff(with_fact(case, "fssai_verified", "no", Source.MAKER), "register_fssai", {"number": ""},
+                       (_say("register_fssai_steps"),))
     choice = question.choice(value)
     if choice is not None:  # a spoken or typed choice ("new", "none") counts the same as its button
         return _chose(case, question, choice, now, policy)
@@ -317,14 +337,23 @@ def _readback_reply(case: Case, event: Event) -> bool | None:
     return None
 
 
+def _redo_dates(case: Case, problem: Say, policy: Policy) -> StepResult:
+    """Her packing date and shelf life cannot be right together: both are asked again, after saying why. The dates
+    printed on her old pack are dropped too: one of them beside her new answer could pass for both."""
+    unprinted = replace(case.reading or LabelReading(), mfg_or_pack_date="", use_by_or_expiry="")
+    planned = advance(replace(without_facts(case, DATE_FACTS), reading=unprinted), policy)
+    return StepResult(planned.case, (problem, *planned.commands))
+
+
 def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     question = QUESTIONS[case.pending] if case.pending else None
     if question is None:
         return advance(case, policy)
     reply = _readback_reply(case, event)
     if reply and case.proposed is not None:  # her yes answers the read-back, so nothing waits for one any more
-        confirmed = replace(case, proposed=None)
-        return advance(with_fact(confirmed, question.field, case.proposed, Source.MAKER), policy)
+        confirmed = with_fact(replace(case, proposed=None), question.field, case.proposed, Source.MAKER)
+        problem = dates_problem(confirmed, india_date(now)) if question.field in DATE_FACTS else None
+        return _redo_dates(confirmed, problem, policy) if problem else advance(confirmed, policy)
     if reply is False:  # never the answer she just said no to, even when her label shows it
         return ask(case, question.id, policy, offer_printed=False)
     if isinstance(event, ButtonIn) and event.button_id.startswith(f"A:{question.id}:"):
@@ -349,7 +378,12 @@ def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepR
 
 def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     expected = f"G1:{short(case.label_hash or '')}"
+    if isinstance(event, LabelNotSent):  # she has not seen her label: a helper sends it, then she can approve
+        return handoff(replace(case, label_png=None, label_pdf=None), "label_delivery", {"reason": event.reason})
     if isinstance(event, ButtonIn) and event.button_id == expected:
+        problem = dates_problem(case, india_date(now), as_printed=True)  # what her new label prints, today
+        if problem:
+            return _redo_dates(case, problem, policy)
         planned = advance(replace(case, approvals=case.approvals | {expected}), policy)
         batch = batch_of(case)  # the label she approved is the one this batch is packed under: keep it in her log
         return StepResult(planned.case, (batch, *planned.commands) if batch else planned.commands)

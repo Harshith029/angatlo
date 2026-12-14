@@ -52,13 +52,11 @@ from angatlo.runtime.ports import ServiceError
 from angatlo.runtime.spend import TRANSLATE_PAISE_PER_1000_CHARACTERS, GuardedVoice, SpendGuard
 from angatlo.runtime.sqlite_store import Database, SqlitePhrases, SqliteSpend, default_path, utc_now
 from angatlo.settings import ConfigError, Settings
-from angatlo.webchat_words import WORDS
+from angatlo.webchat_words import ENGLISH_NAMES, WORDS
 
 COLUMNS = ("language", "message", "english", "sent_now", "from", "rules", "corrected", "english_id")
 NEEDED = ("language", "message", "corrected", "english_id")  # what apply reads; the rest is for the reviewer
-NAMES = MappingProxyType({"bn-IN": "Bengali", "gu-IN": "Gujarati", "hi-IN": "Hindi", "kn-IN": "Kannada",
-                          "ml-IN": "Malayalam", "mr-IN": "Marathi", "od-IN": "Odia", "pa-IN": "Punjabi",
-                          "ta-IN": "Tamil", "te-IN": "Telugu"})
+NAMES = MappingProxyType({language: name for language, name in ENGLISH_NAMES.items() if language != ENGLISH})
 LANGUAGES = tuple(sorted(SUPPORTED_LANGUAGES - {ENGLISH}))
 SCRIPT_OF = MappingProxyType({"mr-IN": "hi-IN"})  # Marathi is written in Devanagari, as Hindi is (languages.py)
 FIXED = MappingProxyType({name: text for name, text in MESSAGES.items() if text in FIXED_TEXTS})
@@ -186,7 +184,8 @@ def _problem(name: str, language: str, made_from: str, words: str, seen: set[tup
         return f"it names a command the English does not: {', '.join(added)}"
     if not keeps_fixed(english, words):
         return f"keep these exactly as the English has them: {', '.join(_kept_as_is(english))}"
-    if script_language(words) != SCRIPT_OF.get(language, language):
+    found = script_language(words)
+    if SCRIPT_OF.get(found, found) != SCRIPT_OF.get(language, language):
         return f"it is not in {NAMES[language]} letters"
     return ""
 

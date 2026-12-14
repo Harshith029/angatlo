@@ -6,13 +6,16 @@
 (() => {
   "use strict";
 
+  const { make, languageOf, write, minutes, openingGuide } = window.AngatloWords;
   const PAGE = JSON.parse(document.getElementById("page-data").textContent);
   const LIMITS = PAGE.limits;
+  const sheets = window.AngatloSheets(word, wordInto); // chat-sheets.js: what opens over her chat
   const ENGLISH = "en-IN";
   const QUICK_MS = 2000;
   const QUICK_FOR_MS = 60000;
   const SLOW_MS = 10000;
-  const NOTICE_MS = 7000;
+  const NOTICE_MS = 20000; // time to read it slowly
+  const SAY_MS = 100;
   // A photo's longer side: 3072 keeps a small nutrition table readable (at 2048 it was not, live run, 4 Dec);
   // 2048, as WhatsApp sends a photo, for one too detailed to fit LIMITS.photo at 3072.
   const PHOTO_SIDES = [3072, 2048];
@@ -24,20 +27,26 @@
   const SIDES = ["her", "angatlo", "helper"];
   const MEDIA = /^\/chat\/media\/[A-Za-z0-9_-]+$/;
   const COMMANDS = { "/start": "start", "/help": "help", "/helper": "helper", "/delete": "delete" };
+  const STEPS = ["step_photos", "step_questions", "step_label", "step_online"]; // her four steps, by their words
+  // the buttons that say yes, by their ids: to start, to what she said, to her label, her price and her listing
+  const YES = /^(G0:yes|RB:yes|G1|G2|G3):/;
   const VOICE_TYPES = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
 
   const $ = (id) => document.getElementById(id);
   const view = {
     chat: $("chat"), log: $("log"), outbox: $("outbox"), welcome: $("welcome"), status: $("status"),
     notice: $("notice"), tools: $("tools"), recording: $("recording"), stop: $("stop"), write: $("write"),
-    text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"),
-    camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"),
+    text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"), more: $("more"),
+    camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"), writing: $("writing"), timer: $("timer"),
+    speak: $("speak"), spoken: $("spoken"), latest: $("latest"),
   };
   const state = {
     language: chosenLanguage(),
     first: undefined, // her chat's first line at the last read: null while it is empty, undefined before a read
     last: 0, // the last line shown
     agreed: false, // whether she has agreed to start, which shows her the camera and the mic
+    step: 0, // the step her case is on, 1 to 4, and 5 once all four are done (agent/progress.py); 0 before she starts
+    online: true,
     quickUntil: 0,
     timer: 0,
     reading: false,
@@ -77,10 +86,22 @@
     document.querySelectorAll("[data-page-language]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.pageLanguage === state.language));
     });
-    view.text.placeholder = word("type_here");
-    view.text.setAttribute("aria-label", word("type_here"));
+    promptText();
     view.send.setAttribute("aria-label", word("send"));
-    if (state.take) showSecondsLeft();
+    showTop();
+  }
+
+  function showTop() {
+    // the line under the name: that she is offline, else her step, else what Angatlo is
+    let words = word("subtitle");
+    if (!state.online) words = word("offline");
+    else if (state.step > STEPS.length) words = word("steps_done");
+    else if (state.step > 0) words = word("step_now", { step: state.step, name: word(STEPS[state.step - 1]) });
+    view.status.classList.toggle("offline", !state.online);
+    if (view.status.textContent === words) return; // a screen reader says each change once
+    const [now, name] = words.split(" · "); // a phone shows the step's name just below, so there it is only read aloud
+    view.status.textContent = now;
+    if (name) view.status.append(make("span", "status-name", ` · ${name}`));
   }
 
   function chosenLanguage() {
@@ -120,7 +141,7 @@
   // ---------- her chat, read back from the server ----------
 
   async function read() {
-    if (state.reading || state.sending) return; // a send reads when it is done
+    if (state.reading || state.sending || !$("cookie-error").hidden) return;
     state.reading = true;
     clearTimeout(state.timer);
     let reloading = false;
@@ -129,7 +150,7 @@
         const answer = await fetch(`/chat/lines?after=${state.last}`, { cache: "no-store" });
         if (answer.status === 401) {
           reloading = reloadOnce();
-          if (!reloading) showOnline(false);
+          if (!reloading) showCookieError();
           return;
         }
         if (!answer.ok) throw new Error(`lines: ${answer.status}`);
@@ -140,6 +161,8 @@
         }
         state.first = chat.first;
         showLines(chat.lines);
+        // a screen reader says the lines that come from now on, not her whole chat again each time she opens it
+        if (!chat.more) setTimeout(() => view.log.setAttribute("aria-live", "polite"), SAY_MS);
         showAgreed(chat.agreed);
         showStep(chat.step);
         if (!chat.more) break;
@@ -150,7 +173,8 @@
       showOnline(false);
     } finally {
       state.reading = false;
-      if (!reloading) {
+      showWriting();
+      if (!reloading && $("cookie-error").hidden) {
         if (nextToSend()) pump(); else wait();
       }
     }
@@ -172,10 +196,36 @@
     }
     showWelcome();
     settleChips();
+    if (lines.length) showTimes();
     if (lines.length && state.pinned) scrollDown();
   }
 
+  function showTimes() {
+    // lines one side sent one after another in the same minute share one time, under the last of them
+    let below = "";
+    for (let at = view.log.children.length - 1; at >= 0; at -= 1) {
+      const line = view.log.children[at];
+      const stamp = line.querySelector(".time");
+      const here = stamp ? `${line.dataset.side} ${stamp.textContent}` : "";
+      if (stamp) stamp.hidden = here === below;
+      below = here;
+    }
+  }
+
+  function showWriting() {
+    // from the moment her newest message is with the server until something answers it, for a minute at most
+    const newest = state.outbox[state.outbox.length - 1];
+    const last = view.log.lastElementChild;
+    const unanswered = newest ? newest.status === "sent" : last !== null && last.dataset.side === "her";
+    const show = unanswered && state.online && Date.now() < state.quickUntil;
+    if (view.writing.hidden !== show) return; // it is as it should be
+    view.writing.hidden = !show;
+    if (show && state.pinned) scrollDown();
+  }
+
   function forgetChat() {
+    sheets.closePicture();
+    stopRecording(false);
     view.log.replaceChildren();
     state.first = undefined;
     state.last = 0;
@@ -183,29 +233,55 @@
   }
 
   function showWelcome() {
-    view.welcome.hidden = !(state.first === null && !view.log.children.length && !state.outbox.length);
+    // her first screen shows while her chat is empty, and gives way as soon as she has sent something
+    const home = state.first === null && !view.log.children.length && !state.outbox.length;
+    const screen = home ? "welcome" : "chat";
+    if (document.body.dataset.view === screen) return;
+    $("loading").hidden = true;
+    document.body.dataset.view = screen;
+    view.welcome.hidden = !home;
+    view.chat.scrollTop = 0;
+    view.latest.hidden = true;
+    state.pinned = true;
+    promptText();
+  }
+
+  function promptText() {
+    const hint = word(view.welcome.hidden ? "type_here" : "greeting");
+    view.text.placeholder = hint;
+    view.text.setAttribute("aria-label", hint);
   }
 
   function showAgreed(agreed) {
     state.agreed = Boolean(agreed);
+    if (!state.agreed) stopRecording(false);
     view.tools.hidden = !state.agreed || state.take !== null;
   }
 
   function showStep(step) {
-    // the step her case is on, 1 to 4, and 5 once all four are done (agent/progress.py); 0 hides the bar
-    const now = Number.isInteger(step) ? step : 0;
-    view.steps.hidden = now < 1;
+    state.step = Number.isInteger(step) ? step : 0;
+    const firstPhoto = state.agreed && state.step === 1 && !view.log.querySelector(".line-her .picture");
+    const showTips = firstPhoto && !state.outbox.some((item) => item.kind === "photo");
+    if ($("photo-tips").hidden === showTips) {
+      $("photo-tips").hidden = !showTips;
+      if (state.pinned) scrollDown();
+    }
+    view.tools.classList.toggle("ask-photo", state.step === 1);
+    view.steps.hidden = state.step < 1;
     view.steps.querySelectorAll("[data-step]").forEach((item) => {
       const number = Number(item.dataset.step);
-      item.classList.toggle("done", number < now);
-      if (number === now) item.setAttribute("aria-current", "step");
+      item.classList.toggle("done", number < state.step);
+      if (number === state.step) item.setAttribute("aria-current", "step");
       else item.removeAttribute("aria-current");
     });
+    showTop();
   }
 
   function showOnline(online) {
-    wordInto(view.status, online ? "subtitle" : "offline");
-    view.status.classList.toggle("offline", !online);
+    state.online = online;
+    // If even the first read failed, don't leave a page of loading dots. She can still type and retry.
+    if (!online && state.first === undefined) showWelcome();
+    showTop();
   }
 
   function reloadOnce() {
@@ -228,14 +304,19 @@
     }
   }
 
-  // ---------- drawing a line ----------
-
-  function make(tag, className = "", text = null) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== null) node.textContent = text;
-    return node;
+  function showCookieError() {
+    // Keep the Secure cookie requirement. A second 401 after a reload needs her attention,
+    // rather than another automatic retry or a form that cannot receive her reply.
+    stopRecording(false);
+    sheets.closePicture();
+    if (view.menu.open) view.menu.close();
+    document.body.dataset.view = "blocked";
+    $("loading").hidden = true;
+    view.welcome.hidden = true;
+    $("cookie-error").hidden = false;
   }
+
+  // ---------- drawing a line ----------
 
   function drawLine(line) {
     const side = SIDES.includes(line.side) ? line.side : "angatlo";
@@ -255,14 +336,19 @@
   }
 
   function drawWords(text, side) {
+    if (side === "angatlo" && !view.log.querySelector(".line-angatlo .words")) {
+      const guide = openingGuide(text);
+      if (guide) return guide;
+    }
     const command = side === "her" ? COMMANDS[text.trim()] : undefined; // a menu choice shows as its name
-    return command ? wordInto(make("p", "words"), command) : make("p", "words", text);
+    const words = make("p", "words");
+    return command ? wordInto(words, command) : write(words, text, side === "angatlo");
   }
 
   function drawFile(line, side, bubble) {
     const type = line.type || "";
     if (type.startsWith("image/")) {
-      bubble.append(drawPicture(line.file, true));
+      bubble.append(drawPicture(line.file, true, side === "angatlo" ? "draft" : "photo_alt"));
       if (side !== "her") bubble.append(link(line.file, "file-link open-full", "open_full"));
     } else if (type.startsWith("audio/")) {
       bubble.append(drawVoice(line.file, "none"));
@@ -274,18 +360,24 @@
     }
   }
 
-  function drawPicture(source, opens) {
+  function drawPicture(source, opens, description = "photo_alt") {
     const frame = make(opens ? "a" : "div", "picture");
     if (opens) {
       frame.href = source;
       frame.target = "_blank";
       frame.rel = "noopener";
+      frame.setAttribute("aria-haspopup", "dialog");
+      frame.addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        sheets.openPicture(source, description);
+      });
     }
     const image = frame.appendChild(make("img"));
     image.loading = "lazy";
     image.decoding = "async";
-    image.dataset.wordAlt = "photo_alt";
-    image.alt = word("photo_alt");
+    image.dataset.wordAlt = description;
+    image.alt = word(description);
     image.addEventListener("load", () => {
       if (state.pinned) scrollDown(); // it grew while she was at the end
     }, { once: true });
@@ -314,8 +406,10 @@
   function drawChips(buttons) {
     const row = make("div", "chips");
     for (const choice of buttons) {
-      const chip = row.appendChild(make("button", "chip", choice.title));
+      const chip = row.appendChild(make("button", YES.test(choice.id) ? "chip chip-yes" : "chip", choice.title));
       chip.type = "button";
+      const language = languageOf(choice.title);
+      if (language) chip.lang = language;
       chip.addEventListener("click", () => {
         row.querySelectorAll(".chip").forEach((other) => { other.disabled = true; });
         chip.classList.add("chosen");
@@ -326,17 +420,26 @@
   }
 
   function settleChips() {
-    // a question takes taps until she answers it: anything of hers after it, sent or on its way. A message
-    // the server refused for good answers nothing, so the question before it takes taps again
-    let answered = state.outbox.length > 0;
+    // a question takes taps until she answers it: anything of hers after it, sent or on its way. The button she
+    // answered with is ticked, also when she opens her chat again. A message the server refused for good answers
+    // nothing, so the question before it takes taps again
+    let answer = state.outbox.length ? wordsOf(state.outbox[0].node) : null;
     const lines = view.log.children;
     for (let at = lines.length - 1; at >= 0; at -= 1) {
-      if (lines[at].dataset.side === "her") answered = true;
+      if (lines[at].dataset.side === "her") answer = wordsOf(lines[at]);
       else lines[at].querySelectorAll(".chip").forEach((chip) => {
-        chip.disabled = answered;
-        if (!answered) chip.classList.remove("chosen");
+        const chosen = chip.textContent === answer;
+        chip.disabled = answer !== null;
+        chip.classList.toggle("chosen", chosen);
+        if (chosen) chip.setAttribute("aria-pressed", "true"); // the tick, for a screen reader
+        else chip.removeAttribute("aria-pressed");
       });
     }
+  }
+
+  function wordsOf(line) {
+    const words = line.querySelector(".words");
+    return words ? words.textContent : ""; // a photo or a voice note has none
   }
 
   function timeOf(at) {
@@ -352,12 +455,14 @@
   // ---------- her messages out, one at a time ----------
 
   function send(message) {
+    if (message.kind === "photo") $("photo-tips").hidden = true;
     const item = { ...message, id: newId(), status: "waiting", line: null, node: null, preview: "" };
     item.node = drawOutgoing(item);
     state.outbox.push(item);
     view.outbox.append(item.node);
     showWelcome();
     settleChips();
+    showWriting();
     scrollDown();
     pump();
   }
@@ -367,7 +472,7 @@
     node.dataset.side = "her";
     const bubble = node.appendChild(make("div", "bubble"));
     if (item.kind === "text") bubble.append(drawWords(item.text, "her"));
-    if (item.kind === "button") bubble.append(make("p", "words", item.title));
+    if (item.kind === "button") bubble.append(drawWords(item.title, "her"));
     if (item.kind === "photo") {
       item.preview = URL.createObjectURL(item.file);
       bubble.append(drawPicture(item.preview, false));
@@ -410,6 +515,7 @@
     state.sending = false;
     state.quickUntil = Date.now() + QUICK_FOR_MS;
     if (failure) refuse(item, failure);
+    showWriting();
     if (nextToSend()) pump(); else read();
   }
 
@@ -468,6 +574,7 @@
   function refuse(item, failure) {
     if (failure.again) {
       showStatus(item, "failed", failure.key);
+      say(`${word(failure.key)} ${word("tap_again")}`);
       return;
     }
     // the server will never take this one: it stays in her chat with the reason, out of the next one's way
@@ -492,6 +599,7 @@
       again.append(wordInto(make("span"), key), wordInto(make("span"), "tap_again"));
       again.addEventListener("click", () => retry(item));
     }
+    if (state.pinned) scrollDown(); // her message grew by that line
   }
 
   function retry(item) {
@@ -553,7 +661,7 @@
   // ---------- voice notes: at most LIMITS.record_seconds, in the phone's own format ----------
 
   async function record() {
-    if (state.take || state.starting) return; // one voice note at a time, also while her mic is starting
+    if (!state.agreed || state.take || state.starting) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       notify("voice_failed");
       return;
@@ -582,24 +690,29 @@
       notify("voice_failed");
       return;
     }
-    const take = {
-      recorder, stream, chunks: [], keep: false, done: false, ticker: 0,
-      endsAt: Date.now() + LIMITS.record_seconds * 1000,
-    };
+    const take = { recorder, stream, chunks: [], keep: false, done: false, ticker: 0, from: Date.now() };
     recorder.addEventListener("dataavailable", (event) => { if (event.data && event.data.size) take.chunks.push(event.data); });
     recorder.addEventListener("stop", () => finishRecording(take));
-    recorder.start();
+    try {
+      recorder.start();
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      notify("voice_failed");
+      return;
+    }
     state.take = take;
     showRecording();
-    take.ticker = setInterval(() => (secondsLeft() > 0 ? showSecondsLeft() : stopRecording(true)), 250);
+    take.endMeter = sheets.levels(stream);
+    take.ticker = setInterval(() => (recorded() < LIMITS.record_seconds ? showTimer() : stopRecording(true)), 250);
   }
 
-  function secondsLeft() {
-    return state.take ? Math.max(0, Math.ceil((state.take.endsAt - Date.now()) / 1000)) : 0;
+  function recorded() {
+    return state.take ? Math.floor((Date.now() - state.take.from) / 1000) : 0;
   }
 
-  function showSecondsLeft() {
-    view.stop.textContent = word("stop", { seconds: secondsLeft() });
+  function showTimer() {
+    // how long she has spoken, and the longest a voice note can be, where it stops and sends itself
+    view.timer.textContent = `${minutes(recorded())} / ${minutes(LIMITS.record_seconds)}`;
   }
 
   function stopRecording(keep) {
@@ -614,6 +727,8 @@
   function finishRecording(take) {
     if (take.done) return;
     take.done = true;
+    clearInterval(take.ticker);
+    if (take.endMeter) take.endMeter();
     take.stream.getTracks().forEach((track) => track.stop()); // the phone's mic light goes off
     state.take = null;
     showRecording();
@@ -628,17 +743,28 @@
 
   function showRecording() {
     const on = state.take !== null;
+    const held = view.recording.contains(document.activeElement);
     view.recording.hidden = !on;
     view.write.hidden = on;
     view.tools.hidden = on || !state.agreed;
-    if (on) showSecondsLeft();
+    if (on) showTimer();
+    // the button she used is gone: a keyboard or a screen reader goes on from the one that took its place
+    if (on) view.stop.focus({ preventScroll: true });
+    else if (held && !view.tools.hidden) view.speak.focus({ preventScroll: true });
   }
 
   // ---------- small things ----------
 
+  function say(words) {
+    // aloud, by a screen reader: the region stays on the page, and is emptied first so the same words count again
+    view.spoken.textContent = "";
+    setTimeout(() => { view.spoken.textContent = words; }, SAY_MS);
+  }
+
   function notify(key) {
     view.notice.textContent = word(key);
     view.notice.hidden = false;
+    say(word(key));
     clearTimeout(state.noticeTimer);
     state.noticeTimer = setTimeout(() => { view.notice.hidden = true; }, NOTICE_MS);
   }
@@ -648,18 +774,25 @@
   }
 
   function scrollDown() {
-    view.chat.scrollTop = view.chat.scrollHeight;
+    if (view.welcome.hidden) {
+      state.pinned = true;
+      view.latest.hidden = true;
+      view.chat.scrollTop = view.chat.scrollHeight;
+    }
   }
 
   function showCounter() {
     const used = view.text.value.length;
+    view.send.disabled = !view.text.value.trim();
     view.counter.hidden = LIMITS.text - used >= COUNTER_FROM;
     view.counter.textContent = `${used}/${LIMITS.text}`;
   }
 
-  function outside(event, box) {
-    const area = box.getBoundingClientRect();
-    return event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom;
+  function startIn(firstMessage) {
+    // a language she tapped: its first message, in its own script, starts her chat in it
+    if (view.welcome.hidden) return;
+    send({ kind: "text", text: firstMessage });
+    view.chat.focus({ preventScroll: true }); // the button she tapped is gone from the page
   }
 
   // ---------- what she taps ----------
@@ -681,7 +814,16 @@
   });
   document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
     useLanguage(button.dataset.language);
-    send({ kind: "text", text: button.dataset.first });
+    startIn(button.dataset.first);
+  }));
+  $("begin").addEventListener("click", () => {
+    const button = document.querySelector(`.language[data-language="${state.language}"]`);
+    startIn(button.dataset.first);
+  });
+  $("cookie-retry").addEventListener("click", () => location.reload());
+  view.more.querySelectorAll("[data-first]").forEach((button) => button.addEventListener("click", () => {
+    view.more.close();
+    startIn(button.dataset.first);
   }));
   $("camera").addEventListener("click", () => view.camera.click());
   $("gallery").addEventListener("click", () => view.gallery.click());
@@ -692,13 +834,7 @@
   $("speak").addEventListener("click", record);
   view.stop.addEventListener("click", () => stopRecording(true));
   $("cancel").addEventListener("click", () => stopRecording(false));
-  $("menu-open").addEventListener("click", () => view.menu.showModal());
-  $("menu-close").addEventListener("click", () => view.menu.close());
   view.menu.addEventListener("click", (event) => {
-    if (event.target === view.menu && outside(event, view.menu)) {
-      view.menu.close(); // a tap beside the menu
-      return;
-    }
     const button = event.target.closest("button");
     if (button && button.dataset.command) {
       view.menu.close();
@@ -716,7 +852,15 @@
     stopRecording(false); // a note cut off by another app or the lock screen is not sent half-made
   });
   window.addEventListener("online", read);
-  view.chat.addEventListener("scroll", () => { state.pinned = nearBottom(); }, { passive: true });
+  view.latest.addEventListener("click", () => {
+    scrollDown();
+    view.chat.focus({ preventScroll: true });
+  });
+  view.chat.addEventListener("scroll", () => {
+    if (!view.welcome.hidden) return;
+    state.pinned = nearBottom();
+    view.latest.hidden = state.pinned;
+  }, { passive: true });
   // the camera and mic row, a notice or the phone's keyboard make the chat area smaller
   if ("ResizeObserver" in window) new ResizeObserver(() => { if (state.pinned) scrollDown(); }).observe(view.chat);
 

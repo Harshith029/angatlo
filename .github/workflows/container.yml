@@ -1,0 +1,111 @@
+name: Container
+
+# Proves the Docker image works as Render's free plan will run it (ADR 0005): built here, never on the laptop; run with
+# 512 MB of memory, no swap and a tenth of a CPU, a made-up Sarvam key and no outside call; the chat page loads, a real
+# label is drawn with the headless shell while the health check goes on, the helper console cannot be reached from
+# outside, and the seconds and the memory are printed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - render.yaml
+      - pyproject.toml
+      - src/**
+      - tools/container_check.py
+      - .github/workflows/container.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: |
+          docker build --tag angatlo:ci .
+          size=$(docker image inspect angatlo:ci --format '{{.Size}}')
+          echo "Image size: $((size / 1024 / 1024)) MB"
+          echo "- Image size: $((size / 1024 / 1024)) MB" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run it with 512 MB, no swap and a tenth of a CPU
+        run: |
+          docker run --detach --name angatlo --memory=512m --memory-swap=512m --cpus=0.1 \
+            --env SARVAM_API_KEY=ci-not-a-real-key --env PORT=10000 --env ANGATLO_DEMO_HELPER=on \
+            --env ANGATLO_TRUST_FORWARDED=on --env SARVAM_DAILY_RUPEES=50 \
+            --env RENDER_EXTERNAL_HOSTNAME=angatlo.onrender.com \
+            --publish 127.0.0.1:10000:10000 angatlo:ci
+
+      - name: Wait for /health
+        run: |
+          started=$(date +%s)
+          while [ $(($(date +%s) - started)) -lt 300 ]; do
+            if curl --silent --fail --max-time 5 http://127.0.0.1:10000/health | grep -q '"ok"'; then
+              echo "- /health answered $(($(date +%s) - started)) s after the start" | tee --append "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs angatlo | tail -40
+          exit 1
+
+      - name: The chat page loads, for Render's name only
+        run: |
+          took=$(curl --silent --fail --max-time 60 --dump-header headers.txt --header 'Host: angatlo.onrender.com' \
+            --output page.html --write-out '%{time_total}' http://127.0.0.1:10000/)
+          echo "- Chat page: ${took} s" | tee --append "$GITHUB_STEP_SUMMARY"
+          grep -qi 'angatlo' page.html || { echo "the page does not name Angatlo"; exit 1; }
+          grep -qi '^content-security-policy:' headers.txt || { echo "no security headers"; exit 1; }
+          stranger=$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: rebound.example' http://127.0.0.1:10000/)
+          [ "$stranger" = "400" ] || { echo "a stranger's name got $stranger, not 400"; exit 1; }
+          health=$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: 10.1.2.3:10000' http://127.0.0.1:10000/health)
+          [ "$health" = "200" ] || { echo "the health check by an IP name got $health"; exit 1; }
+          echo "- Chat page loaded (HTTP 200, security headers present); a stranger's Host got 400; /health answers any Host" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The helper console cannot be reached from outside
+        run: |
+          address=$(docker inspect angatlo --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+          curl --silent --fail --max-time 5 "http://$address:10000/health" > /dev/null || { echo "the chat is not on the container's address"; exit 1; }
+          if curl --silent --max-time 5 --output /dev/null "http://$address:8001/health"; then
+            echo "the helper console answered from outside the container"; exit 1
+          fi
+          echo "- Helper console (port 8001) refused from outside; the chat answers on the container's address" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Draw one real label (PNG and PDF) with the headless shell, while the health check goes on
+        run: |
+          docker cp tools/container_check.py angatlo:/tmp/container_check.py
+          # Render's own check wants an answer within 5 seconds, and restarts the service after a minute without one
+          while [ ! -f drawn.txt ]; do
+            curl --silent --max-time 5 --output /dev/null --write-out '%{time_total} %{http_code}\n' http://127.0.0.1:10000/health || true
+            sleep 2
+          done > health.txt &
+          drawn=0
+          docker exec angatlo python -I /tmp/container_check.py > label.txt 2>&1 || drawn=$?
+          touch drawn.txt; wait
+          cat label.txt
+          sed 's/^/- /' label.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "- /health while drawing: $(wc -l < health.txt) asked, $(grep -vc ' 200$' health.txt || true) without an answer in 5 s, slowest $(sort -n health.txt | tail -1 | cut -d' ' -f1) s" | tee --append "$GITHUB_STEP_SUMMARY"
+          exit $drawn
+
+      - name: Memory used, and still running
+        run: |
+          [ "$(docker inspect angatlo --format '{{.State.Running}}')" = "true" ] || { echo "the container stopped"; docker logs angatlo | tail -40; exit 1; }
+          [ "$(docker inspect angatlo --format '{{.State.OOMKilled}}')" = "false" ] || { echo "out of memory"; exit 1; }
+          peak=$(docker exec angatlo cat /sys/fs/cgroup/memory.peak 2>/dev/null || docker exec angatlo cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes 2>/dev/null || echo 0)
+          now=$(docker stats --no-stream --format '{{.MemUsage}}' angatlo)
+          echo "Memory now: $now"
+          echo "Memory peak: $((peak / 1024 / 1024)) MB of 512 MB"
+          echo "- Memory now: $now; peak since start: $((peak / 1024 / 1024)) MB of 512 MB (no swap), not killed" >> "$GITHUB_STEP_SUMMARY"
+          if docker logs angatlo 2>&1 | grep -E 'ERROR|Traceback'; then echo "the log has errors"; exit 1; fi
+
+      - name: Log (on failure)
+        if: failure()
+        run: docker logs angatlo | tail -80 || true

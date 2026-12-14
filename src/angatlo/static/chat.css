@@ -1,9 +1,8 @@
-/* Angatlo's chat page, in the plain look of a public service: Noto Sans in every script (the family UX4G, the
-   Government of India's design system, sets), a navy bar over a saffron rule, white message cards on a light
-   grey page, square-cornered controls with firm borders, and a focus ring that shows on any background. Big
-   tap targets, and nothing loaded from elsewhere: the fonts are the page's own (web_fonts.py, cut by
-   tools/make_web_fonts.py), and each is fetched only when the page shows a character of its script. */
+/* Her chat page: its fonts, its colours and the chat window. welcome.css holds her first screen and the brand
+   beside the chat on a laptop, and sheets.css what opens over the chat. Every file comes from this host.
 
+   The colours are the logo's. Green is Angatlo, and what she sends; mango is the one thing to tap next; red is
+   what is missing or went wrong. */
 @font-face {
   font-family: "Noto Sans";
   src: url("/static/noto-sans-latin.woff") format("woff");
@@ -37,712 +36,517 @@
   unicode-range: U+0900-097F, U+200C-200D, U+25CC;
 }
 
+@font-face {
+  font-family: "Noto Sans Headline";
+  src: url("/static/noto-sans-headline.woff") format("woff");
+  font-weight: 850;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0, U+00B7, U+00E9, U+2013-2014, U+2018-2019, U+201C-201D, U+2026, U+20B9;
+}
+
 :root {
-  --navy: #0b2a5b;
-  --navy-2: #173f7c; /* a navy control under the pointer */
-  --navy-wash: #e9eef7; /* behind a chosen language, the privacy note, a tapped chip */
-  --saffron: #e8811a; /* the rule under the bar, and the language cards' edge */
-  --amber: #ffb24d; /* the focus ring and "offline" on navy */
-  --green: #18794e; /* a step done, and the café helper */
-  --green-wash: #e8f3ec;
-  --red: #b42318;
-  --red-wash: #fdeceb;
-  --ink: #1b2433;
-  --ink-soft: #4b5565; /* 7.5:1 on white */
-  --rule: #d5dce6; /* a card's edge */
-  --edge: #8592a6; /* a control's edge, 3:1 on white */
-  --field: #6b7a90; /* the text box's edge, 4.3:1 on white */
-  --page: #eef1f6;
-  --white: #ffffff;
+  --ink: #13231a;
+  --soft: #4b5c52;
+  --hint: #64746a;
+  --line: #d9e4dc;
+  --edge: #71857a;
+  --card: #ffffff;
+  --canvas: #eaf1eb;
+  --green: #155e3b;
+  --deep: #0f3d28;
+  --wash: #e1f0e6;
+  --mango: #f4a51c;
+  --mango-wash: #fff1d2;
+  --red: #b92f19;
+  --red-wash: #fdebe6;
   --tap: 48px;
-  --corner: 8px;
-  --column: 760px;
-  color-scheme: light;
-  font-family: "Noto Sans", "Noto Sans Kannada", "Noto Sans Telugu", "Noto Sans Devanagari", system-ui, -apple-system,
-    "Segoe UI", Roboto, sans-serif;
-  font-size: 17px;
-  line-height: 1.55;
+  --inset: 14px;
+  --thread: 680px;
+  --raised: 0 1px 2px rgb(15 61 40 / 12%);
+  --ease: cubic-bezier(.2, .8, .22, 1);
+  --headline: "Noto Sans Headline", "Noto Sans", system-ui, sans-serif;
+  font-family: "Noto Sans", "Noto Sans Kannada", "Noto Sans Telugu", "Noto Sans Devanagari", system-ui, sans-serif;
+  font-size: 100%;
+  line-height: 1.5;
   color: var(--ink);
-  background: var(--page);
+  background: var(--card);
   -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
 }
 
-*, *::before, *::after { box-sizing: border-box; }
-
-html, body { height: 100%; margin: 0; }
-
-body {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  height: 100dvh;
-  overflow: hidden;
-}
-
-button, textarea, input { font: inherit; color: inherit; }
-
-button {
-  cursor: pointer;
-  border: 0;
-  background: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-button:disabled { cursor: default; }
-
-/* navy with a white gap on light ground; amber on navy */
-:focus-visible { outline: 3px solid var(--navy); outline-offset: 2px; box-shadow: 0 0 0 2px var(--white); }
-
-.bar :focus-visible, .line-her :focus-visible { outline-color: var(--amber); box-shadow: none; }
+*,
+*::before,
+*::after { box-sizing: border-box; }
 
 [hidden] { display: none !important; }
+body, h1, h2, h3, p, ol, ul { margin: 0; }
 
-/* ---------- the top bar ---------- */
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right), calc((100% - var(--column)) / 2))
-    10px max(14px, env(safe-area-inset-left), calc((100% - var(--column)) / 2));
-  border-bottom: 4px solid var(--saffron);
-  background: var(--navy);
-  color: var(--white);
-}
-
-.bar-logo { flex: none; width: 40px; height: 40px; border-radius: var(--corner); box-shadow: 0 0 0 2px var(--white); }
-
-.bar-name {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  margin: 0;
-  line-height: 1.3;
-}
-
-.bar-name strong { font-size: 1.12rem; font-weight: 700; letter-spacing: 0.01em; }
-
-/* wraps rather than cuts: "no connection, trying again" is long in Kannada, and a cut would clip tall letters */
-.bar-name span {
-  color: #c9d5ea;
-  font-size: 0.82rem;
-  line-height: 1.45;
+/* The window: its top, her steps, her chat, which alone scrolls, and her message box. */
+body {
+  display: grid;
+  grid-template: "bar" auto "progress" auto "chat" minmax(101px, 1fr) "dock" auto / minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  isolation: isolate;
   overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
 }
 
-.bar-name .offline { color: var(--amber); font-weight: 600; }
+/* letters of Indian scripts reach further above and below the line */
+:lang(kn), :lang(te), :lang(hi), :lang(ta), :lang(mr), :lang(ml),
+:lang(pa), :lang(gu), :lang(bn), :lang(or) { line-height: 1.65; }
 
-.bar-button {
-  display: flex;
+button, textarea { color: inherit; font: inherit; }
+
+button {
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   min-height: var(--tap);
-  padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  border-radius: var(--corner);
-  color: var(--white);
+  padding: 6px 16px;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+  background: none;
   font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
   overflow-wrap: anywhere;
+  touch-action: manipulation;
+  transition: background-color .16s, border-color .16s, transform .16s var(--ease);
 }
 
-/* ---------- her four steps, under the top bar ---------- */
+button:lang(kn), button:lang(te), button:lang(hi) { line-height: 1.45; }
+button:disabled { cursor: default; }
+button:active:not(:disabled) { transform: scale(.97); }
+button svg { flex: none; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.line-her :focus-visible { outline-color: var(--mango); }
+.chat:focus-visible { outline-offset: -4px; }
+::selection { background: var(--mango); color: var(--ink); }
+
+/* read aloud, not shown: the steps' numbers, and the signs a drawn count does without */
+.step-number, .gap, .unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- the top: who she is talking to, and how far she has come ---------- */
+
+.bar {
+  grid-area: bar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: max(9px, env(safe-area-inset-top)) max(var(--inset), env(safe-area-inset-right)) 9px
+    max(var(--inset), env(safe-area-inset-left));
+  background: var(--card);
+}
+
+.identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bar-logo { flex: none; width: 42px; height: 42px; border-radius: 11px; }
+.bar-name { min-width: 0; }
+.bar-name strong { display: block; font: 850 1.375rem/1.1 var(--headline); letter-spacing: -.01em; }
+#status { display: block; color: var(--soft); font-size: .8rem; line-height: 1.4; }
+#status.offline { color: var(--red); font-weight: 600; }
+.actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.nav-link, .icon-only { min-width: var(--tap); padding: 6px 11px; color: var(--green); }
+.bar-button { padding: 6px 13px; border-color: var(--line); font-size: .94rem; }
+.bar-button svg { color: var(--green); }
+
+.progress { grid-area: progress; background: var(--card); }
 
 .steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0;
-  padding: 10px max(6px, env(safe-area-inset-right), calc((100% - var(--column)) / 2)) 8px
-    max(6px, env(safe-area-inset-left), calc((100% - var(--column)) / 2));
-  border-bottom: 1px solid var(--rule);
-  background: var(--white);
+  gap: 6px;
+  width: min(100% - 2 * var(--inset), var(--thread));
+  margin: 0 auto;
+  padding: 2px 0 10px;
   list-style: none;
 }
 
-.step {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 0 2px;
-  color: var(--ink-soft);
-  font-size: 0.8rem;
-  line-height: 1.3;
-  text-align: center;
-}
-
-/* the line from the step before to this one: green once the step before is done */
-.step + .step::before {
-  content: "";
-  position: absolute;
-  top: 13px;
-  right: calc(50% + 18px);
-  left: calc(-50% + 18px);
-  height: 2px;
-  background: var(--rule);
-}
-
-.step.done + .step::before { background: var(--green); }
-
-.step-number {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 2px solid var(--edge);
-  border-radius: 50%;
-  background: var(--white);
-  font-size: 0.8rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.step-name { max-width: 100%; overflow-wrap: anywhere; }
-
-.step.done { color: var(--ink); }
-
-.step.done .step-number { border-color: var(--green); background: var(--green); color: var(--white); font-size: 0; }
+.step { color: var(--soft); font-size: .8rem; font-weight: 500; line-height: 1.35; }
+.step::before { content: ""; display: block; height: 6px; margin-bottom: 5px; border-radius: 3px; background: #d3dfd6; }
+.step.done { color: var(--green); }
+.step.done::before { background: var(--green); }
+.step[aria-current="step"] { color: var(--ink); font-weight: 700; }
+.step[aria-current="step"]::before { background: var(--mango); transform-origin: left; animation: fill-step .4s var(--ease); }
 
 /* a tick drawn with two borders, as no font is needed for it */
-.step.done .step-number::before {
+.step.done .step-name::after, .chip.chosen::before {
   content: "";
-  width: 6px;
-  height: 11px;
-  margin-top: -3px;
+  display: inline-block;
+  flex: none;
+  width: .36em;
+  height: .68em;
   border: solid currentColor;
-  border-width: 0 2.5px 2.5px 0;
+  border-width: 0 .15em .15em 0;
   transform: rotate(45deg);
 }
 
-.step[aria-current="step"] { color: var(--navy); font-weight: 700; }
-
-.step[aria-current="step"] .step-number {
-  border-color: var(--navy);
-  background: var(--navy);
-  color: var(--white);
-  box-shadow: 0 0 0 3px var(--navy-wash);
-}
+.step.done .step-name::after { margin: 0 .2em .1em .5em; }
 
 /* ---------- her chat ---------- */
 
 .chat {
-  flex: 1;
+  grid-area: chat;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px max(12px, env(safe-area-inset-right)) 16px max(12px, env(safe-area-inset-left));
+  scroll-padding-block: 14px;
+  scrollbar-color: #b3c6b9 transparent;
+  scrollbar-width: thin;
+  border-top: 1px solid var(--line);
+  background: var(--canvas) url("/static/chat-pattern.svg") 0 0 / 240px;
 }
 
-.log {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: var(--column);
-  margin: 0 auto;
-  padding: 0;
-  list-style: none;
-}
-
-.outbox:not(:empty) { margin-top: 12px; }
-
-.line { display: flex; flex-direction: column; max-width: 86%; }
-
+.log, .writing, .views { width: min(100% - 2 * var(--inset), var(--thread)); margin-inline: auto; }
+.log { display: flex; flex-direction: column; gap: 10px; padding: 0; list-style: none; }
+#log:not(:empty) { padding-block: 14px; }
+.outbox:not(:empty) { margin-bottom: 14px; }
+.line { display: flex; flex-direction: column; max-width: min(88%, 540px); }
 .line-her { align-self: flex-end; align-items: flex-end; }
+.line-angatlo, .line-helper { align-self: flex-start; align-items: flex-start; }
+.line-angatlo + .line-angatlo, .line-helper + .line-helper, .line-her + .line-her { margin-top: -4px; }
 
-/* Angatlo's and the café helper's lines: a card beside a round picture of who writes, shown once at the head
-   of lines that follow each other */
-.line-angatlo, .line-helper {
-  display: grid;
-  grid-template-columns: 32px minmax(0, auto);
-  column-gap: 8px;
-  align-self: flex-start;
-  max-width: min(94%, 640px);
+.bubble {
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid transparent; /* drawn when a high-contrast theme takes the colours away */
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--raised);
 }
 
-.line-angatlo > *, .line-helper > * { grid-column: 2; }
+.line-angatlo .bubble, .line-helper .bubble { border-top-left-radius: 4px; }
+.line-her .bubble { border-top-right-radius: 4px; background: var(--green); color: var(--card); }
+.line-helper .bubble { border-color: #f1d493; background: var(--mango-wash); }
 
-.line-angatlo::before, .line-helper::before {
-  content: "";
-  grid-row: 1 / span 2;
-  grid-column: 1;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-}
+/* the café's helper: a head and shoulders beside the name */
+.who { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; font-size: .84rem; font-weight: 700; }
 
-.line-angatlo::before { background: url("/static/angatlo-logo.svg") center / cover; }
-
-/* the helper: a head and shoulders, in green */
-.line-helper::before {
-  border: 2px solid var(--green);
-  background: radial-gradient(circle at 50% 36%, var(--green) 0 5px, transparent 5.5px),
-    radial-gradient(ellipse 11px 8px at 50% 100%, var(--green) 0 98%, transparent 100%), var(--green-wash);
-}
-
-.line-angatlo + .line-angatlo::before, .line-helper + .line-helper::before { visibility: hidden; }
-
-.bubble { padding: 10px 14px; border-radius: 12px; overflow-wrap: anywhere; }
-
-.line-angatlo .bubble, .line-helper .bubble {
-  border: 1px solid var(--rule);
-  border-top-left-radius: 4px;
-  background: var(--white);
-  box-shadow: 0 1px 2px rgba(11, 42, 91, 0.06);
-}
-
-.line-helper .bubble { border-left: 4px solid var(--green); }
-
-.line-her .bubble {
-  border: 1px solid transparent; /* drawn when a high-contrast theme takes the navy away */
-  border-top-right-radius: 4px;
-  background: var(--navy);
-  color: var(--white);
-}
-
-.who { margin: 0 0 4px; color: var(--green); font-size: 0.8rem; font-weight: 700; }
-
-.words { margin: 0; white-space: pre-wrap; }
-
-.time { margin: 4px 4px 0; color: var(--ink-soft); font-size: 0.8rem; }
-
-/* Angatlo's buttons: big, square-cornered, and greyed once she has answered, her answer ticked */
-.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--tap);
-  padding: 8px 16px;
-  border: 2px solid var(--navy);
-  border-radius: var(--corner);
-  background: var(--white);
-  color: var(--navy);
-  font-weight: 600;
-  line-height: 1.3;
-  text-align: left;
-}
-
-.chip:active:not(:disabled) { background: var(--navy); color: var(--white); }
-
-.chip:disabled { border-color: var(--rule); background: #f5f7fa; color: #5b6676; }
-
-.chip.chosen:disabled { border-color: var(--navy); background: var(--navy); color: var(--white); }
-
-.chip.chosen::before {
+.who::before {
   content: "";
   flex: none;
-  width: 6px;
-  height: 11px;
-  margin: -4px 2px 0 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 38%, var(--mango-wash) 0 3.8px, transparent 4.2px),
+    radial-gradient(ellipse 7.5px 6px at 50% 100%, var(--mango-wash) 0 97%, transparent 100%), var(--green);
+}
+
+.words { white-space: pre-wrap; text-wrap: pretty; }
+.time, .status { margin: 3px 6px 0; color: var(--soft); font-size: .76rem; }
+.status:empty { display: none; }
+
+/* Angatlo's guide opens under its first message, apart from the question that asks her to start. */
+.opening { white-space: normal; }
+
+.opening summary {
+  display: flex;
+  align-items: center;
+  gap: .8em;
+  min-height: var(--tap);
+  color: var(--green);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.opening summary::-webkit-details-marker { display: none; }
+
+.opening summary::after {
+  content: "";
+  width: .55em;
+  height: .55em;
+  margin-top: -.25em;
   border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  transition: transform .2s var(--ease);
+}
+
+.opening details[open] summary::after { transform: translateY(.25em) rotate(225deg); }
+.opening ol { padding-left: 1.4em; }
+.opening li + li { margin-top: .5em; }
+.opening li::marker { color: var(--green); font-weight: 700; }
+.opening details p { margin: .9em 0 .3em; color: var(--soft); }
+
+/* How many things on her label are fine, missing and not clear: each with its number, its name and a sign of its
+   own, as red and green look alike to some. */
+.counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 10px 0; white-space: normal; }
+
+.count {
+  --tint: var(--edge);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 4px 8px;
+  border-radius: 10px;
+  background: var(--canvas);
+  color: var(--soft);
+  font-size: .84rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.count .amount { order: -1; font-size: 1.7rem; font-weight: 700; line-height: 1.25; }
+
+.count::before {
+  content: "\2013";
+  order: -2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--card);
+  font: 850 .95rem/1 var(--headline);
+}
+
+.count-fine { --tint: var(--green); background: var(--wash); color: var(--green); }
+.count-missing { --tint: var(--red); background: var(--red-wash); color: var(--red); }
+.count-unclear { --tint: var(--mango); background: var(--mango-wash); color: #5a4312; }
+.count-missing::before { content: "!"; }
+.count-unclear::before { content: "?"; color: var(--ink); }
+
+.count-fine::before { content: ""; }
+
+/* the tick on the green sign, drawn with two borders */
+.count-fine::after {
+  content: "";
+  position: absolute;
+  top: 15px;
+  left: calc(50% - 3.5px);
+  width: 7px;
+  height: 12px;
+  border: solid var(--card);
   border-width: 0 2.5px 2.5px 0;
   transform: rotate(45deg);
 }
+
+/* Angatlo's buttons: once she has answered they dim, and her answer is ticked */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.chip { max-width: 100%; padding: 8px 18px; border-color: var(--green); background: var(--card); color: var(--green); }
+.chip-yes { min-width: 7.5rem; border-color: transparent; background: var(--mango); color: var(--ink); font-weight: 700; }
+.chip:disabled { border-color: var(--line); background: var(--card); color: var(--hint); }
+.chip.chosen:disabled { border-color: transparent; background: var(--wash); color: var(--green); }
+
+/* the tick's room comes out of the padding, so the button keeps its width and a tap moves nothing */
+.chip.chosen { gap: 0; padding-inline: 10px; }
+.chip.chosen::before { margin: 0 .5rem .08em calc(.5rem - .36em); }
 
 /* photos, her label, voice notes and the print sheet */
 .picture {
   display: block;
+  width: fit-content;
+  min-width: min(96px, 100%);
+  max-width: 100%;
+  min-height: 96px;
   overflow: hidden;
-  min-height: 120px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: #e4e9f0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--canvas);
 }
 
-.picture img { display: block; width: 100%; max-width: 320px; max-height: 420px; object-fit: contain; }
-
-.line-her .picture { border-color: rgba(255, 255, 255, 0.4); }
-
+.picture img { display: block; width: 100%; max-width: 300px; max-height: 420px; object-fit: contain; }
+.line-her .picture { border: 0; }
 .line-her .picture img { max-width: 220px; }
 
 .file-link {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 10px;
+  width: fit-content;
+  max-width: 100%;
   min-height: var(--tap);
-  margin-top: 10px;
-  padding: 10px 16px;
-  border-radius: var(--corner);
+  margin-top: 8px;
+  padding: 8px 18px;
+  border-radius: 12px;
   font-weight: 600;
+  line-height: 1.35;
   text-decoration: none;
 }
 
-.download { border: 1px solid transparent; background: var(--navy); color: var(--white); }
+.download { background: var(--green); color: var(--card); }
 
-/* an arrow down, drawn with two borders */
+/* an arrow down: two borders for its head, and the box's diagonal for its stem */
 .download::before {
   content: "";
   flex: none;
-  width: 9px;
-  height: 9px;
-  margin-top: -5px;
+  width: 12px;
+  height: 12px;
+  margin: -4px 3px 0;
   border: solid currentColor;
   border-width: 0 2.5px 2.5px 0;
+  background: linear-gradient(to top right, transparent calc(50% - 1.2px), currentColor 0 calc(50% + 1.2px), transparent 0);
   transform: rotate(45deg);
 }
 
-.open-full { padding-left: 0; color: var(--navy); text-decoration: underline; text-underline-offset: 3px; }
-
+.open-full { margin-top: 0; padding: 8px 2px; color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
 .bubble audio { display: block; width: 260px; max-width: 100%; height: var(--tap); }
-
 .bubble > * + .words { margin-top: 8px; }
 
-/* her messages on their way */
-.outbox .bubble { opacity: 0.75; }
+/* a photo, a voice note or the print sheet on its own needs only a thin frame */
+.bubble:has(> .picture:only-child) { padding: 4px; }
+.bubble:has(> audio:only-child), .bubble:has(> .download:only-child) { padding: 6px; }
+.download:only-child { margin-top: 0; }
 
-.status { margin: 4px 4px 0; color: var(--ink-soft); font-size: 0.8rem; }
-
-.status:empty { display: none; }
+/* her messages on their way, and the ones that did not go */
+.outbox .bubble { opacity: .75; }
 
 .again {
-  display: flex;
   flex-direction: column;
   align-items: flex-end;
-  min-height: var(--tap);
-  padding: 6px 0;
+  gap: 0;
+  padding: 4px 0;
   color: var(--red);
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: .86rem;
   text-align: right;
 }
 
-.again span + span { text-decoration: underline; }
+.again span + span { text-decoration: underline; text-underline-offset: 3px; }
+.line.failed .bubble { border: 2px solid var(--red); background: var(--card); color: var(--ink); opacity: 1; }
+.line.dropped .bubble { border: 2px dashed var(--red); background: var(--card); color: var(--soft); opacity: 1; }
+.line.failed :focus-visible, .line.dropped :focus-visible { outline-color: var(--ink); }
+.line.dropped .status { color: var(--red); font-size: .86rem; font-weight: 600; text-align: right; }
 
-.line.failed .bubble { border: 2px solid var(--red); background: var(--white); color: var(--ink); opacity: 1; }
+/* after her message, until Angatlo answers */
+.writing { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--soft); font-size: .86rem; }
+.writing-dots { display: flex; gap: 5px; padding: 13px 14px; border-radius: 4px 16px 16px; background: var(--card); box-shadow: var(--raised); }
+.writing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--green); animation: beat 1.2s ease-in-out infinite; }
+.writing-dots span:nth-child(2) { animation-delay: .2s; }
+.writing-dots span:nth-child(3) { animation-delay: .4s; }
+#loading { margin-top: 14px; }
 
-.line.dropped .bubble { border: 2px dashed var(--red); background: var(--white); color: var(--ink-soft); opacity: 1; }
+/* which sides of her pack to photograph */
+.views { display: flex; gap: 6px; margin-bottom: 14px; }
+.views p { flex: 0 1 112px; min-width: 0; padding: 10px 4px 7px; border-radius: 12px; background: var(--mango-wash); font-size: .86rem; font-weight: 600; text-align: center; }
+.views svg { display: block; height: 62px; margin: 0 auto 4px; }
 
-.line.dropped .status { color: var(--red); font-weight: 600; text-align: right; }
+/* ---------- her message box ---------- */
 
-/* ---------- her first screen ---------- */
+.dock { grid-area: dock; position: relative; border-top: 1px solid var(--line); background: var(--card); }
+[data-view="loading"] .dock { visibility: hidden; }
+.composer { width: min(100% - 2 * var(--inset), var(--thread)); margin: 0 auto; padding: 10px 0 max(12px, env(safe-area-inset-bottom)); }
+.surface { display: grid; gap: 8px; }
+.write { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 
-.welcome {
-  max-width: 560px;
-  margin: 0 auto 8px;
-  padding: 22px 16px 18px;
-  border: 1px solid var(--rule);
-  border-top: 4px solid var(--navy);
-  border-radius: var(--corner);
-  background: var(--white);
-  text-align: center;
-}
-
-.welcome-logo { width: 76px; height: 76px; border-radius: 18px; }
-
-.welcome h1 { margin: 12px 0 2px; color: var(--navy); font-size: 1.75rem; font-weight: 700; line-height: 1.25; }
-
-.tagline { max-width: 34ch; margin: 0 auto 18px; color: var(--ink-soft); font-size: 1rem; }
-
-/* the same words in each language, each kept whole, wrapping between them */
-.choose {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 2px 14px;
-  margin: 0 0 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
-.languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-
-/* each language a card with a saffron edge, its name in its own script */
-.language {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-height: 104px;
-  padding: 12px 14px;
-  border: 1px solid var(--edge);
-  border-left: 5px solid var(--saffron);
-  border-radius: var(--corner);
-  background: var(--white);
-  text-align: left;
-}
-
-.language:active { background: var(--navy-wash); }
-
-.language-name { color: var(--navy); font-size: 1.35rem; font-weight: 700; line-height: 1.3; }
-
-.language-first { color: var(--ink-soft); font-size: 0.88rem; }
-
-.privacy {
-  max-width: 46ch;
-  margin: 16px auto 0;
-  padding: 10px 12px;
-  border-left: 4px solid var(--navy);
-  border-radius: 0 6px 6px 0;
-  background: var(--navy-wash);
-  font-size: 0.84rem;
-  text-align: left;
-}
-
-/* ---------- the bottom: her tools and her words ---------- */
-
-.composer {
-  padding: 10px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom))
-    max(12px, env(safe-area-inset-left));
-  border-top: 1px solid var(--rule);
-  background: var(--white);
-  box-shadow: 0 -2px 8px rgba(11, 42, 91, 0.06);
-}
-
-.composer > * { max-width: var(--column); margin-right: auto; margin-left: auto; }
-
-.notice {
-  margin-top: 0;
-  margin-bottom: 8px;
-  padding: 8px 12px;
-  border-left: 4px solid var(--red);
-  border-radius: 0 6px 6px 0;
-  background: var(--red-wash);
-  color: #7a1a12;
-  font-size: 0.9rem;
-}
-
-.tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
-
-.tool {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 66px;
-  padding: 8px 4px;
-  border: 1px solid var(--edge);
-  border-radius: var(--corner);
-  background: var(--white);
-  color: var(--navy);
-  font-size: 0.86rem;
-  font-weight: 600;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
-
-.tool:active { background: var(--navy-wash); }
-
-.tool-speak { border-color: var(--navy); background: var(--navy); color: var(--white); }
-
-.tool-speak:active { background: var(--navy-2); }
-
-.write { position: relative; display: flex; align-items: flex-end; gap: 8px; }
-
-.write textarea {
-  flex: 1;
-  min-height: var(--tap);
-  max-height: 9rem;
-  padding: 10px 14px;
-  border: 1px solid var(--field);
-  border-radius: var(--corner);
-  background: var(--white);
+#text {
+  width: 100%;
+  min-height: 50px;
+  max-height: min(7.8em, 23vh);
+  margin: 0;
+  padding: 11px 14px;
+  border: 1.5px solid var(--edge);
+  border-radius: 14px;
+  background: var(--card);
+  font-size: 1rem;
+  line-height: 1.6;
   resize: none;
   field-sizing: content;
+  scrollbar-width: thin;
 }
 
-.write textarea::placeholder { color: #69778b; opacity: 1; }
+#text:focus-visible { border-color: var(--green); outline: 3px solid rgb(21 94 59 / 22%); outline-offset: 0; }
+#text::placeholder { color: var(--hint); opacity: 1; }
+.counter { grid-column: 1 / -1; grid-row: 2; color: var(--soft); font-size: .8rem; }
+.send { width: 50px; min-height: 50px; padding: 0; border-radius: 14px; background: var(--green); color: var(--card); }
+.send:disabled { background: #dfe9e2; color: #5d7166; }
+.send path + path { stroke: var(--green); }
+.send:disabled path + path { stroke: #dfe9e2; }
+.tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tool { padding: 6px 8px; background: var(--wash); color: var(--deep); }
+.tool-speak { background: var(--green); color: var(--card); }
+.ask-photo #camera { background: var(--mango); color: var(--ink); }
+.ask-photo .tool-speak { background: var(--wash); color: var(--deep); }
 
-.write textarea:focus {
-  border-color: var(--navy);
-  outline: 3px solid var(--navy);
-  outline-offset: 2px;
-  box-shadow: inset 0 0 0 1px var(--navy);
-}
-
-.counter { position: absolute; top: -22px; right: 60px; color: var(--ink-soft); font-size: 0.8rem; }
-
-.send {
-  display: grid;
-  flex: none;
-  place-items: center;
+#latest {
+  position: absolute;
+  top: -58px;
+  left: calc(50% - var(--tap) / 2);
   width: var(--tap);
-  height: var(--tap);
-  border: 1px solid transparent;
-  border-radius: var(--corner);
-  background: var(--navy);
-  color: var(--white);
+  padding: 0;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--green);
+  box-shadow: 0 3px 12px rgb(15 61 40 / 26%);
 }
 
-.recording { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.notice { margin-bottom: 10px; padding: 9px 14px; border-radius: 12px; background: var(--red-wash); color: var(--red); font-size: .92rem; font-weight: 600; }
 
-.recording-now {
-  display: flex;
-  flex: 1 1 100%;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--red);
-  font-weight: 600;
-}
-
-.recording-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--red); animation: beat 1.2s ease-in-out infinite; }
-
-@keyframes beat { 50% { opacity: 0.25; } }
-
-.stop {
-  flex: 2;
-  min-height: 56px;
-  border: 1px solid transparent;
-  border-radius: var(--corner);
-  background: var(--red);
-  color: var(--white);
-  font-weight: 700;
-}
-
-.cancel {
-  flex: 1;
-  min-height: 56px;
-  border: 1px solid var(--edge);
-  border-radius: var(--corner);
-  background: var(--white);
-  font-weight: 600;
-}
-
+.recording { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.recording-now { display: flex; flex-wrap: wrap; align-items: center; grid-column: 1 / -1; gap: 4px 10px; min-height: 50px; padding: 6px 14px; border-radius: 14px; background: var(--red-wash); color: var(--red); font-weight: 700; }
+.recording-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--red); animation: beat 1.2s ease-in-out infinite; }
+.timer { margin-left: auto; font-variant-numeric: tabular-nums; }
+#levels { width: clamp(48px, 18vw, 96px); height: 26px; }
+.stop { background: var(--green); color: var(--card); font-weight: 700; }
+.cancel { border-color: var(--edge); }
 .file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
-/* ---------- the menu ---------- */
+/* ---------- motion: short, and only to show what has changed ---------- */
 
-/* scrolls, as a phone turned sideways shows only part of it; the rounded corners still clip */
-.menu {
-  width: min(92vw, 420px);
-  padding: 0 0 20px;
-  overflow: auto;
-  border: 0;
-  border-radius: 10px;
-  background: var(--white);
-  color: var(--ink);
-  box-shadow: 0 12px 32px rgba(11, 42, 91, 0.3);
-}
-
-.menu::backdrop { background: rgba(11, 42, 91, 0.55); }
-
-.menu h2 {
-  margin: 0 0 16px;
-  padding: 14px 20px 12px;
-  border-bottom: 4px solid var(--saffron);
-  background: var(--navy);
-  color: var(--white);
-  font-size: 1.15rem;
-}
-
-.menu h3 { margin: 18px 20px 8px; color: var(--ink-soft); font-size: 0.9rem; font-weight: 600; }
-
-.menu-list { display: flex; flex-direction: column; gap: 8px; margin: 0 20px; }
-
-.menu-list button {
-  min-height: 52px;
-  padding: 10px 16px;
-  border: 1px solid var(--edge);
-  border-radius: var(--corner);
-  background: var(--white);
-  color: var(--navy);
-  font-weight: 600;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-.menu-list .danger { border-color: #e2a39b; background: var(--red-wash); color: var(--red); }
-
-.menu-languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 20px; }
-
-.menu-languages button {
-  min-height: var(--tap);
-  border: 1px solid var(--edge);
-  border-radius: var(--corner);
-  background: var(--white);
-  color: var(--navy);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.menu-languages button[aria-pressed="true"] { border-color: var(--navy); background: var(--navy); color: var(--white); }
-
-.menu-close {
-  display: block;
-  width: calc(100% - 40px);
-  min-height: var(--tap);
-  margin: 18px 20px 0;
-  border: 1px solid transparent;
-  border-radius: var(--corner);
-  background: var(--navy);
-  color: var(--white);
-  font-weight: 600;
-}
-
-/* ---------- with a mouse ---------- */
-
-@media (hover: hover) {
-  .bar-button:hover { background: rgba(255, 255, 255, 0.12); }
-  .chip:hover:not(:disabled), .tool:hover, .menu-list button:hover, .menu-languages button:hover {
-    background: var(--navy-wash);
-  }
-  .tool-speak:hover, .send:hover, .download:hover, .menu-close:hover,
-  .menu-languages button[aria-pressed="true"]:hover { background: var(--navy-2); }
-  .language:hover { border-color: var(--navy); border-left-color: var(--saffron); background: #f6f8fc; }
-  .menu-list .danger:hover { background: #fbdcd9; }
-}
-
-/* ---------- a laptop screen ---------- */
-
-@media (min-width: 760px) {
-  :root { font-size: 16px; }
-  .welcome { max-width: var(--column); padding: 28px 32px 24px; }
-  .languages { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-
-/* The code that opens the chat on a phone (webchat.py draws it at a public address only): on a screen wide enough
-   to keep it beside the chat and her first screen, never on a phone's. */
-.scan { display: none; }
-
-@media (min-width: 1280px) and (min-height: 560px) {
-  .scan {
-    position: fixed;
-    top: 50%;
-    right: 24px;
-    display: block;
-    width: 224px;
-    padding: 0 16px 12px;
-    border: 1px solid var(--rule);
-    border-top: 4px solid var(--navy);
-    border-radius: var(--corner);
-    background: var(--white);
-    box-shadow: 0 8px 24px rgba(11, 42, 91, 0.14);
-    text-align: center;
-    transform: translateY(-50%);
-  }
-}
-
-.scan h2 { margin: 12px 0 10px; color: var(--navy); font-size: 1rem; line-height: 1.3; }
-
-.scan-code svg { display: block; width: 100%; height: auto; shape-rendering: crispEdges; }
-
-.scan-host { margin: 10px 0 0; color: var(--ink-soft); font-size: 0.8rem; line-height: 1.3; overflow-wrap: anywhere; }
+@keyframes beat { 50% { opacity: .25; } }
+@keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+@keyframes fill-step { from { transform: scaleX(.1); } }
+#log .line-angatlo, #log .line-helper, .outbox .line, .views, #latest { animation: arrive .24s var(--ease); }
 
 @media (prefers-reduced-motion: reduce) {
-  .recording-dot { animation: none; }
+  *, *::before, *::after, *::backdrop { animation: none !important; transition: none !important; }
 }
 
-/* ---------- a contrast theme (Windows): the system picks the colours, so a state shown only by a fill gets the
-   system's highlight, and the lines between steps stay ---------- */
+@media (hover: hover) {
+  .nav-link:hover, .icon-only:hover, .bar-button:hover, .chip:enabled:hover, #latest:hover, .cancel:hover { background-color: var(--wash); }
+  .chip-yes:enabled:hover, .ask-photo #camera:hover { background-color: #e5950f; }
+  .tool:hover, .ask-photo .tool-speak:hover { background: #cfe5d7; }
+  .tool-speak:hover, .send:enabled:hover, .stop:hover, .download:hover { background-color: var(--deep); }
+}
+
+/* ---------- small phones, and phones on their side ---------- */
+
+/* The top keeps its height: the step's name is on the bar below it, and a lost connection takes the place of the
+   name. */
+@media (max-width: 560px) {
+  .nav-link span, .status-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .bar-name:has(.offline) strong { display: none; }
+}
+
+@media (max-width: 340px) {
+  #help-open { display: none; } /* it is in the menu too */
+}
+
+@media (max-width: 374px) {
+  :root { --inset: 10px; }
+  .bar-logo { width: 36px; height: 36px; }
+  .bar-name strong { font-size: 1.2rem; }
+  .bar-button { gap: 5px; padding-inline: 9px; }
+  .step { font-size: .74rem; }
+  .tool { flex-direction: column; gap: 2px; font-size: .84rem; }
+  .chip { padding-inline: 14px; }
+  .chip.chosen { padding-inline: 6px; }
+  .chip-yes { min-width: 0; }
+}
+
+@media (max-height: 520px) {
+  .bar { padding-block: max(4px, env(safe-area-inset-top)) 4px; }
+  .steps { padding-block: 0 5px; }
+  .step-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .composer { padding-block: 5px max(5px, env(safe-area-inset-bottom)); }
+}
 
 @media (forced-colors: active) {
-  .step + .step::before { forced-color-adjust: none; background: GrayText; }
-  .step.done + .step::before { background: CanvasText; }
-  .step[aria-current="step"] .step-number,
-  .menu-languages button[aria-pressed="true"],
-  .menu-languages button[aria-pressed="true"]:hover {
-    forced-color-adjust: none;
-    border-color: Highlight;
-    background: Highlight;
-    color: HighlightText;
-    box-shadow: none;
-  }
-  .recording-dot { forced-color-adjust: none; }
+  .step::before { background: GrayText; forced-color-adjust: none; }
+  .step.done::before { background: CanvasText; }
+  .step[aria-current="step"]::before { background: Highlight; }
+  .count, .views p { border: 1px solid CanvasText; }
+  .chip-yes:enabled, .chip.chosen:disabled, .tool-speak { border-color: Highlight; background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .recording-dot, .writing-dots span { background: CanvasText; forced-color-adjust: none; }
 }

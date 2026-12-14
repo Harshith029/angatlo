@@ -36,7 +36,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
-from angatlo.agent.planner import batch_of, readback_tag
+from angatlo.agent.planner import batch_of, readback_tag, submit_key
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.models import LabelReading
@@ -460,6 +460,24 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     assert any(isinstance(c, RenderLabel) for c in commands)
 
 
+def test_a_maker_with_no_fssai_registration_is_told_what_to_do_next_and_a_helper_is_asked():
+    """BUG-16: "I do not have one" was misheard until a helper was asked about "your last answer"."""
+    case = read_and_categorised()
+    assert case.pending == "q_fssai"
+    case, commands = run(case, TextIn(text="I do not have one", answer="none"))
+    assert case.stage == Stage.WAITING and "register_fssai" in case.open_handoffs
+    assert said(commands)[0] == "register_fssai_steps"
+    assert any(isinstance(c, OpenHandoff) and c.kind == "register_fssai" for c in commands)
+    text = MESSAGES["register_fssai_steps"]
+    assert "FoSCoS" in text and "1.5 crore" in text and "I do not apply" in text
+
+
+def test_a_number_the_check_says_is_not_registered_gets_the_same_next_steps():
+    case, _ = _through_label_questions()
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_checked": "20123456789012", "fssai_verified": "no"}))
+    assert said(commands)[0] == "register_fssai_steps"
+
+
 def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_closes():
     """Live run, 4 Dec: she said she has a lab report, so a helper took over the nutrition values. When the FSSAI
     check closed first, she was asked about the lab report again."""
@@ -494,6 +512,19 @@ def test_label_approval_is_tied_to_the_label_version():
     assert said(commands) == ["label_ready"]
 
 
+def test_a_label_that_failed_to_render_is_made_again_and_never_offered_for_approval():
+    """BUG-01: the hash is kept before rendering, so a helper closing render_failed took it for a made label."""
+    case, _ = _through_label_questions()
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
+    case, _ = run(case, RenderFailed("browser crashed"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("render_failed", {}))
+    assert case.stage == Stage.RENDERING
+    assert any(isinstance(c, RenderLabel) for c in commands)
+    assert "label_ready" not in said(commands)
+    assert case.label_png is None and case.label_pdf is None
+
+
 def test_spoken_yes_at_a_gate_only_repeats_the_buttons():
     case, _ = _rendered()
     case, commands = run(case, TextIn(text="haan", answer="yes"))
@@ -513,11 +544,98 @@ def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_lif
         RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")]
 
 
+def _through_dates(packed, days):
+    yes = ButtonIn("RB:yes")
+    return run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+               ButtonIn("A:q_batch:new"), answer(packed), yes, ButtonIn("A:q_shelf_basis:own_trial"),
+               answer(days), yes)
+
+
+@pytest.mark.parametrize("packed, days, said_message", [
+    ("2026-01-01", "120", "dates_expired"),  # use-by 1 May 2026, long gone on 3 Dec 2026
+    ("2026-11-30", "2", "dates_expired"),  # use-by 2 Dec 2026, a day ago
+])
+def test_dates_that_make_an_expired_or_unpacked_batch_are_asked_again_not_labelled(packed, days, said_message):
+    """BUG-07: these went all the way to a submitted listing."""
+    case, commands = _through_dates(packed, days)
+    assert said_message in said(commands)
+    assert case.stage == Stage.ASKING and case.pending == "q_packing_date"
+    assert case.fact("packing_date") is None and case.fact("shelf_life_days") is None
+
+
+def test_her_shelf_life_is_asked_again_even_when_the_pack_prints_a_use_by_date():
+    """Code review of #14, 14 Dec: the use-by date on her old pack filled the gap, so her shelf life was never asked
+    again, and the batch on her new label was already past that date."""
+    printed = replace(SAMBAR, mfg_or_pack_date="", use_by_or_expiry="Use by: 30/11/2026")
+    yes = ButtonIn("RB:yes")
+    case, _ = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(printed),
+                  ButtonIn("A:q_category:spice_mix"), answer("20123456789012"), yes, answer("9876543210"), yes,
+                  ButtonIn("A:q_batch:new"), answer("2026-12-01"), yes, ButtonIn("A:q_shelf_basis:own_trial"))
+    case, commands = run(case, answer("1"), yes)  # use-by 2 Dec 2026, a day ago
+    assert "dates_expired" in said(commands) and case.pending == "q_packing_date"
+    case, _ = run(case, answer("2026-11-29"), yes)
+    assert case.pending == "q_shelf_days"
+
+
+def test_a_packing_date_after_today_is_asked_again_at_once():
+    yes = ButtonIn("RB:yes")
+    case, commands = run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+                         ButtonIn("A:q_batch:new"), answer("2026-12-04"), yes)  # a plan, not a batch
+    assert "dates_in_future" in said(commands)
+    assert case.pending == "q_packing_date" and case.fact("packing_date") is None
+
+
+def test_a_batch_whose_dates_went_bad_before_she_approves_is_not_approved():
+    case, commands = _rendered()
+    stale = with_fact(case, "packing_date", "2026-01-01", Source.HELPER)
+    after, commands = run(stale, ButtonIn(last_buttons(commands)[0]))
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert after.pending == "q_packing_date" and "dates_expired" in said(commands)
+
+
 def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
     """Dates printed on her own pack are kept as printed, never parsed, so they give no dates to keep."""
     case, commands = _rendered()
     _, commands = run(without_facts(case, ("packing_date",)), ButtonIn(last_buttons(commands)[0]))
     assert not any(isinstance(c, RecordBatch) for c in commands)
+
+
+def test_her_packing_date_beside_a_use_by_date_printed_on_her_pack_keeps_her_batch():
+    """Review, 14 Dec: with only the use-by date printed she gives the packing date, and her batch was not recorded."""
+    case, _ = _rendered()
+    case = replace(without_facts(case, ("shelf_life_days",)),
+                   reading=replace(case.reading, use_by_or_expiry="Use by: 31/03/2027"))
+    assert batch_of(case) == RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")
+    month_only = replace(case, reading=replace(case.reading, use_by_or_expiry="Use by: 03/2027"))
+    assert batch_of(month_only) is None  # no day is invented
+
+
+def _approve_as_printed(packed_fact, packed, use_by):
+    """Her label, approved on 3 Dec 2026, with these dates printed on her own pack and no shelf life from her."""
+    case, commands = _rendered()
+    case = without_facts(case, ("packing_date", "shelf_life_days"))
+    if packed_fact:
+        case = with_fact(case, "packing_date", packed_fact, Source.HELPER)
+    case = replace(case, reading=replace(case.reading, mfg_or_pack_date=packed, use_by_or_expiry=use_by))
+    return run(case, ButtonIn(last_buttons(commands)[0]))
+
+
+@pytest.mark.parametrize("packed_fact, packed, use_by", [
+    ("", "Pkd: 01/10/2026", "Use by: 01/11/2026"),  # both dates from her old pack, a month past
+    ("2026-12-01", "", "Use by: 02/12/2026"),  # her packing date beside her pack's use-by date, a day past
+])
+def test_a_label_that_would_print_a_past_use_by_date_is_not_approved(packed_fact, packed, use_by):
+    """CodeRabbit on #16: with no shelf life from her, the dates came from her pack and were never checked against
+    today, so a batch already past its use-by date was approved and kept."""
+    after, commands = _approve_as_printed(packed_fact, packed, use_by)
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert "dates_expired" in said(commands) and after.pending == "q_packing_date"
+
+
+def test_a_label_that_prints_a_use_by_date_still_ahead_is_approved_with_its_batch():
+    after, commands = _approve_as_printed("", "Pkd: 01/12/2026", "Use by: 31/03/2027")
+    assert "dates_expired" not in said(commands)
+    assert [c.packed_on for c in commands if isinstance(c, RecordBatch)] == ["2026-12-01"]
 
 
 @pytest.mark.parametrize("days", ["²", "3²"])
@@ -533,6 +651,31 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     case, commands = confirmed(case, "70")
     assert "price_below_floor" in said(commands)
     assert case.pending == "q_selling_price"
+
+
+@pytest.mark.parametrize("price", ["85", "150"])
+def test_an_mrp_below_the_lowest_safe_price_is_asked_again_instead_of_going_round_in_circles(price):
+    """14 Dec: at a cost of Rs 100 and an MRP of Rs 90, "choose a higher price" and "give Rs 90 or less" took turns,
+    and no price she could give was accepted."""
+    case, _ = _approved_label()
+    approved = case.label_hash
+    case, _ = confirmed(case, "100")
+    case, commands = confirmed(case, price)
+    assert said(commands)[-2:] == ["mrp_below_floor", "ask_mrp"] and case.pending == "q_mrp"
+    case, commands = confirmed(case, "150")
+    assert case.label_hash != approved and any(isinstance(c, RenderLabel) for c in commands)  # a new label to approve
+
+
+def test_a_selling_price_above_the_mrp_on_her_label_is_flagged_at_once():
+    """BUG-17: the price went on to a listing that a seller app would refuse, or sold above the printed MRP."""
+    case, _ = _approved_label()
+    mrp = Decimal(re.search(r"\d+(?:\.\d+)?", merge(case).mrp_text).group(0))
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, str(mrp + 10))
+    assert "price_above_mrp" in said(commands) and case.pending == "q_selling_price"
+    assert case.fact("selling_price") is None
+    case, commands = confirmed(case, str(mrp))  # the MRP itself is allowed
+    assert case.stage == Stage.PRICE_REVIEW
 
 
 def _listing_being_saved():
@@ -553,6 +696,53 @@ def _listing_being_saved():
     case, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert any(isinstance(c, SubmitListing) for c in commands)
     return case
+
+
+def test_the_final_approval_shows_her_the_whole_listing():
+    """BUG-14: she was asked to submit a listing she had not seen."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85.5")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn("A:q_other_states:no"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:no"))
+    case, commands = run(case, Validated())
+    review = next(c for c in commands if c.__class__ is Say and c.message == "listing_passes")
+    assert MESSAGES["listing_passes"].format(**review.params) == (  # read as she reads it
+        "Your listing passes ONDC's checks. Please read it once more: Sambar Podi, 200 g. MRP Rs 90.00, your price "
+        "Rs 85.50. FSSAI number 20123456789012. Batch number SP-261203-1530. It can reach buyers in your own state. "
+        "Shall I submit it as a test listing? It will not go live on ONDC yet.")
+
+
+@pytest.mark.parametrize("other_states, expected", [("no", "state"), ("yes", "india")])
+def test_gst_registration_never_widens_the_area_she_chose(other_states, expected):
+    """BUG-12: "no other states" plus "I have GST" gave a listing for all of India."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn(f"A:q_other_states:{other_states}"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:yes"))
+    assert case.fact("radius") == expected
+    listing = next(c for c in commands if isinstance(c, ValidateListing)).listing
+    assert listing["radius"] == expected
+
+
+def test_a_failed_submission_is_tried_again_with_the_same_key_once_the_helper_is_done():
+    """BUG-05: after the helper closed the task she was told "submitting" and nothing was ever sent."""
+    case = _listing_being_saved()
+    first_key = submit_key(case)
+    case, commands = run(case, SubmitFailed("503"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("listing_error", {}))
+    again = [c for c in commands if isinstance(c, SubmitListing)]
+    assert len(again) == 1 and again[0].idempotency_key == first_key and case.stage == Stage.SUBMITTING
+    case, commands = run(case, TextIn(text="/start", intent=Intent.START))  # a stuck case sends it again
+    assert any(isinstance(c, SubmitListing) for c in commands)
+    case, commands = run(case, Submitted("SANDBOX-1"))
+    assert case.stage == Stage.SUBMITTED
 
 
 def test_full_spice_journey_ends_submitted_in_test_mode():
@@ -808,3 +998,44 @@ def test_a_word_sent_along_with_her_photos_gets_no_reminder():
 def test_a_word_before_any_photo_gets_the_reminder():
     _, commands = run(consented(), TextIn(text="what now"))
     assert said(commands) == ["ask_photos"]
+
+
+def _where(address, sales="2500000", registered="no"):
+    from angatlo.agent.planner import _where_to_sell
+    case = with_fact(with_fact(with_fact(with_fact(read_and_categorised(), "annual_sales", sales, Source.MAKER),
+                                         "sells_other_states", "no", Source.MAKER),
+                               "gst_registered", registered, Source.MAKER),
+                     "maker_address", address, Source.MAKER)
+    return _where_to_sell(case)
+
+
+def test_her_state_is_read_from_her_address_and_a_lower_limit_state_needs_registration_at_rs_25_lakh():
+    case, said_now = _where("7 Main Road, Hyderabad, Telangana 500001")
+    assert [s.message for s in said_now] == ["radius_over_threshold"]
+
+
+@pytest.mark.parametrize("sales, message", [("1000000", "radius_pan_enrolment"), ("1200000", "radius_over_threshold")])
+def test_a_state_with_the_rs_10_lakh_limit_is_held_to_it(sales, message):
+    _, said_now = _where("12 Circular Road, Dimapur, Nagaland 797112", sales)
+    assert [s.message for s in said_now] == [message]
+
+
+@pytest.mark.parametrize("sales, unsure", [("1000000", []), ("1200000", ["gst_state_unknown"]),
+                                           ("2500000", ["gst_state_unknown"]), ("4000000", ["gst_state_unknown"])])
+def test_an_address_with_no_state_in_it_gets_a_note_about_the_lower_limit_states(sales, unsure):
+    """The note starts at the lowest limit, Rs 10 lakh, not at Rs 20 lakh."""
+    _, said_now = _where("7 Main Road, Hyderabad 500001", sales)
+    assert [s.message for s in said_now] == ["radius_pan_enrolment", *unsure]
+
+
+@pytest.mark.parametrize("sales, registered, message", [
+    ("2500000", "yes", "radius_registered_state"), ("5000000", "no", "radius_over_threshold")])
+def test_a_maker_whose_answer_a_lower_limit_cannot_change_gets_no_note_about_it(sales, registered, message):
+    """She has GST registration, or needs it in every State."""
+    _, said_now = _where("7 Main Road, Hyderabad 500001", sales, registered)
+    assert [s.message for s in said_now] == [message]
+
+
+def test_a_state_with_the_usual_limit_gets_no_note():
+    _, said_now = _where("4-12 Temple Street, Guntur, Andhra Pradesh 522002")
+    assert [s.message for s in said_now] == ["radius_pan_enrolment"]

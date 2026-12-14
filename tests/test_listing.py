@@ -34,3 +34,20 @@ def test_a_shop_in_a_state_india_post_does_not_know_is_a_listing_problem_never_a
     checker = InHouseListingChecker(lambda maker: elsewhere, SEARCH, clock=lambda: NOW)
     assert checker.check(MAKER, {**SAMPLE_LISTING, "radius": "state"}) == ("state",)
     assert checker.check(MAKER, {**SAMPLE_LISTING, "radius": "india"}) == ()  # all of India needs no state
+
+
+def test_two_products_with_indian_script_names_get_their_own_ids():
+    """BUG-15: both became "200-g", and their seller codes "200G"."""
+    from angatlo.runtime.listing import catalogue_item
+    first = catalogue_item({**SAMPLE_LISTING, "name": "కారం పొడి 200 g", "common_name": "కారం పొడి"},
+                           replace(PROFILE, ean=""))
+    second = catalogue_item({**SAMPLE_LISTING, "name": "పసుపు 200 g", "common_name": "పసుపు"}, replace(PROFILE, ean=''))
+    assert first.item_id != second.item_id
+    assert first.item_id != "200-g" and second.item_id != "200-g"
+    assert first.code != second.code
+
+
+def test_an_english_name_keeps_its_plain_id():
+    from angatlo.runtime.listing import catalogue_item
+    assert catalogue_item({**SAMPLE_LISTING, "name": "Sambar Podi 200 g", "common_name": "Sambar Podi"},
+                          PROFILE).item_id == "sambar-podi-200-g"

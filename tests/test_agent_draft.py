@@ -3,10 +3,10 @@ from types import MappingProxyType
 
 import pytest
 
-from angatlo.agent.draft import contains_line, listing_facts, merge, product_of, quantity_only
+from angatlo.agent.draft import contains_line, listing_facts, merge, mrp_of, product_of, quantity_only
 from angatlo.agent.state import Case, Fact, Source
 from angatlo.models import Additive, LabelReading, Product, Status
-from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
+from angatlo.rules.allergens import ALLERGEN_WORDS, GLUTEN, declared_groups
 from angatlo.rules.label_rules import check_label
 
 PARTIAL = LabelReading(food_name_front="Sambar Podi", ingredients=("Coriander", "Red chilli", "Toor dal"),
@@ -172,3 +172,63 @@ def test_listing_facts_use_the_ondc_category_and_month_year():
     assert facts["mrp"] == "90"
     assert facts["price"] == "85"
     assert facts["additives"] == "NA"
+
+
+def test_the_contains_line_names_the_group_found_and_never_a_food_that_was_not_there():
+    """BUG-10: oats printed as "wheat (gluten)" and crab as "crustaceans (prawn)", claims no one had made."""
+    line = contains_line(frozenset({GLUTEN, "crustaceans"}))
+    assert "wheat" not in line and "prawn" not in line
+    assert "cereals containing gluten" in line and "crustaceans" in line
+    assert declared_groups(line) == frozenset({GLUTEN, "crustaceans"})
+
+
+# ---------- BUG-06: dates already printed on her pack count for her batch and her listing ----------
+
+PRINTED = replace(PARTIAL, batch="B-14", mfg_or_pack_date="Pkd: 01/12/2026", use_by_or_expiry="Use by: 31/03/2027")
+
+
+def test_a_full_printed_packing_date_gives_the_listing_its_month_and_the_batch_its_dates():
+    from angatlo.agent.planner import batch_of
+    case = case_with({"category": "pickle"}, PRINTED)
+    assert listing_facts(case)["month_year_of_packing"] == "12/2026"
+    kept = batch_of(case)
+    assert (kept.batch, kept.packed_on, kept.shelf_life_days) == ("B-14", "2026-12-01", 120)
+
+
+def test_a_month_only_printed_date_gives_the_listing_its_month_and_never_an_invented_day():
+    from angatlo.agent.planner import batch_of
+    case = case_with({"category": "pickle"}, replace(PRINTED, mfg_or_pack_date="Pkd 10/2026",
+                                                     use_by_or_expiry="Use by 04/2027"))
+    assert listing_facts(case)["month_year_of_packing"] == "10/2026"
+    assert batch_of(case) is None
+
+
+def test_the_date_she_gave_wins_over_the_printed_one():
+    case = case_with({"category": "pickle", "packing_date": "2026-11-05", "shelf_life_days": "60"}, PRINTED)
+    assert listing_facts(case)["month_year_of_packing"] == "11/2026"
+
+
+@pytest.mark.parametrize("printed, mrp", [
+    ("MRP ₹1,250/-", "1250"), ("MRP Rs. 1,00,000", "100000"), ("एमआरपी ₹१,२५०", "1250"), ("MRP Rs 90.50", "90.50"),
+    ("MRP Rs. 90/- (incl. of all taxes)", "90"),
+])
+def test_an_mrp_printed_with_commas_is_read_whole(printed, mrp):
+    """14 Dec: "MRP ₹1,250" was read as Rs 1, so every price she gave was "more than the MRP on your label"."""
+    assert mrp_of(Case(maker_id="m1", case_id="c1", reading=replace(PARTIAL, mrp_text=printed))) == mrp
+
+
+@pytest.mark.parametrize("printed", ["MRP Rs 2,50", "MRP ₹95.5.0"])
+def test_an_mrp_printed_in_part_is_not_read_as_a_smaller_price(printed):
+    """CodeRabbit on #16: "Rs 2,50" was read as Rs 2, and every price she gave was then "above the MRP"."""
+    assert mrp_of(Case(maker_id="m1", case_id="c1", reading=replace(PARTIAL, mrp_text=printed))) == ""
+
+
+@pytest.mark.parametrize("printed, batch", [
+    ("Batch No. B-14", "B-14"), ("B.No. 12", "12"), ("BATCH NO.: SP-1", "SP-1"), ("Lot number 7", "7"),
+    ("Batch: 7A", "7A"), ("Batch Code - X1", "X1"), ("B-14", "B-14"), ("Lot 5", "Lot 5"), ("BN22", "BN22"),
+    ("NO14", "NO14"),
+])
+def test_a_batch_heading_on_her_pack_is_not_printed_twice(printed, batch):
+    """Her label and the listing message write "Batch" themselves, so it read "Batch No.: Batch No. B-14"."""
+    case = Case(maker_id="m1", case_id="c1", reading=replace(PARTIAL, batch=printed))
+    assert merge(case).batch == batch

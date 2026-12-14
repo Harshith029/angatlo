@@ -98,4 +98,5 @@ LABEL_QUESTIONS = MappingProxyType({
 })
 
 PRICE_QUESTIONS = ("q_unit_cost", "q_selling_price")
+NO_FSSAI = "none"  # her answer to q_fssai when she has no FSSAI registration (BUG-16)
 RADIUS_QUESTIONS = ("q_annual_sales", "q_other_states", "q_gst_registered")

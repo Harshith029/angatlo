@@ -286,6 +286,13 @@ def test_tasks_done_outside_the_bot_only_need_marking_done(kind):
     assert read_form(form, {}, TODAY) == ({}, [])
 
 
+def test_the_task_for_a_label_that_was_not_sent_says_that_the_bot_sends_it():
+    """Code review of #14, 14 Dec: the helper was told to send the label, but closing the task makes it again and
+    sends it (tests/test_runtime.py), so she would get it twice."""
+    task = form_for("label_delivery", {}).task
+    assert "Mark this done" in task and "makes her label again and sends it" in task and "Send it to her" not in task
+
+
 @pytest.mark.parametrize("typed", ["", "   ", "x" * 301, "bad\x00byte"])
 def test_empty_overlong_or_odd_text_is_refused_with_a_plain_message(typed):
     facts, problems = changed({**LINES, "food_name": typed})
@@ -307,3 +314,12 @@ def test_a_web_makers_task_says_to_write_to_her_as_she_has_no_number_to_call(kin
     assert "Call" not in web.task and '"Write to her" box' in web.task
     assert "Call" in whatsapp.task and "Write to her" not in whatsapp.task
     assert web.fields == whatsapp.fields  # only the words change, never what is saved
+
+
+@pytest.mark.parametrize("typed", ["no", "nahi"])
+def test_a_helper_who_types_no_for_her_fssai_number_saves_nothing(typed):
+    """CodeRabbit on #16: "no" was saved as her FSSAI number "none". Only her own answer opens the registration help."""
+    form = form_for("couldnt_understand", {"question": "q_fssai"})
+    field = form.fields[0]
+    facts, problems = read_form(form, {field.name: typed}, TODAY)
+    assert facts == {} and problems

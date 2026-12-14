@@ -113,9 +113,11 @@ def test_the_web_chat_guide_points_at_the_menu_not_at_whatsapps_commands():
     assert "Menu" in body and not re.search(r"/[a-z]+", body)
 
 
-def test_on_the_web_too_the_guide_ends_with_a_line_in_each_language_while_hers_is_not_known():
-    body = compose(Say(GUIDE), "", IdentityTranslator(), web=True).body
-    assert body.startswith(MESSAGES[GUIDE_WEB]) and body.endswith("\n".join(LANGUAGE_HINTS.values()))
+def test_on_the_web_the_guide_is_in_one_language_as_the_first_screen_names_the_others():
+    """The user, 14 Dec: three more scripts under an English message are noise to a reader of one. The page's
+    first screen lists every language (webchat_words.py), and the guide says she can answer in hers."""
+    assert compose(Say(GUIDE), "", IdentityTranslator(), web=True).body == MESSAGES[GUIDE_WEB]
+    assert "in your own language" in MESSAGES[GUIDE_WEB]
 
 
 def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
@@ -126,3 +128,36 @@ def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
 def test_other_messages_read_the_same_on_both_channels():
     say = Say("ask_fssai")
     assert compose(say, "en-IN", IdentityTranslator(), web=True) == compose(say, "en-IN", IdentityTranslator())
+
+
+@pytest.mark.parametrize("original, changed", [
+    ("Cost Rs 80, price Rs 95", "Cost Rs 95, price Rs 80"),  # BUG-18: swapped values
+    ("Rs 90", "Rs 90,000"),  # a value grown by a comma group
+    ("Rs 90", "Rs 90 and 7"),  # an extra number
+])
+def test_a_translation_that_swaps_grows_or_adds_numbers_is_never_kept(original, changed):
+    assert keeps_fixed(original, changed, strict=True) is False
+
+
+def test_numbers_in_the_same_order_are_kept():
+    assert keeps_fixed("Cost Rs 80, price Rs 95", "Cost 80 rupees, price 95 rupees", strict=True) is True
+
+
+def test_a_money_message_is_checked_strictly_and_others_keep_their_room_to_reorder():
+    from angatlo.runtime.compose import STRICT_MESSAGES
+    assert {"price_review", "price_below_floor", "price_above_mrp", "listing_passes", "readback"} <= STRICT_MESSAGES
+    assert keeps_fixed("Cost Rs 80, price Rs 95", "Cost Rs 95, price Rs 80") is True  # the loose check, as before
+
+
+def test_a_warning_that_names_the_mrp_and_the_floor_keeps_them_in_their_order():
+    """CodeRabbit on #16: a translation that swapped the floor and the MRP would pass the loose check."""
+    from angatlo.runtime.compose import STRICT_MESSAGES
+    assert "mrp_below_floor" in STRICT_MESSAGES
+    assert not keeps_fixed("floor Rs 120.00, MRP Rs 90.00", "MRP Rs 90.00, floor Rs 120.00", strict=True)
+
+
+@pytest.mark.parametrize("english, translated", [("Rs 1,000", "Rs 1.000"), ("Rs 85.50", "Rs 85,50")])
+def test_a_changed_mark_inside_an_amount_is_a_changed_amount(english, translated):
+    """CodeRabbit on #16: digit runs alone let "1,000" become "1.000"."""
+    assert not keeps_fixed(english, translated, strict=True)
+    assert keeps_fixed(english, english, strict=True)

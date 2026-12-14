@@ -8,7 +8,7 @@ A voice agent that takes a home food maker from the label she already prints to 
 
 ## What works today
 
-- **The web chat:** she opens a link, or scans the QR code a laptop shows, and taps her language. There is no login: a cookie on her phone keeps her chat. Above the chat she sees her four steps: label photos, questions, new label and sell online. **Delete my data** removes her case, her chat and her files (`webchat.py`, `adapters/webchat.py`, `templates/chat.html`). The page has the plain look of a public service, in Noto Sans for all four scripts (the font of UX4G, the government's design system), served by the bot itself (`static/chat.css`, `web_fonts.py`).
+- **The web chat:** she opens a link, or scans the QR code a laptop shows, and lands in a chat window: Angatlo's first message, a mango **Check my label** button and a three-picture example. She taps her language, or just types in it. The first screen is in English, Kannada, Telugu or Hindi, whichever her phone uses; seven more languages are one tap away. There is no login: a cookie on her phone keeps her chat. Above the chat she sees her four steps: label photos, questions, new label and sell online. **Delete my data** removes her case, her chat and her files (`webchat.py`, `adapters/webchat.py`, `templates/chat.html`). The page's pictures are drawn in it (`templates/chat_art.html`), and it uses Noto Sans, served by the bot itself (`static/chat.css`, `web_fonts.py`), so it asks no other site for anything.
 - **Voice and translation:** Sarvam hears her voice notes, and translates and speaks the bot's English replies in her language (`adapters/sarvam.py`). Fixed messages are translated and spoken once per language, then reused (`runtime/phrases.py`). The team reviews and corrects them with `cli/phrases.py`.
 - **The label reader:** Sarvam's Document AI reads her label photos (`adapters/label_reader_sarvam.py`), after a check that each photo is sharp and bright enough (`adapters/photo_check.py`). It was chosen in a bake-off on graded test labels (`cli/bakeoff.py`).
 - **Label rules:** 15 FSSAI label checks, each citing its regulation (`rules/`).
@@ -45,6 +45,23 @@ py -3.11 -m angatlo.app         # the bot, at http://127.0.0.1:8000
 In a second window, open the tunnel: `cloudflared tunnel --url http://127.0.0.1:8000`. Open the `https://….trycloudflare.com` address it prints on the laptop: the page shows a QR code that a maker scans with her phone. The helper console is at http://127.0.0.1:8001.
 
 If another program already uses port 8000, first run `$env:ANGATLO_PORT = "8010"`, and give the tunnel the same port.
+
+## Deploy on Render
+
+The web chat runs on Render's **free** plan from this repository's `Dockerfile` and `render.yaml` (a Blueprint). You open one link, paste one key and click Apply; nothing is built on your laptop.
+
+1. Open `https://dashboard.render.com/blueprint/new?repo=https://github.com/Harshith029/angatlo` and sign in.
+2. Give the Blueprint a name if it asks, and paste the Sarvam key into the `SARVAM_API_KEY` box. It is never stored in git.
+3. Click **Apply**. The first build takes several minutes. The chat is then at `https://angatlo.onrender.com` (Render adds a suffix if the name is taken; its own `RENDER_EXTERNAL_HOSTNAME` is served either way).
+4. To keep it awake, add the repository variable `ANGATLO_URL` (the address above) under Settings, Secrets and variables, Actions, Variables. `.github/workflows/keep-warm.yml` then asks for `/health` every 10 minutes until 31 Dec 2026.
+
+What a visitor will notice on the free plan:
+
+- **It sleeps** after 15 minutes without a visit, and waking takes about a minute, during which Render shows its own loading page. The keep-warm job makes this rare, not impossible.
+- **Its disk is wiped** at every restart, deploy and sleep. Chats, her case, her labels and the helper's notes are lost then; a visitor with an old cookie simply gets a fresh, empty chat.
+- **One small instance:** 0.1 CPU and 512 MB of memory, no scaling. The label is drawn by a light headless Chromium, one at a time.
+- **There is no café helper.** With `ANGATLO_DEMO_HELPER=on`, a stand-in closes the FSSAI check and a failed listing check a few seconds after they open, with a made-up shop in Mysuru (example.com email, no real phone number), and tells her "In this demo, the café helper's step is simulated." Every other kind of task waits for a person, and nobody is there: it is a demo, not a service.
+- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait. The count is in the database, so a restart starts it again.
 
 ## Commands
 

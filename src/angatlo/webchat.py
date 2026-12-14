@@ -76,6 +76,7 @@ from angatlo.adapters.label_reader_sarvam import ATTEMPTS as READ_JOBS
 from angatlo.adapters.sarvam import MAX_SPEECH_SECONDS, MAX_TRANSLATE_CHARACTERS
 from angatlo.adapters.webchat import BUTTONS, FILE, MEDIA_ID, TAP, TEXT, Line, UploadRefused, WebChat
 from angatlo.agent import progress
+from angatlo.client_address import forwarded_client
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, Taken, read_capped
 from angatlo.qr import qr_svg
@@ -88,7 +89,7 @@ from angatlo.runtime.spend import (
     TTS_PAISE_PER_1000_CHARACTERS,
 )
 from angatlo.web_fonts import WEB_FONTS, WOFF_TYPE
-from angatlo.webchat_words import NAMES, ORDER, WORDS
+from angatlo.webchat_words import NAMES, ORDER, OTHER_FIRST_MESSAGES, OTHER_LANGUAGES, WORDS, language_rows
 
 LOG = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -101,6 +102,7 @@ UPLOAD_HEADER = "x-angatlo-message"  # an upload's message id
 MAX_JSON_BYTES = 16_000  # her 1000 letters even when escaped (an emoji is 12 bytes), and the rest
 JSON_SECONDS = 20.0  # for a typed message or a tap, at most 16 KB, to come in whole
 MAX_BUTTON_ID, MAX_TITLE = 256, 100
+HEALTH_PATH = "/health"  # server.py; answered to any Host (_HostList)
 LOCAL_NAMES = ("127.0.0.1", "localhost")  # this laptop, over plain http
 DEFAULT_HOSTS = (*LOCAL_NAMES, "*.trycloudflare.com")  # and the quick tunnel's names, over https
 HOST_FORM = re.compile(r"[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*(?::[0-9]{1,5})?", re.IGNORECASE)  # a name, a port
@@ -113,9 +115,14 @@ LOGO = HERE / "whatsapp_assets" / "angatlo-logo.svg"  # Angatlo's one logo, as o
 # text/plain, and with nosniff a browser would then refuse to run it.
 PAGE_FILES = MappingProxyType({
     "chat.css": (HERE / "static" / "chat.css", "text/css; charset=utf-8"),
+    "welcome.css": (HERE / "static" / "welcome.css", "text/css; charset=utf-8"),
+    "sheets.css": (HERE / "static" / "sheets.css", "text/css; charset=utf-8"),
+    "chat-words.js": (HERE / "static" / "chat-words.js", "text/javascript; charset=utf-8"),
+    "chat-sheets.js": (HERE / "static" / "chat-sheets.js", "text/javascript; charset=utf-8"),
     "chat.js": (HERE / "static" / "chat.js", "text/javascript; charset=utf-8"),
     "angatlo-logo.svg": (LOGO, "image/svg+xml"),
-    **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script
+    "chat-pattern.svg": (HERE / "static" / "chat-pattern.svg", "image/svg+xml"),
+    **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script, and the headline's
 })
 RECORD_SECONDS = MAX_SPEECH_SECONDS - 2  # her page stops recording here, inside what speech to text takes
 POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; "
@@ -176,6 +183,7 @@ class WebChatSetup:
     hosts: tuple[str, ...] = DEFAULT_HOSTS  # the names the chat may be reached at; "*.name" for any under it
     limits: WebLimits = field(default_factory=WebLimits)
     clock: Callable[[], float] = time.monotonic
+    trust_forwarded: bool = False  # behind Render's proxies: her address from X-Forwarded-For (client_address.py)
 
 
 def maker_for(secret: str) -> str:
@@ -225,7 +233,7 @@ def voice_type(data: bytes) -> str:
 def add_web_chat(app: FastAPI, setup: WebChatSetup, admit: Admit) -> None:
     """The chat's routes and rules on the bot's server, in web mode (server.create_app)."""
     routes = _Routes(setup, admit)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(setup.hosts))
+    app.add_middleware(_HostList, allowed_hosts=list(setup.hosts))
     app.add_middleware(_WellFormedHost)  # added after the host check, so it runs before it
     app.add_middleware(_SafetyHeaders)  # added last, so it runs first: the host checks' refusals carry them too
     app.add_exception_handler(_Refused, _refusal)
@@ -394,14 +402,14 @@ class _Routes:
         """Her maker id and her network address, for a post from her own page within its address's limit."""
         _from_this_page(request)
         maker = _maker(request)
-        address = _address(request)
+        address = _address(request, self._setup.trust_forwarded)
         if not self._messages.allow(address):
             raise _Refused(429, "limited")
         return maker, address
 
     def _read(self, request: Request) -> None:
         """A read of her chat or her files, within its address's limit."""
-        if not self._reads.allow(_address(request)):
+        if not self._reads.allow(_address(request, self._setup.trust_forwarded)):
             raise _Refused(429, "limited")
 
     async def _upload_caller(self, request: Request) -> tuple[str, str, str]:
@@ -543,13 +551,14 @@ def _page_files() -> dict[str, _PageFile]:
 
 
 def _page_context(limits: WebLimits) -> dict[str, Any]:
-    """What her page is drawn from: the language buttons, each with its first message, and for its script the
-    page's words in every language and the limits it checks before sending."""
+    """What her page is drawn from: the languages she can pick, the page's English words, and for its script its
+    words in every language it is written in and the limits it checks before sending."""
     checks = {"text": limits.text_characters, "photo": limits.photo_bytes, "voice": limits.voice_bytes,
               "record_seconds": RECORD_SECONDS}
     data = {"words": {language: dict(words) for language, words in WORDS.items()}, "order": list(ORDER),
-            "names": dict(NAMES), "limits": checks}
-    return {"order": ORDER, "names": NAMES, "first_messages": FIRST_MESSAGES, "words": WORDS,
+            "limits": checks}
+    return {"languages": language_rows(NAMES, FIRST_MESSAGES),
+            "more_languages": language_rows(OTHER_LANGUAGES, OTHER_FIRST_MESSAGES),
             "english": WORDS["en-IN"], "limits": checks, "page_data": data}
 
 
@@ -594,6 +603,17 @@ class _Turns:
                 self._held[maker] = (lock, users - 1)
 
 
+class _HostList(TrustedHostMiddleware):
+    """The host check, except for /health: Render's health check may call it by any Host, and a refused check would
+    restart the service. /health answers {"status": "ok"} and nothing else, so any name may ask for it."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] == HEALTH_PATH:
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 class _WellFormedHost:
     """Refuses a Host header that is not plainly a name, with or without a port, before the host check reads it.
     That check reads only what comes before the first ":" and the name's end, so "x.trycloudflare.com:@evil.example"
@@ -603,7 +623,8 @@ class _WellFormedHost:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and not _well_formed(Headers(scope=scope).get("host", "")):
+        if (scope["type"] == "http" and scope["path"] != HEALTH_PATH
+                and not _well_formed(Headers(scope=scope).get("host", ""))):
             await PlainTextResponse("Invalid host header", status_code=400)(scope, receive, send)
             return
         await self._app(scope, receive, send)
@@ -675,13 +696,19 @@ def _maker(request: Request) -> str:
     return maker_for(secret)
 
 
-def _address(request: Request) -> str:
+def _address(request: Request, trust_forwarded: bool = False) -> str:
     """Her network address, for the limits: the tunnel's CF-Connecting-IP (Cloudflare sets it, and only this
-    laptop reaches the server otherwise), else the connection's own."""
+    laptop reaches the server otherwise), else the connection's own. Behind Render (`trust_forwarded`) a visitor
+    could write that header herself, so it is ignored: her address is read from the proxies' X-Forwarded-For."""
+    peer = request.client.host if request.client else "unknown"
+    if trust_forwarded:
+        given = forwarded_client(",".join(request.headers.getlist("x-forwarded-for")), peer)
+    else:
+        given = request.headers.get("cf-connecting-ip", "")
     try:
-        address = ipaddress.ip_address(request.headers.get("cf-connecting-ip", ""))
+        address = ipaddress.ip_address(given)
     except ValueError:
-        return request.client.host if request.client else "unknown"
+        return peer
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:  # an IPv4 address written the IPv6 way: itself, not a shared /64
             return str(address.ipv4_mapped)

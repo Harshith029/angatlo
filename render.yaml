@@ -1,0 +1,29 @@
+# Render Blueprint: Angatlo's web chat on the FREE plan (ADR 0005, README "Deploy on Render").
+# Fields checked against https://render.com/docs/blueprint-spec on 14 Dec 2026.
+services:
+  - type: web
+    name: angatlo # the address is https://angatlo.onrender.com, unless Render adds a suffix because the name is taken
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    branch: main
+    autoDeployTrigger: commit
+    healthCheckPath: /health
+    envVars:
+      - key: ANGATLO_CHANNEL
+        value: web
+      - key: ANGATLO_HOST
+        value: 0.0.0.0
+      - key: ANGATLO_BROWSER_CHANNEL
+        value: chromium
+      - key: ANGATLO_DEMO_HELPER
+        value: "on"
+      - key: ANGATLO_TRUST_FORWARDED # her address from Render's proxies, not from a header she can write
+        value: "on"
+      # The most the demo may spend on Sarvam in a day. The count is in the database, which the free plan wipes at every
+      # restart, so a restart starts it again. The team allows ₹100 a day: with 50, a day with one restart stays in it.
+      - key: SARVAM_DAILY_RUPEES
+        value: "50"
+      - key: SARVAM_API_KEY # Render asks for it when the Blueprint is applied; it is never in git
+        sync: false

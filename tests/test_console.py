@@ -15,7 +15,7 @@ from test_server import SETTINGS
 from test_sqlite_store import T0, raw_sql, sqlite_runtime, ticking
 
 from angatlo.agent.state import Case, Fact, Source, Stage
-from angatlo.console import MAX_FORM_BYTES, Console, ConsoleServer, create_console
+from angatlo.console import CHANGED, MAX_FORM_BYTES, Console, ConsoleServer, create_console
 from angatlo.runtime.costs import priced
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import TemporaryError
@@ -540,7 +540,7 @@ class Reopening:
         self.handoffs = handoffs
 
     def resolve_handoff(self, maker_id, kind, facts):
-        self.handoffs.open("c1", kind, {"errors": "seller_profile"})
+        self.handoffs.open("c1", kind, {"errors": "seller_profile"}, again=True)  # as the engine does
 
 
 def test_closing_a_task_leaves_open_the_new_one_her_case_opened_meanwhile(tmp_path):
@@ -589,6 +589,19 @@ def test_a_form_for_a_task_that_changed_is_refused(waiting):
     hidden = waiting.form(task_id) | {"case": "another-case"}
     page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     assert page.status_code == 409 and len(waiting.handoffs.waiting()) == 1
+
+
+def test_a_form_for_a_number_that_changed_after_the_page_opened_is_refused(waiting):
+    """The helper checked one number, but her task now asks about another under the same task number. The answer
+    must not be saved as the new number checked (CodeRabbit on #16); a fresh page closes it."""
+    task_id = waiting.open_task()
+    hidden = waiting.form(task_id)
+    waiting.handoffs.open(waiting.cases.load(MAKER).case_id, "verify_fssai", {"number": "22345678901234"})
+    assert [task.id for task in waiting.handoffs.waiting()] == [task_id]  # the same task, with new details
+    page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
+    assert page.status_code == 409 and CHANGED in page.text and len(waiting.handoffs.waiting()) == 1
+    assert waiting.close(task_id, {"fssai_verified": "yes"}).status_code == 303
+    assert task_id not in [task.id for task in waiting.handoffs.waiting()]  # her own number gets a check of its own
 
 
 class Bunching:
@@ -640,7 +653,7 @@ def test_an_out_of_date_task_never_answers_a_newer_one_of_its_kind(tmp_path):
         desk = Desk(database, runtime=recording)
         desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"listing_error"})), 0)
         desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
-        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # her case opened it again
+        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"}, again=True)  # while a close ran
         older, newer = (task.id for task in desk.handoffs.waiting())
         stale = desk.close(older, {})
         assert stale.headers["location"] == f"/?superseded={older}"

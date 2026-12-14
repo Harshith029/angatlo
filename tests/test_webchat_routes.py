@@ -40,7 +40,7 @@ from angatlo.webchat import (
     message_id,
     text_paise,
 )
-from angatlo.webchat_words import NAMES, ORDER, WORDS
+from angatlo.webchat_words import ENGLISH_NAMES, NAMES, ORDER, OTHER_FIRST_MESSAGES, OTHER_LANGUAGES, WORDS, html_lang
 
 SITE = "https://testserver"
 FROM_THE_PAGE = {"Origin": SITE, "Sec-Fetch-Site": "same-origin"}
@@ -177,6 +177,24 @@ def test_her_first_visit_gives_her_the_page_and_a_cookie_only_this_site_can_read
     assert all(flag in cookie for flag in ("httponly", "secure", "samesite=lax", "path=/", "max-age=2592000"))
     assert "domain" not in cookie  # a __Host- cookie belongs to this host alone
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", secret_in(reply))
+
+
+def test_her_first_screen_asks_in_one_language_and_names_each_language_once_beside_its_english_name(chat):
+    """The user, 14 Dec: a first screen that says the same thing in four scripts is noise to a reader of one."""
+    page = Site(chat).client.get("/").text.split('<dialog id="menu"')[0]  # the menu changes the page's language later
+    for language in ORDER:
+        assert page.count(WORDS[language]["pick"]) == (1 if language == "en-IN" else 0)
+    for language, name in {**NAMES, **OTHER_LANGUAGES}.items():
+        assert page.count(f'<span class="language-name" lang="{html_lang(language)}">{name}</span>') == 1
+        assert language == "en-IN" or page.count(f'lang="en">{ENGLISH_NAMES[language]}</span>') == 1
+
+
+def test_her_first_screen_offers_the_other_languages_behind_one_row_each_with_its_own_first_message(chat):
+    page = Site(chat).client.get("/").text
+    sheet = page[page.index('<dialog id="more"'):page.index('<dialog id="menu"')]
+    assert WORDS["en-IN"]["more_languages"] in page and WORDS["en-IN"]["any_language"] in page
+    assert all(f'data-first="{words}"' in sheet for words in OTHER_FIRST_MESSAGES.values())
+    assert not any(name in page.replace(sheet, "") for name in OTHER_LANGUAGES.values())
 
 
 def test_her_cookie_is_kept_and_renewed_at_each_visit_and_a_broken_one_is_replaced(chat):
@@ -905,7 +923,7 @@ def test_her_page_offers_the_four_languages_each_with_its_first_message(chat):
         assert NAMES[language] in page and FIRST_MESSAGES[language] in page
     data = page_data(page)
     assert data["words"] == {language: dict(words) for language, words in WORDS.items()}
-    assert (data["order"], data["names"]) == (list(ORDER), dict(NAMES))
+    assert data["order"] == list(ORDER)
     assert data["limits"] == {"text": 1000, "photo": 5 * 1024**2, "voice": 2 * 1024**2, "record_seconds": 28}
 
 
@@ -929,16 +947,22 @@ def test_on_this_laptop_her_page_shows_no_code_as_a_phone_cannot_open_that_addre
 
 
 def test_her_page_runs_no_inline_code_and_loads_nothing_from_elsewhere(chat):
-    """The Content-Security-Policy would block either; this keeps the page from depending on them."""
+    """The Content-Security-Policy would block either; this keeps the page from depending on them. Its pictures
+    are drawn in the page, so some links lead to a drawing on the page itself."""
     page = Site(chat).client.get("/").text
     assert not re.search(r"<style|\sstyle=|\son[a-z]+=|javascript:", page, re.I)
     scripts = re.findall(r"<script([^>]*)>", page)
     assert scripts and all('src="/static/' in found or 'type="application/json"' in found for found in scripts)
-    assert all(url.startswith("/static/") for url in re.findall(r'(?:src|href)="([^"]*)"', page))
+    assert all(url.startswith(("/static/", "#")) for url in re.findall(r'(?:src|href)="([^"]*)"', page))
+    assert set(re.findall(r'href="#([^"]*)"', page)) <= set(re.findall(r'\sid="([^"]*)"', page))
 
 
 @pytest.mark.parametrize("name, kind", [("chat.js", "text/javascript"), ("chat.css", "text/css"),
+                                        ("chat-words.js", "text/javascript"), ("welcome.css", "text/css"),
+                                        ("chat-sheets.js", "text/javascript"),
+                                        ("sheets.css", "text/css"),
                                         ("angatlo-logo.svg", "image/svg+xml"),
+                                        ("chat-pattern.svg", "image/svg+xml"),
                                         *[(font.file, "font/woff") for font in WEB_FONTS]])
 def test_the_pages_files_come_with_their_types_and_are_checked_before_reuse(chat, name, kind):
     """The types are the server's own, never the laptop's registry, which can call a script text/plain: with
@@ -957,7 +981,7 @@ def test_every_file_her_page_needs_ships_with_the_package():
     settings = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf-8"))
     patterns = settings["tool"]["setuptools"]["package-data"]["angatlo"]
     package = Path(webchat.__file__).parent
-    needed = [path for path, _kind in PAGE_FILES.values()] + [webchat.TEMPLATES / "chat.html"]
+    needed = [path for path, _kind in PAGE_FILES.values()] + sorted(webchat.TEMPLATES.glob("chat*.html"))
     unshipped = [path.relative_to(package).as_posix() for path in needed
                  if not any(fnmatch.fnmatch(path.relative_to(package).as_posix(), pattern) for pattern in patterns)]
     assert unshipped == []
