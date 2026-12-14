@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 from angatlo.agent.events import Intent
 from angatlo.agent.questions import NO_FSSAI, Kind, Question
+from angatlo.rules.plain_numbers import plain
 from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 # Zero of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam digits.
@@ -59,8 +60,7 @@ MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_00
                                 "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})
 AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(lakhs?|lac|crores?|thousand|hazaa?r|k\b)?")
 SPOKEN_JOIN = re.compile(r"[\s,]*(?:and\s+)?")
-RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to|or)\s*(\d+(?:\.\d+)?)")
-DIGIT_COMMA =re.compile(r"(?<=\d),(?=\d)")
+RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|to|or)\s*(\d+(?:\.\d+)?)")
 DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
 YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -75,6 +75,8 @@ MAX_SHELF_DAYS = 3650  # ten years is a mishearing for food from a home kitchen
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 GLUED_UNIT = re.compile(r"(\d)(?=[^\d\s.,])")  # "12months" is read as "12 months"
 FSSAI_DIGITS = 14
+# "no" is also short for "number" ("my FSSAI no is on the pack"), and "na" is Telugu for "my".
+NO_OR_ANOTHER_WORD = frozenset({"no", "na", "ना"})
 NO_FSSAI_PHRASES = ("don't have", "dont have", "do not have", "not have", "not yet", "no licence", "no license")
 INDIA_CODE = "91"
 MOBILE_FIRST_DIGITS = "6789"
@@ -146,13 +148,13 @@ def _spoken_in_parts(text: str, parts: list[re.Match[str]]) -> bool:
 def _amount(clean: str) -> str | None:
     """One amount, or the parts of a spoken one added up ("2 lakh 50 thousand" is 250000). A sign, a range, a sum
     or two unrelated numbers is asked again: reading only the first would change her amount (BUG-09)."""
-    text = DIGIT_COMMA.sub("", clean)
+    text = plain(clean)
     parts = list(AMOUNT.finditer(text))
     if not parts:
         return None
     if len(parts) > 1 and not _spoken_in_parts(text, parts):
         return None
-    if text[:parts[0].start()].rstrip().endswith(("-", "–", "+")):
+    if text[:parts[0].start()].strip() in ("-", "+"):  # "-120"; after a word it only stands between: "MRP - 120"
         return None
     try:
         value = sum(Decimal(part.group(1)) * MULTIPLIERS.get(part.group(2) or "", 1) for part in parts)
@@ -166,7 +168,7 @@ def _amount(clean: str) -> str | None:
 def _days(clean: str) -> str | None:
     """A shelf life in days. A week counts 7, a month 30 and a year 365, and the read-back shows her the
     days. Two kinds of unit ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
-    spaced = GLUED_UNIT.sub(r"\1 ", DIGIT_COMMA.sub("", clean))
+    spaced = GLUED_UNIT.sub(r"\1 ", plain(clean))
     words = set(_tokens(spaced))
     units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
     numbers = NUMBER.findall(spaced)
@@ -237,9 +239,10 @@ def _has_no_fssai(clean: str) -> bool:
     """She says she has no FSSAI number: a no word, or "do not have one", with no digits of a number in it."""
     if re.search(r"\d", clean):  # a mistyped number ("FSSAI no 1234567890123") is asked again, not taken as "none"
         return False
-    if any(token in NO_WORDS for token in _tokens(clean)):
+    tokens = _tokens(clean)
+    if any(token in NO_WORDS - NO_OR_ANOTHER_WORD for token in tokens) or any(p in clean for p in NO_FSSAI_PHRASES):
         return True
-    return any(phrase in clean for phrase in NO_FSSAI_PHRASES)
+    return (tokens[0] == "no" and len(tokens) <= MAX_YES_NO_WORDS) or tokens in (["na"], ["ना"])
 
 
 def _fssai(clean: str) -> str | None:
