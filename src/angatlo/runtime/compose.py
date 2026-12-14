@@ -39,7 +39,7 @@ def compose(say: Say, language: str, translator: Translator, web: bool = False) 
     message = WEB_WORDING.get(say.message, say.message) if web else say.message
     body = MESSAGES[message].format_map(_KeepUnknown(say.params))
     buttons = tuple(OutgoingButton(b.id, MESSAGES[b.title]) for b in say.buttons)
-    if not language and say.message == GUIDE:  # her language is not known yet: say how to switch to it
+    if not web and not language and say.message == GUIDE:  # her language is not known yet: say how to switch to it
         body = "\n\n".join((body, "\n".join(LANGUAGE_HINTS.values())))
     if is_english(language):
         return Composed(body, buttons)

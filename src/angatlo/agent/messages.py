@@ -137,10 +137,10 @@ MESSAGES = MappingProxyType({
 # The web chat's own wording for a message that names WhatsApp's commands (runtime/compose.py).
 WEB_WORDING = MappingProxyType({GUIDE: GUIDE_WEB})
 
-# Under the guide while her language is not known yet (she has written only in Latin letters, or sent only a
-# photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns every
-# reply into her language (languages.py). Sent as written, never translated; a Kannada speaker still has to
-# check the Kannada line.
+# Under the guide on WhatsApp while her language is not known yet (she has written only in Latin letters, or sent
+# only a photo), one line in each script: "For replies in Kannada, type in Kannada." Typing in her script turns
+# every reply into her language (languages.py). Sent as written, never translated; a Kannada speaker still has to
+# check the Kannada line. The web chat needs none: its first screen lists every language (webchat_words.py).
 LANGUAGE_HINTS = MappingProxyType({
     "kn-IN": "ಕನ್ನಡದಲ್ಲಿ ಉತ್ತರ ಬೇಕಾದರೆ, ಕನ್ನಡದಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ.",
     "te-IN": "తెలుగులో జవాబులు కావాలంటే, తెలుగులో టైప్ చేయండి.",

@@ -113,9 +113,11 @@ def test_the_web_chat_guide_points_at_the_menu_not_at_whatsapps_commands():
     assert "Menu" in body and not re.search(r"/[a-z]+", body)
 
 
-def test_on_the_web_too_the_guide_ends_with_a_line_in_each_language_while_hers_is_not_known():
-    body = compose(Say(GUIDE), "", IdentityTranslator(), web=True).body
-    assert body.startswith(MESSAGES[GUIDE_WEB]) and body.endswith("\n".join(LANGUAGE_HINTS.values()))
+def test_on_the_web_the_guide_is_in_one_language_as_the_first_screen_names_the_others():
+    """The user, 14 Dec: three more scripts under an English message are noise to a reader of one. The page's
+    first screen lists every language (webchat_words.py), and the guide says she can answer in hers."""
+    assert compose(Say(GUIDE), "", IdentityTranslator(), web=True).body == MESSAGES[GUIDE_WEB]
+    assert "in your own language" in MESSAGES[GUIDE_WEB]
 
 
 def test_the_web_guide_differs_from_whatsapps_only_in_its_last_line():
