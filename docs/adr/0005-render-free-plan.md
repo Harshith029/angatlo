@@ -20,7 +20,7 @@
 6. **The health check by any Host.** `/health` answers `{"status": "ok"}` whatever Host asks, because Render's docs say its check uses the service's `onrender.com` name or a custom domain but do not show the header, and a refused check restarts the service. Every other path still answers only the names on the list (`RENDER_EXTERNAL_HOSTNAME` is added as `ANGATLO_PUBLIC_HOST` when that is empty).
 7. **A wiped disk is a fresh start.** The database, its lock and the logs go to `~/.local/share/Angatlo` (created on start, the user's home in the image). A cookie from before the wipe is a valid secret with no chat: the page loads and the chat is empty (tested). Nothing is kept across restarts, and the README says so.
 8. **Blueprint and keep-warm.** `render.yaml`: a Docker web service, free plan, Singapore, branch `main`, `autoDeployTrigger: commit`, `/health`, the settings above, `SARVAM_DAILY_RUPEES=50`, and `SARVAM_API_KEY` with `sync: false`, so Render asks for it. `keep-warm.yml` asks for `/health` every 10 minutes until 31 Dec 2026, from the repository variable `ANGATLO_URL`, and never fails the run.
-9. **CI proves the container** (`container.yml`): it builds the image, runs it with `--memory=512m --memory-swap=512m` and a made-up key, waits for `/health`, loads the page, draws a label as PNG and PDF with the headless shell, checks port 8001 cannot be reached from outside and prints the image size and the memory used. No Sarvam call.
+9. **CI proves the container** (`container.yml`): it builds the image, runs it with `--memory=512m --memory-swap=512m --cpus=0.1` (the free plan's tenth of a CPU) and a made-up key, waits for `/health`, loads the page, draws a label as PNG and PDF twice with the headless shell while `/health` is still asked, checks port 8001 cannot be reached from outside and prints the image size, the seconds and the memory used. No Sarvam call. In the first run at that speed (14 Dec 2026, run 49235975243): `/health` answered 8 s after the start, the page took 0.5 s, the first label 24 s with the browser's start and the second 13.0 s (the bot waits 60 s), `/health` answered within 0.5 s while a label was drawn, and memory peaked at 434 MB, file cache included.
 
 ## What was read
 
@@ -30,7 +30,7 @@ Render's Blueprint spec (field names, `autoDeployTrigger` replacing `autoDeploy`
 
 - Which header carries her address on Render, and whether Render adds to or replaces `X-Forwarded-For`: the walk from the right works for either, but it has not been seen on a live service. If every judge showed the same address, the limits would be shared; check the first visits.
 - The exact Host Render's health check sends; the exemption makes it not matter.
-- Memory on Render itself: CI measures the container at 512 MB, but Render's 0.1 CPU is slower than a CI machine, so the first label may take longer.
+- Speed and memory on Render itself: CI measures the container at the free plan's 512 MB and 0.1 CPU, on GitHub's machine, with no maker's photos and no second visitor at the same time.
 - Whether the free plan's 750 hours cover a month with keep-warm on: one service awake all month is 744 hours, so it fits only when nothing else in the workspace runs.
 - That `angatlo.onrender.com` is free; Render adds a suffix when it is not.
 
