@@ -14,7 +14,9 @@ COPY src ./src
 
 # An editable install, so every file under src (templates, fonts, static) is read from /app/src as it is in git.
 # Only the headless shell is installed: the light browser Playwright starts with no channel (adapters/render.py).
-RUN pip install -e . \
+# libatomic1: Playwright's own node driver will not start without it on a slim image.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && pip install -e . \
     && playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /opt/pw-browsers \
     && rm -rf /var/lib/apt/lists/* /root/.cache
