@@ -147,3 +147,17 @@ def test_a_money_message_is_checked_strictly_and_others_keep_their_room_to_reord
     from angatlo.runtime.compose import STRICT_MESSAGES
     assert {"price_review", "price_below_floor", "price_above_mrp", "listing_passes", "readback"} <= STRICT_MESSAGES
     assert keeps_fixed("Cost Rs 80, price Rs 95", "Cost Rs 95, price Rs 80") is True  # the loose check, as before
+
+
+def test_a_warning_that_names_the_mrp_and_the_floor_keeps_them_in_their_order():
+    """CodeRabbit on #16: a translation that swapped the floor and the MRP would pass the loose check."""
+    from angatlo.runtime.compose import STRICT_MESSAGES
+    assert "mrp_below_floor" in STRICT_MESSAGES
+    assert not keeps_fixed("floor Rs 120.00, MRP Rs 90.00", "MRP Rs 90.00, floor Rs 120.00", strict=True)
+
+
+@pytest.mark.parametrize("english, translated", [("Rs 1,000", "Rs 1.000"), ("Rs 85.50", "Rs 85,50")])
+def test_a_changed_mark_inside_an_amount_is_a_changed_amount(english, translated):
+    """CodeRabbit on #16: digit runs alone let "1,000" become "1.000"."""
+    assert not keeps_fixed(english, translated, strict=True)
+    assert keeps_fixed(english, english, strict=True)

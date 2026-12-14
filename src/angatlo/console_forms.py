@@ -19,7 +19,7 @@ from angatlo.agent.draft import NO_ALLERGEN_LINE, merge
 from angatlo.agent.planner import CHECKED_NUMBER
 from angatlo.areas import state_named, states_of
 from angatlo.agent.messages import MESSAGES, topic
-from angatlo.agent.questions import LABEL_QUESTIONS, QUESTIONS, Kind, Question
+from angatlo.agent.questions import LABEL_QUESTIONS, NO_FSSAI, QUESTIONS, Kind, Question
 from angatlo.agent.state import Case
 from angatlo.catalogue import Address, Shop, WorkingHours
 from angatlo.models import LabelReading
@@ -60,7 +60,8 @@ CONSOLE_LABELS = MappingProxyType({
     "q_batch": ("Her batch number for this lot", "Type the number she uses. Only her own New batch button makes one."),
 })
 # Typed answers that stand for a button only the bot acts on: saved as they are, "new" would be printed as her batch.
-BOT_ONLY_ANSWERS = MappingProxyType({"q_batch": ("new",)})
+# Read, but only her own answer acts on them: "new" makes her batch number, and "none" opens help to register.
+BOT_ONLY_ANSWERS = MappingProxyType({"q_batch": ("new",), "q_fssai": (NO_FSSAI,)})
 _PARSER = RuleAnswerParser()
 _ODD_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _PLAIN_AMOUNT = re.compile(r"\d{1,5}(?:\.\d{1,2})?")

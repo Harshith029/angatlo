@@ -342,3 +342,9 @@ def test_digits_win_over_a_no_word_in_the_fssai_answer():
 
 def test_a_mistyped_fssai_number_is_asked_again_not_taken_as_having_none():
     assert parse("q_fssai", "FSSAI no 1234567890123") is None
+
+
+@pytest.mark.parametrize("text", ["No. on pack", "No: on the pack", "no. printed on the label"])
+def test_no_with_a_mark_after_it_is_short_for_number_not_a_no(text):
+    """CodeRabbit on #16: "No. on pack" means her number is on the pack; it opened a task to register her."""
+    assert parse("q_fssai", text) is None

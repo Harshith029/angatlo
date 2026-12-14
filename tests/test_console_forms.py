@@ -314,3 +314,12 @@ def test_a_web_makers_task_says_to_write_to_her_as_she_has_no_number_to_call(kin
     assert "Call" not in web.task and '"Write to her" box' in web.task
     assert "Call" in whatsapp.task and "Write to her" not in whatsapp.task
     assert web.fields == whatsapp.fields  # only the words change, never what is saved
+
+
+@pytest.mark.parametrize("typed", ["no", "nahi"])
+def test_a_helper_who_types_no_for_her_fssai_number_saves_nothing(typed):
+    """CodeRabbit on #16: "no" was saved as her FSSAI number "none". Only her own answer opens the registration help."""
+    form = form_for("couldnt_understand", {"question": "q_fssai"})
+    field = form.fields[0]
+    facts, problems = read_form(form, {field.name: typed}, TODAY)
+    assert facts == {} and problems

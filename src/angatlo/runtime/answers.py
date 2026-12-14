@@ -242,6 +242,8 @@ def _has_no_fssai(clean: str) -> bool:
     tokens = _tokens(clean)
     if any(token in NO_WORDS - NO_OR_ANOTHER_WORD for token in tokens) or any(p in clean for p in NO_FSSAI_PHRASES):
         return True
+    if re.match(r"no\s?[.:#]\s?\S", clean):  # "No. on pack": short for "number", with words after it
+        return False
     return (tokens[0] == "no" and len(tokens) <= MAX_YES_NO_WORDS) or tokens in (["na"], ["ना"])
 
 

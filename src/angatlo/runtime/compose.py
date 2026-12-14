@@ -15,10 +15,11 @@ from angatlo.runtime.ports import OutgoingButton, ServiceError, Translator
 
 ENGLISH = "en-IN"
 DIGIT_RUN = re.compile(r"\d+")
+WHOLE_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")  # "1,000" and "1.000" differ: the marks are kept (CodeRabbit on #16)
 # Messages that carry her money, dates or FSSAI number: a translation of these must keep their numbers in order.
 STRICT_MESSAGES = frozenset({"price_review", "price_review_courier", "price_below_floor", "price_above_mrp",
                              "listing_passes", "readback", "fssai_on_label", "dates_expired", "dates_in_future",
-                             "freshness", "submitted"})
+                             "freshness", "submitted", "mrp_below_floor"})
 COMMAND = re.compile(r"(?<![\w/])/[a-z]+")  # "/help", which she types as it is written
 
 
@@ -70,7 +71,7 @@ def keeps_fixed(original: str, translated: str, strict: bool = False) -> bool:
     keeps only such a translation (runtime/phrases.py)."""
     numbers = Counter(DIGIT_RUN.findall(original)) <= Counter(DIGIT_RUN.findall(translated))
     if strict:  # a message about her money or dates: the same numbers in the same order and no extra one (BUG-18)
-        numbers = DIGIT_RUN.findall(original) == DIGIT_RUN.findall(translated)
+        numbers = WHOLE_NUMBER.findall(original) == WHOLE_NUMBER.findall(translated)
     commands = Counter(COMMAND.findall(original)) <= Counter(COMMAND.findall(translated))
     return numbers and commands and not added_commands(original, translated)
 
