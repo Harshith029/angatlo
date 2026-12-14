@@ -708,3 +708,27 @@ def test_a_day_joined_to_its_month_name_is_not_lost(packed, use_by):
 ])
 def test_a_month_with_a_day_is_that_day_and_one_without_stays_the_whole_month(text, first, last):
     assert (printed_date(text), printed_date(text, last_day=True)) == (first, last)
+
+
+SERVING_FIRST = ("Per serving (200 g), per 100 g\nEnergy (kcal) 1000 500\nProtein (g) 40 20\nCarbohydrate (g) 120 60\n"
+                 "Total sugars (g) 20 10\nTotal fat (g) 40 20")
+
+
+def test_a_table_that_prints_its_serving_column_first_is_read_from_its_per_100_column():
+    """CodeRabbit on #16: the serving's values were checked as per 100 g, so a right label was sent to a lab."""
+    values = read_values(SERVING_FIRST)
+    assert (values["energy"], values["carbohydrate"], values["fat"]) == (500, 60, 20)
+    assert nutrition_problems(SERVING_FIRST) == []
+    assert nutrition(SERVING_FIRST).status == Status.PRESENT
+
+
+def test_a_table_that_prints_its_per_100_column_first_is_read_as_before():
+    values = read_values("Per 100 g, per serving (30 g)\nEnergy (kcal) 500 150\nCarbohydrate (g) 60 18")
+    assert (values["energy"], values["carbohydrate"]) == (500, 60)
+
+
+def test_a_row_with_one_value_in_a_serving_first_table_keeps_the_nutrient_but_not_a_value():
+    """Which column its one value is in cannot be told, so it is not checked as per 100 g."""
+    text = SERVING_FIRST + "\nSaturated fat (g) 30"
+    assert "saturated" not in read_values(text)
+    assert nutrition(text).status == Status.PRESENT

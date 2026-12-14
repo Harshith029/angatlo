@@ -19,6 +19,8 @@ from angatlo.rules.plain_numbers import plain
 
 # The heading that says what the values are for: "per 100 g", "Per (100g)", "kcal/100 ml".
 PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|rams?)?)\b", re.IGNORECASE)
+# A column for one serving or one pack, printed before the per-100 column: "Per serving (30 g), per 100 g".
+_SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.
 _NAME = re.compile(r"\b(?:(?P<saturated>saturate[ds])(?: fats?)?|(?P<trans>trans)(?: fats?)?|(?P<energy>energy|calories?)"
                    r"|(?P<protein>proteins?)|(?P<carbohydrate>carb(?:ohydrate)?s?)|(?P<sugars>sugars?)|(?P<fat>fats?))\b")
@@ -124,6 +126,7 @@ def _read(text: str) -> tuple[set[str], dict[str, Decimal | None]]:
     """The nutrients the text names, and the first amount of each that has one (None when it cannot be read)."""
     named: set[str] = set()
     values: dict[str, Decimal | None] = {}
+    column = _per_100_column(text)
     for row in _rows(text):
         names = _names(row.words)
         kinds = {kind for kind, _ in names if kind}
@@ -132,7 +135,7 @@ def _read(text: str) -> tuple[set[str], dict[str, Decimal | None]]:
             values = {**dict.fromkeys(kinds), **values}
         elif row.amounts and names:
             kind, after = names[-1]  # a number belongs to the name just before it
-            found = _amount(kind, after.split(), row.amounts) if kind and not _another_row(after) else None
+            found = _amount(kind, after.split(), row.amounts, column) if kind and not _another_row(after) else None
             if found is not None:
                 values.setdefault(kind, found.value)
     return named, values
@@ -171,15 +174,28 @@ def _another_row(words: str) -> bool:
     return any(word in _OTHER_ROWS and before != "per" for before, word in zip(["", *each], each))
 
 
-def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...]) -> _Amount | None:
-    """The first of the amounts that can be one of this nutrient, in kcal or g; None when there is none. Its unit
+def _per_100_column(text: str) -> int:
+    """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it on the
+    heading's line (CodeRabbit on #16), else the first."""
+    heading = PER_100.search(text)
+    if heading is None:
+        return 0
+    line = text.rfind("\n", 0, heading.start()) + 1
+    return 1 if _SERVING_COLUMN.search(text, line, heading.start()) else 0
+
+
+def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: int = 0) -> _Amount | None:
+    """The amount in this column that can be one of this nutrient, in kcal or g; None when there is none. Its unit
     stands right after it, or after the name: "Protein (mg) 2000". With both energy units there, the first value has
-    the first unit: "Energy (kcal/kJ) 250/1046". A unit that is not certain leaves the value out."""
+    the first unit: "Energy (kcal/kJ) 250/1046". A unit that is not certain leaves the value out, and so does a row
+    in the second column whose values do not fill both columns."""
     units, others = (_KCAL, _GRAMS) if kind == "energy" else (_GRAMS, _KCAL)
     own = [amount for amount in amounts if amount.unit not in others]
     if not own:
         return None
-    first = own[0]
+    if column and len(own) != column + 1:
+        return _Amount(None)
+    first = own[column]
     beside_name = list(dict.fromkeys(word for word in after if word in units))
     if first.unit:
         unit = first.unit
