@@ -11,6 +11,7 @@ from types import MappingProxyType
 from angatlo.models import Finding, FixKind, LabelReading, Product, Status
 from angatlo.rules.allergens import SULPHITE, declared_groups, detect_allergen_groups
 from angatlo.rules.items import ITEMS, ItemSpec
+from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 FSSAI_DIGITS = 14
 SHORT_SHELF_LIFE_DAYS = 7  # Reg 8(3): may leave out the manufacture date
@@ -45,7 +46,6 @@ PIN_CODE = re.compile(
     re.IGNORECASE)
 PHONE = re.compile(r"(?:\+?91[\s-]?)?\b[6-9]\d{9}\b|\b1800[\s-]?\d{3}[\s-]?\d{3,4}\b|\b0\d{2,4}[\s-]?\d{6,8}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?)\b", re.IGNORECASE)
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
 # An additive written into the ingredient list: an INS or E number, or a functional class (Reg 5(5)).
 _INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
@@ -345,7 +345,11 @@ def _net_qty(reading: LabelReading, product: Product) -> Verdict:
     text = reading.net_quantity.strip()
     if not text:
         return Verdict(Status.MISSING, "No net quantity seen.")
-    if not QUANTITY.search(text):
+    try:
+        found = parse_quantity(text)
+    except UnclearQuantity:
+        return Verdict(Status.UNCLEAR, "The net quantity is not one clear amount with one unit, such as 200 g.")
+    if found is None:
         return Verdict(Status.MISSING, "The net quantity needs its unit: g, kg, ml or l.")
     return Verdict(Status.PRESENT)
 
