@@ -254,6 +254,17 @@ def test_english_words_or_numbers_typed_in_a_kannada_chat_keep_it_in_kannada():
     assert world.case(MAKER).language == "kn-IN"
 
 
+def test_a_maker_who_writes_in_marathi_is_answered_in_marathi_and_a_short_answer_keeps_it():
+    """Marathi and Hindi share a script, and the web chat's "more languages" offers both."""
+    world = make_world()
+    phone = Phone(world)
+    phone.text("माझे फूड लेबल तपासा")
+    assert world.case(MAKER).language == "mr-IN"
+    assert {target for _, _, target in world.translator.calls} == {"mr-IN"}
+    phone.text("मसाला")  # the same word in Hindi and Marathi
+    assert world.case(MAKER).language == "mr-IN"
+
+
 def test_a_kannada_voice_note_sets_her_language_as_before():
     world = make_world()
     phone = Phone(world)

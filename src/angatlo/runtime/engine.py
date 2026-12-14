@@ -232,7 +232,7 @@ class Runtime:
         """Her typed words. Her language follows the script she writes in (languages.py). Once she has agreed
         to start, words in an Indian script are read in English through Sarvam, as her voice notes are;
         before that, none of her words leave this laptop."""
-        written = script_language(text)
+        written = script_language(text, now=case.language)
         if not written:
             return case, self._text_event(case, text)
         case = replace(case, language=written)
