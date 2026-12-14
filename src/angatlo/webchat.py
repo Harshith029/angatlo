@@ -113,10 +113,14 @@ LOGO = HERE / "whatsapp_assets" / "angatlo-logo.svg"  # Angatlo's one logo, as o
 # text/plain, and with nosniff a browser would then refuse to run it.
 PAGE_FILES = MappingProxyType({
     "chat.css": (HERE / "static" / "chat.css", "text/css; charset=utf-8"),
+    "welcome.css": (HERE / "static" / "welcome.css", "text/css; charset=utf-8"),
+    "sheets.css": (HERE / "static" / "sheets.css", "text/css; charset=utf-8"),
     "chat-words.js": (HERE / "static" / "chat-words.js", "text/javascript; charset=utf-8"),
+    "chat-sheets.js": (HERE / "static" / "chat-sheets.js", "text/javascript; charset=utf-8"),
     "chat.js": (HERE / "static" / "chat.js", "text/javascript; charset=utf-8"),
     "angatlo-logo.svg": (LOGO, "image/svg+xml"),
-    **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script
+    "chat-pattern.svg": (HERE / "static" / "chat-pattern.svg", "image/svg+xml"),
+    **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script, and the headline's
 })
 RECORD_SECONDS = MAX_SPEECH_SECONDS - 2  # her page stops recording here, inside what speech to text takes
 POLICY = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; "

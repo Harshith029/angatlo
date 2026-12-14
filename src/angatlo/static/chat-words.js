@@ -57,6 +57,26 @@ window.AngatloWords = (() => {
     return words;
   }
 
+  function openingGuide(text) {
+    // Only fold the four numbered instructions. If the translation changes their structure,
+    // show the entire message as usual. Consent always stays in its own visible message.
+    const sections = text.split(/\n[ \t]*\n/);
+    if (sections.length !== 3 || !sections.every(Boolean)) return null;
+    const [intro, how, note] = sections;
+    const [title, ...steps] = how.split("\n");
+    if (!title || steps.length !== 4 || steps.some((line, i) => !line.startsWith(`${i + 1}. `))) return null;
+    const box = make("div", "words opening");
+    const language = languageOf(text);
+    if (language) box.lang = language;
+    linesInto(box.appendChild(make("p")), intro);
+    const details = box.appendChild(make("details"));
+    linesInto(details.appendChild(make("summary")), title.replace(/:$/, ""));
+    const list = details.appendChild(make("ol"));
+    for (const line of steps) linesInto(list.appendChild(make("li")), line.slice(3));
+    linesInto(details.appendChild(make("p")), note);
+    return box;
+  }
+
   function countsIn(text) {
     // only when the three add up to the number of things checked, which is named before them
     const found = COUNTS.exec(text);
@@ -72,7 +92,7 @@ window.AngatloWords = (() => {
     COUNT_KINDS.forEach((kind, at) => {
       const [name, colon, number, stop] = found.slice(at * 4 + 1, at * 4 + 5);
       const count = row.appendChild(make("span", Number(number) ? `count count-${kind}` : "count"));
-      count.append(name, make("span", "gap", colon), make("span", "", number), make("span", "gap", stop));
+      count.append(name, make("span", "gap", colon), make("span", "amount", number), make("span", "gap", stop));
     });
     return row;
   }
@@ -82,5 +102,5 @@ window.AngatloWords = (() => {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
-  return Object.freeze({ make, languageOf, write, minutes });
+  return Object.freeze({ make, languageOf, write, minutes, openingGuide });
 })();

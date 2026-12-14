@@ -1,0 +1,194 @@
+/* What opens over her chat: the menu, the guide, the example, more languages, a photo seen large, and the code that
+   opens the page on a phone. On a phone each rises from the foot of the screen, near her thumb. They are dialogs,
+   so the browser keeps the focus inside and gives it back, and Escape closes them. */
+.sheet {
+  width: min(100% - 32px, 460px);
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 22px 24px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 0;
+  border-radius: 20px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 70px rgb(6 32 20 / 34%);
+}
+
+.sheet[open] { animation: rise .26s var(--ease); }
+.sheet::backdrop { background: rgb(8 34 22 / 58%); }
+.sheet h2 { font: 850 1.6rem/1.15 var(--headline); letter-spacing: -.012em; }
+.sheet h2:not(:lang(en)) { font-family: inherit; font-size: 1.3rem; font-weight: 700; line-height: 1.5; letter-spacing: 0; }
+.sheet h3 { margin: 18px 0 8px; font-size: 1rem; font-weight: 700; }
+.sheet-lead { margin-top: 8px; color: var(--soft); font-size: .94rem; }
+.sheet-close { width: 100%; margin-top: 20px; background: var(--green); color: var(--card); }
+@keyframes rise { from { opacity: 0; transform: translateY(24px); } }
+
+/* ---------- the menu, and more languages ---------- */
+
+.menu-list, .rows { display: grid; margin-top: 10px; }
+
+.menu-list button, .row {
+  justify-content: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  text-align: left;
+}
+
+.menu-list button + button, .row + .row { border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
+.menu-list svg, .chevron { color: var(--green); }
+.menu-list .danger, .menu-list .danger svg { color: var(--red); }
+.row .language-name { font-size: 1.08rem; }
+.row .english-name { margin-left: auto; font-size: .9rem; }
+.menu-languages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.menu-languages button { flex-direction: column; gap: 0; min-height: 56px; padding: 5px 2px; border-color: #bccfc2; }
+.menu-languages [aria-pressed="true"] { border-color: transparent; background: var(--green); color: var(--card); }
+.menu-languages [aria-pressed="true"] .english-name { color: #dcefe2; }
+
+/* ---------- how it works ---------- */
+
+.how { display: grid; gap: 14px; margin: 18px 0; padding: 0; list-style: none; }
+.how li { display: flex; align-items: center; gap: 14px; line-height: 1.4; }
+.how strong { display: block; }
+.how div span { color: var(--soft); }
+
+.how-number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--mango);
+  color: var(--ink);
+  font: 850 1.2rem/1 var(--headline);
+}
+
+/* ---------- the example: three pictures, with nothing sent ---------- */
+
+.example-bar, .tour-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.example-bar .icon-only { margin: -6px -8px -6px 0; }
+.stage { position: relative; display: flex; align-items: center; justify-content: center; height: 236px; margin: 14px 0 18px; overflow: hidden; border-radius: 14px; background: var(--green); }
+.tour h3 { margin-top: 0; font-size: 1.16rem; }
+.tour [data-scene] > p { margin-top: 4px; color: var(--soft); }
+.tour-nav { margin-top: 20px; }
+.tour-nav button { min-width: 104px; }
+#example-back { background: var(--wash); color: var(--deep); }
+#example-back:disabled { visibility: hidden; }
+#example-next { background: var(--green); color: var(--card); }
+#example-at { color: var(--soft); font-size: .9rem; font-variant-numeric: tabular-nums; }
+
+/* the pack in her camera: four corners, and the light that reads it */
+.aim {
+  --c: var(--mango);
+  position: relative;
+  display: block;
+  padding: 18px 30px;
+  background:
+    linear-gradient(var(--c), var(--c)) 0 0 / 30px 4px, linear-gradient(var(--c), var(--c)) 0 0 / 4px 30px,
+    linear-gradient(var(--c), var(--c)) 100% 0 / 30px 4px, linear-gradient(var(--c), var(--c)) 100% 0 / 4px 30px,
+    linear-gradient(var(--c), var(--c)) 0 100% / 30px 4px, linear-gradient(var(--c), var(--c)) 0 100% / 4px 30px,
+    linear-gradient(var(--c), var(--c)) 100% 100% / 30px 4px, linear-gradient(var(--c), var(--c)) 100% 100% / 4px 30px;
+  background-repeat: no-repeat;
+}
+
+.aim .jar { display: block; height: 162px; }
+.aim .beam { animation-delay: .3s; animation-duration: 1.6s; }
+
+.stage-chat { flex-direction: column; gap: 12px; padding: 20px; background: var(--canvas); }
+.stage-chat p { align-self: flex-start; max-width: 84%; padding: 10px 15px; border-radius: 4px 16px 16px; background: var(--card); box-shadow: var(--raised); }
+.stage-chat .reply { align-self: flex-end; border-radius: 16px 4px 16px 16px; background: var(--green); color: var(--card); animation: arrive .4s .5s var(--ease) backwards; }
+.stage-label { --print: 1.05rem; }
+.drafted { position: relative; transform: rotate(-2.5deg); }
+.drafted .found, .drafted .found * { --fixed: 1.5s; }
+.drafted .mark { --seen: .7s; }
+.drafted .beam { display: none; }
+
+.stamp {
+  position: absolute;
+  right: -52px;
+  bottom: -20px;
+  padding: 2px 12px;
+  border: 3px solid var(--red);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--red);
+  font-weight: 700;
+  transform: rotate(-7deg);
+  animation: stick .35s 2s var(--ease) backwards;
+}
+
+/* ---------- a photo, seen large ---------- */
+
+#viewer { width: min(100% - 24px, 760px); padding: 14px 18px 18px; }
+#zoom-frame { height: clamp(150px, 100dvh - 230px, 790px); margin: 12px 0; overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--canvas); }
+.lightbox { position: relative; width: 100%; height: 100%; overflow: hidden; container-type: size; }
+#zoom-frame.enlarged .lightbox { width: 220%; height: 220%; }
+
+#zoom-photo {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: translate(-50%, -50%) rotate(var(--turn, 0deg));
+}
+
+[data-turn="1"] { --turn: 90deg; }
+[data-turn="2"] { --turn: 180deg; }
+[data-turn="3"] { --turn: 270deg; }
+#zoom-frame:is([data-turn="1"], [data-turn="3"]) #zoom-photo { width: 100cqh; height: 100cqw; }
+.viewer-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.viewer-tools .tool { padding-inline: 16px; }
+.viewer-tools .open-full { margin-left: 8px; }
+#zoom[aria-pressed="true"] { background: var(--green); color: var(--card); }
+#zoom[aria-pressed="true"] .plus { display: none; }
+
+/* ---------- the code for her phone, and a browser that keeps no cookie ---------- */
+
+.scan { text-align: center; }
+.scan-code { width: min(240px, 100%); margin: 14px auto 0; background: var(--card); }
+.scan-code svg { display: block; width: 100%; height: auto; }
+.scan-host { color: var(--green); font-weight: 600; }
+#cookie-error { max-width: 400px; margin: 6vh auto; padding: 0 var(--inset); text-align: center; }
+#cookie-error .jar { height: 150px; }
+#cookie-error h1 { margin: 14px 0 6px; font-size: 1.4rem; }
+[data-view="blocked"] :is(.dock, #menu-open, .progress, #log, #outbox, #writing, #photo-tips) { display: none; }
+
+@media (hover: hover) {
+  .menu-list button:hover, .row:hover, .menu-languages [aria-pressed="false"]:hover { background: var(--wash); }
+  .menu-list .danger:hover { background: var(--red-wash); }
+  .sheet-close:hover, #example-next:hover { background: var(--deep); }
+  #example-back:hover { background: #cfe5d7; }
+}
+
+@media (max-width: 619px) {
+  .sheet {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - max(16px, env(safe-area-inset-top)));
+    margin: auto 0 0;
+    padding: 18px max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    border-radius: 20px 20px 0 0;
+  }
+
+  .viewer-tools .tool { flex-direction: row; gap: 7px; padding-inline: 12px; }
+}
+
+@media (max-height: 620px) {
+  .stage { height: 190px; }
+  .aim .jar { height: 124px; }
+  .stage-label { --print: .9rem; }
+}
+
+@media (forced-colors: active) {
+  .sheet { border: 2px solid CanvasText; }
+  .how-number { border: 1px solid CanvasText; }
+  .menu-languages [aria-pressed="true"] { border-color: Highlight; background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from angatlo.agent.messages import FIRST_MESSAGES
-from angatlo.web_fonts import WEB_FONTS, WEIGHTS, WOFF_TYPE, WebFont, code_points
+from angatlo.web_fonts import HEADLINE_FONT, TEXT_FONTS, WEB_FONTS, WEIGHTS, WOFF_TYPE, WebFont, code_points
 from angatlo.webchat import PAGE_FILES
 from angatlo.webchat_words import NAMES, ORDER, WORDS
 
@@ -64,7 +64,13 @@ def features_for(font, script: str) -> set[str]:
 
 
 def indic_fonts() -> list[WebFont]:
-    return [font for font in WEB_FONTS if font.family in SCRIPT_TAGS]
+    return [font for font in TEXT_FONTS if font.family in SCRIPT_TAGS]
+
+
+def missing_from(font: WebFont, texts: list[str]) -> list[str]:
+    """The characters of these words the font has no drawing for."""
+    held = set(fonts_tool().TTFont(STATIC / font.file).getBestCmap())
+    return sorted({character for text in texts for character in text if ord(character) not in held})
 
 
 @pytest.mark.parametrize("font", WEB_FONTS, ids=lambda font: font.file)
@@ -80,30 +86,37 @@ def test_chat_css_names_each_font_with_the_characters_it_holds_and_shows_words_w
     for face, font in zip(faces, WEB_FONTS, strict=True):
         assert face["src"] == f'url("/static/{font.file}") format("woff")'
         assert face["unicode-range"] == font.ranges
-        assert face["font-weight"] == f"{WEIGHTS[0]} {WEIGHTS[1]}"
+        assert face["font-weight"] == " ".join(str(weight) for weight in sorted(set(font.weights)))
         assert face["font-display"] == "swap"
 
 
 def test_the_page_draws_each_script_from_its_font_before_the_phones_own():
     [stack] = re.findall(r":root\s*\{[^}]*?font-family:\s*([^;]+);", CSS)
     families = [name.strip().strip('"') for name in stack.split(",")]
-    assert families[: len(WEB_FONTS)] == [font.family for font in WEB_FONTS]
-    assert families[len(WEB_FONTS):] and "sans-serif" in families  # a phone's own font, while hers loads
+    assert families[: len(TEXT_FONTS)] == [font.family for font in TEXT_FONTS]
+    assert families[len(TEXT_FONTS):] and "sans-serif" in families  # a phone's own font, while hers loads
+
+
+def test_the_headline_font_draws_angatlos_name_and_every_english_heading_before_the_text_font_does():
+    [stack] = re.findall(r"--headline:\s*([^;]+);", CSS)
+    families = [name.strip().strip('"') for name in stack.split(",")]
+    assert families[:2] == [HEADLINE_FONT.family, LATIN]  # her own words in other scripts are set in the text fonts
+    assert missing_from(HEADLINE_FONT, ["Angatlo", *WORDS["en-IN"].values()]) == []
 
 
 def test_each_character_has_one_font_but_the_joiners_and_dotted_circle_that_every_indic_font_holds():
-    [latin] = [font for font in WEB_FONTS if font.family == LATIN]
+    [latin] = [font for font in TEXT_FONTS if font.family == LATIN]
     assert not set(code_points(latin.ranges)) & INSIDE_A_WORD  # else Latin, first in the stack, would draw them
     assert {font.family for font in indic_fonts()} == set(SCRIPT_TAGS)
     for font in indic_fonts():
         assert INSIDE_A_WORD <= set(code_points(font.ranges))
-    for first, second in itertools.combinations(WEB_FONTS, 2):
+    for first, second in itertools.combinations(TEXT_FONTS, 2):
         assert set(code_points(first.ranges)) & set(code_points(second.ranges)) <= INSIDE_A_WORD
 
 
-def test_the_page_asks_for_the_latin_font_at_once_as_every_page_shows_it():
-    latin = WEB_FONTS[0]
-    assert f'<link rel="preload" href="/static/{latin.file}" as="font" type="{WOFF_TYPE}" crossorigin>' in PAGE
+@pytest.mark.parametrize("font", [TEXT_FONTS[0], HEADLINE_FONT], ids=lambda font: font.file)
+def test_the_page_asks_at_once_for_the_two_fonts_that_every_page_shows(font):
+    assert f'<link rel="preload" href="/static/{font.file}" as="font" type="{WOFF_TYPE}" crossorigin>' in PAGE
 
 
 @pytest.mark.parametrize("font", WEB_FONTS, ids=lambda font: font.file)
@@ -114,12 +127,24 @@ def test_each_font_holds_every_character_of_its_range_that_the_label_font_has(fo
     assert cut == whole & set(code_points(font.ranges))
 
 
+@pytest.mark.parametrize("font", TEXT_FONTS, ids=lambda font: font.file)
+def test_each_text_font_goes_from_regular_to_bold_at_normal_width(font):
+    [weight] = fonts_tool().TTFont(STATIC / font.file)["fvar"].axes  # the width axis is gone: normal width only
+    assert (weight.axisTag, weight.minValue, weight.maxValue) == ("wght", *WEIGHTS)
+
+
+def test_the_headline_font_is_one_heavy_narrow_cut_and_small():
+    cut = fonts_tool().TTFont(STATIC / HEADLINE_FONT.file)
+    assert "fvar" not in cut  # one weight and one width, so it has no axis left
+    assert cut["OS/2"].usWeightClass == HEADLINE_FONT.weights[0] == HEADLINE_FONT.weights[1] > WEIGHTS[1]
+    assert HEADLINE_FONT.width < 100
+    assert (STATIC / HEADLINE_FONT.file).stat().st_size < 20_000
+
+
 @pytest.mark.parametrize("font", WEB_FONTS, ids=lambda font: font.file)
-def test_each_font_keeps_its_licence_and_goes_from_regular_to_bold_at_normal_width(font):
+def test_each_font_keeps_its_licence_its_date_and_its_shaping(font):
     ttlib = fonts_tool()
     cut = ttlib.TTFont(STATIC / font.file)
-    [weight] = cut["fvar"].axes  # the width axis is gone: normal width only
-    assert (weight.axisTag, weight.minValue, weight.maxValue) == ("wght", *WEIGHTS)
     assert "SIL Open Font License" in cut["name"].getDebugName(13)
     # the label font's date, not the day it was cut, so cutting again gives the same bytes
     assert cut["head"].modified == ttlib.TTFont(LABEL_FONTS / font.source)["head"].modified
@@ -141,13 +166,13 @@ def test_every_character_of_her_pages_words_is_in_the_font_that_draws_it():
     Angatlo's messages. Each character is drawn from the first font whose range holds it, and that font has
     it, so no word of the page falls back to a phone's own font."""
     ttlib = fonts_tool()
-    held = {font.file: set(ttlib.TTFont(STATIC / font.file).getBestCmap()) for font in WEB_FONTS}
+    held = {font.file: set(ttlib.TTFont(STATIC / font.file).getBestCmap()) for font in TEXT_FONTS}
     texts = [BOT_SIGNS] + [text for language in ORDER
                            for text in (*WORDS[language].values(), NAMES[language], FIRST_MESSAGES[language])]
     characters = {character for text in texts for character in text if unicodedata.category(character) != "Cc"}
     missing = []
     for character in sorted(characters):
-        drawer = next((font for font in WEB_FONTS if ord(character) in code_points(font.ranges)), None)
+        drawer = next((font for font in TEXT_FONTS if ord(character) in code_points(font.ranges)), None)
         if drawer is None or ord(character) not in held[drawer.file]:
             missing.append(f"U+{ord(character):04X} {unicodedata.name(character, '?')}")
     assert missing == []

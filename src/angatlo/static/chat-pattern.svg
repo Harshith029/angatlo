@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="276" height="276" viewBox="0 0 276 276">
+  <!-- What her kitchen and Angatlo work with, behind the chat: faint, so that words over it stay easy to read. -->
+  <g fill="none" stroke="#d8e6dc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(40 44) rotate(-14) translate(-47 -46)"><path d="M62 31C51 23 36 27 29 40c-5 9-9 17-6 22 3 4 9 2 16 3 16 4 32-4 35-17 1-7-3-12-12-17Zm-1-1c0-3 1-5 3-6m-2 4c-6-6-14-7-20-3 5 6 13 7 20 3M33 43c3-5 7-8 12-9"/></g>
+    <g transform="translate(138 30) rotate(12) translate(-148 -55)"><path d="M131 46c1 12 14 21 38 23 3 0 4-2 1-3-13-7-20-13-24-23-4-6-16-4-15 3Zm-1-1c2-6 13-7 16-2-3 2-5 1-7 2-3 2-6 1-9 0Zm7-4c-1-3-4-5-8-5"/></g>
+    <g transform="translate(226 58) rotate(18) translate(-245 -56)"><path d="M222 78c11-11 23-22 45-35M232 68c-6-2-10-7-9-13 6 1 10 6 9 13Zm11-10c-5-3-7-8-5-14 5 3 8 8 5 14Zm12-8c-4-5-5-10-1-15 4 4 5 9 1 15Zm-21 18c6 3 12 2 15-3-5-3-11-2-15 3Zm11-10c6 3 11 2 15-3-5-3-11-2-15 3Z"/></g>
+    <g transform="translate(84 128) rotate(9) translate(-50 -145)"><path d="M37 112h25a4 4 0 0 1 4 4v8H33v-8a4 4 0 0 1 4-4Zm-1 12v6m27-6v6m-27 0h27a10 10 0 0 1 10 10v28a10 10 0 0 1-10 10H36a10 10 0 0 1-10-10v-28a10 10 0 0 1 10-10Zm-10 15h47m-47 21h47m-31-10 6 5 10-11"/></g>
+    <g transform="translate(170 110)"><circle r="19"/><circle r="14.5"/><path d="M0-14.5v29M-12.5-7l25 14m-25 0 25-14"/></g>
+    <g transform="translate(248 154) rotate(22)"><path d="M0 0c8-9 21-9 28 0-7 9-20 9-28 0Zm0 0c-9 8-9 21 0 28 9-7 9-20 0-28Zm0 0c-8 9-21 9-28 0 7-9 20-9 28 0Zm0 0c9-8 9-21 0-28-9 7-9 20 0 28Z"/></g>
+    <g transform="translate(30 208) rotate(-20) translate(-54 -237)"><path d="M28 246c14-19 34-25 52-21-9 17-31 28-52 21Zm0 0c16-3 30-9 41-17"/></g>
+    <g transform="translate(116 222) rotate(-14) translate(-115 -227)"><path d="M96 214h30l12 13-12 13H96a4 4 0 0 1-4-4v-18a4 4 0 0 1 4-4Zm6 13 5 5 9-10m14 5h.1"/></g>
+    <g transform="translate(194 232) rotate(-62) translate(-148 -55)"><path d="M131 46c1 12 14 21 38 23 3 0 4-2 1-3-13-7-20-13-24-23-4-6-16-4-15 3Zm-1-1c2-6 13-7 16-2-3 2-5 1-7 2-3 2-6 1-9 0Zm7-4c-1-3-4-5-8-5"/></g>
+    <path d="M92 60h.1M184 64h.1M28 100h.1M134 160h.1M196 176h.1M72 188h.1M160 190h.1M246 218h.1M66 256h.1M152 268h.1M254 12h.1M84 8h.1M14 146h.1" stroke-width="5"/>
+  </g>
+</svg>

@@ -6,9 +6,10 @@
 (() => {
   "use strict";
 
-  const { make, languageOf, write, minutes } = window.AngatloWords; // chat-words.js, loaded before this file
+  const { make, languageOf, write, minutes, openingGuide } = window.AngatloWords;
   const PAGE = JSON.parse(document.getElementById("page-data").textContent);
   const LIMITS = PAGE.limits;
+  const sheets = window.AngatloSheets(word, wordInto); // chat-sheets.js: what opens over her chat
   const ENGLISH = "en-IN";
   const QUICK_MS = 2000;
   const QUICK_FOR_MS = 60000;
@@ -37,7 +38,7 @@
     notice: $("notice"), tools: $("tools"), recording: $("recording"), stop: $("stop"), write: $("write"),
     text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"), more: $("more"),
     camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"), writing: $("writing"), timer: $("timer"),
-    speak: $("speak"), spoken: $("spoken"),
+    speak: $("speak"), spoken: $("spoken"), latest: $("latest"),
   };
   const state = {
     language: chosenLanguage(),
@@ -85,8 +86,7 @@
     document.querySelectorAll("[data-page-language]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.pageLanguage === state.language));
     });
-    view.text.placeholder = word("type_here");
-    view.text.setAttribute("aria-label", word("type_here"));
+    promptText();
     view.send.setAttribute("aria-label", word("send"));
     showTop();
   }
@@ -98,7 +98,10 @@
     else if (state.step > STEPS.length) words = word("steps_done");
     else if (state.step > 0) words = word("step_now", { step: state.step, name: word(STEPS[state.step - 1]) });
     view.status.classList.toggle("offline", !state.online);
-    if (view.status.textContent !== words) view.status.textContent = words; // a screen reader says each change once
+    if (view.status.textContent === words) return; // a screen reader says each change once
+    const [now, name] = words.split(" · "); // a phone shows the step's name just below, so there it is only read aloud
+    view.status.textContent = now;
+    if (name) view.status.append(make("span", "status-name", ` · ${name}`));
   }
 
   function chosenLanguage() {
@@ -138,7 +141,7 @@
   // ---------- her chat, read back from the server ----------
 
   async function read() {
-    if (state.reading || state.sending) return; // a send reads when it is done
+    if (state.reading || state.sending || !$("cookie-error").hidden) return;
     state.reading = true;
     clearTimeout(state.timer);
     let reloading = false;
@@ -147,7 +150,7 @@
         const answer = await fetch(`/chat/lines?after=${state.last}`, { cache: "no-store" });
         if (answer.status === 401) {
           reloading = reloadOnce();
-          if (!reloading) showOnline(false);
+          if (!reloading) showCookieError();
           return;
         }
         if (!answer.ok) throw new Error(`lines: ${answer.status}`);
@@ -171,7 +174,7 @@
     } finally {
       state.reading = false;
       showWriting();
-      if (!reloading) {
+      if (!reloading && $("cookie-error").hidden) {
         if (nextToSend()) pump(); else wait();
       }
     }
@@ -221,6 +224,8 @@
   }
 
   function forgetChat() {
+    sheets.closePicture();
+    stopRecording(false);
     view.log.replaceChildren();
     state.first = undefined;
     state.last = 0;
@@ -228,16 +233,40 @@
   }
 
   function showWelcome() {
-    view.welcome.hidden = !(state.first === null && !view.log.children.length && !state.outbox.length);
+    // her first screen shows while her chat is empty, and gives way as soon as she has sent something
+    const home = state.first === null && !view.log.children.length && !state.outbox.length;
+    const screen = home ? "welcome" : "chat";
+    if (document.body.dataset.view === screen) return;
+    $("loading").hidden = true;
+    document.body.dataset.view = screen;
+    view.welcome.hidden = !home;
+    view.chat.scrollTop = 0;
+    view.latest.hidden = true;
+    state.pinned = true;
+    promptText();
+  }
+
+  function promptText() {
+    const hint = word(view.welcome.hidden ? "type_here" : "greeting");
+    view.text.placeholder = hint;
+    view.text.setAttribute("aria-label", hint);
   }
 
   function showAgreed(agreed) {
     state.agreed = Boolean(agreed);
+    if (!state.agreed) stopRecording(false);
     view.tools.hidden = !state.agreed || state.take !== null;
   }
 
   function showStep(step) {
     state.step = Number.isInteger(step) ? step : 0;
+    const firstPhoto = state.agreed && state.step === 1 && !view.log.querySelector(".line-her .picture");
+    const showTips = firstPhoto && !state.outbox.some((item) => item.kind === "photo");
+    if ($("photo-tips").hidden === showTips) {
+      $("photo-tips").hidden = !showTips;
+      if (state.pinned) scrollDown();
+    }
+    view.tools.classList.toggle("ask-photo", state.step === 1);
     view.steps.hidden = state.step < 1;
     view.steps.querySelectorAll("[data-step]").forEach((item) => {
       const number = Number(item.dataset.step);
@@ -250,6 +279,8 @@
 
   function showOnline(online) {
     state.online = online;
+    // If even the first read failed, don't leave a page of loading dots. She can still type and retry.
+    if (!online && state.first === undefined) showWelcome();
     showTop();
   }
 
@@ -273,6 +304,18 @@
     }
   }
 
+  function showCookieError() {
+    // Keep the Secure cookie requirement. A second 401 after a reload needs her attention,
+    // rather than another automatic retry or a form that cannot receive her reply.
+    stopRecording(false);
+    sheets.closePicture();
+    if (view.menu.open) view.menu.close();
+    document.body.dataset.view = "blocked";
+    $("loading").hidden = true;
+    view.welcome.hidden = true;
+    $("cookie-error").hidden = false;
+  }
+
   // ---------- drawing a line ----------
 
   function drawLine(line) {
@@ -293,6 +336,10 @@
   }
 
   function drawWords(text, side) {
+    if (side === "angatlo" && !view.log.querySelector(".line-angatlo .words")) {
+      const guide = openingGuide(text);
+      if (guide) return guide;
+    }
     const command = side === "her" ? COMMANDS[text.trim()] : undefined; // a menu choice shows as its name
     const words = make("p", "words");
     return command ? wordInto(words, command) : write(words, text, side === "angatlo");
@@ -301,7 +348,7 @@
   function drawFile(line, side, bubble) {
     const type = line.type || "";
     if (type.startsWith("image/")) {
-      bubble.append(drawPicture(line.file, true));
+      bubble.append(drawPicture(line.file, true, side === "angatlo" ? "draft" : "photo_alt"));
       if (side !== "her") bubble.append(link(line.file, "file-link open-full", "open_full"));
     } else if (type.startsWith("audio/")) {
       bubble.append(drawVoice(line.file, "none"));
@@ -313,18 +360,24 @@
     }
   }
 
-  function drawPicture(source, opens) {
+  function drawPicture(source, opens, description = "photo_alt") {
     const frame = make(opens ? "a" : "div", "picture");
     if (opens) {
       frame.href = source;
       frame.target = "_blank";
       frame.rel = "noopener";
+      frame.setAttribute("aria-haspopup", "dialog");
+      frame.addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        sheets.openPicture(source, description);
+      });
     }
     const image = frame.appendChild(make("img"));
     image.loading = "lazy";
     image.decoding = "async";
-    image.dataset.wordAlt = "photo_alt";
-    image.alt = word("photo_alt");
+    image.dataset.wordAlt = description;
+    image.alt = word(description);
     image.addEventListener("load", () => {
       if (state.pinned) scrollDown(); // it grew while she was at the end
     }, { once: true });
@@ -402,6 +455,7 @@
   // ---------- her messages out, one at a time ----------
 
   function send(message) {
+    if (message.kind === "photo") $("photo-tips").hidden = true;
     const item = { ...message, id: newId(), status: "waiting", line: null, node: null, preview: "" };
     item.node = drawOutgoing(item);
     state.outbox.push(item);
@@ -607,7 +661,7 @@
   // ---------- voice notes: at most LIMITS.record_seconds, in the phone's own format ----------
 
   async function record() {
-    if (state.take || state.starting) return; // one voice note at a time, also while her mic is starting
+    if (!state.agreed || state.take || state.starting) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       notify("voice_failed");
       return;
@@ -639,9 +693,16 @@
     const take = { recorder, stream, chunks: [], keep: false, done: false, ticker: 0, from: Date.now() };
     recorder.addEventListener("dataavailable", (event) => { if (event.data && event.data.size) take.chunks.push(event.data); });
     recorder.addEventListener("stop", () => finishRecording(take));
-    recorder.start();
+    try {
+      recorder.start();
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      notify("voice_failed");
+      return;
+    }
     state.take = take;
     showRecording();
+    take.endMeter = sheets.levels(stream);
     take.ticker = setInterval(() => (recorded() < LIMITS.record_seconds ? showTimer() : stopRecording(true)), 250);
   }
 
@@ -666,6 +727,8 @@
   function finishRecording(take) {
     if (take.done) return;
     take.done = true;
+    clearInterval(take.ticker);
+    if (take.endMeter) take.endMeter();
     take.stream.getTracks().forEach((track) => track.stop()); // the phone's mic light goes off
     state.take = null;
     showRecording();
@@ -711,24 +774,25 @@
   }
 
   function scrollDown() {
-    if (view.welcome.hidden) view.chat.scrollTop = view.chat.scrollHeight; // her first screen opens at its top
+    if (view.welcome.hidden) {
+      state.pinned = true;
+      view.latest.hidden = true;
+      view.chat.scrollTop = view.chat.scrollHeight;
+    }
   }
 
   function showCounter() {
     const used = view.text.value.length;
+    view.send.disabled = !view.text.value.trim();
     view.counter.hidden = LIMITS.text - used >= COUNTER_FROM;
     view.counter.textContent = `${used}/${LIMITS.text}`;
   }
 
   function startIn(firstMessage) {
     // a language she tapped: its first message, in its own script, starts her chat in it
+    if (view.welcome.hidden) return;
     send({ kind: "text", text: firstMessage });
     view.chat.focus({ preventScroll: true }); // the button she tapped is gone from the page
-  }
-
-  function outside(event, box) {
-    const area = box.getBoundingClientRect();
-    return event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom;
   }
 
   // ---------- what she taps ----------
@@ -752,8 +816,11 @@
     useLanguage(button.dataset.language);
     startIn(button.dataset.first);
   }));
-  $("more-open").addEventListener("click", () => view.more.showModal());
-  $("more-close").addEventListener("click", () => view.more.close());
+  $("begin").addEventListener("click", () => {
+    const button = document.querySelector(`.language[data-language="${state.language}"]`);
+    startIn(button.dataset.first);
+  });
+  $("cookie-retry").addEventListener("click", () => location.reload());
   view.more.querySelectorAll("[data-first]").forEach((button) => button.addEventListener("click", () => {
     view.more.close();
     startIn(button.dataset.first);
@@ -767,11 +834,6 @@
   $("speak").addEventListener("click", record);
   view.stop.addEventListener("click", () => stopRecording(true));
   $("cancel").addEventListener("click", () => stopRecording(false));
-  $("menu-open").addEventListener("click", () => view.menu.showModal());
-  $("menu-close").addEventListener("click", () => view.menu.close());
-  [view.menu, view.more].forEach((sheet) => sheet.addEventListener("click", (event) => {
-    if (event.target === sheet && outside(event, sheet)) sheet.close(); // a tap beside it
-  }));
   view.menu.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (button && button.dataset.command) {
@@ -790,7 +852,15 @@
     stopRecording(false); // a note cut off by another app or the lock screen is not sent half-made
   });
   window.addEventListener("online", read);
-  view.chat.addEventListener("scroll", () => { state.pinned = nearBottom(); }, { passive: true });
+  view.latest.addEventListener("click", () => {
+    scrollDown();
+    view.chat.focus({ preventScroll: true });
+  });
+  view.chat.addEventListener("scroll", () => {
+    if (!view.welcome.hidden) return;
+    state.pinned = nearBottom();
+    view.latest.hidden = state.pinned;
+  }, { passive: true });
   // the camera and mic row, a notice or the phone's keyboard make the chat area smaller
   if ("ResizeObserver" in window) new ResizeObserver(() => { if (state.pinned) scrollDown(); }).observe(view.chat);
 

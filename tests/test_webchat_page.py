@@ -22,7 +22,7 @@ from test_webchat_flow import CARE, KANNADA, MARK, PDF, Web, no_hidden_data
 
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.webchat import COOKIE, WebChatSetup, WebLimits, maker_for
-from angatlo.webchat_words import OTHER_FIRST_MESSAGES, WORDS
+from angatlo.webchat_words import ENGLISH_NAMES, NAMES, ORDER, OTHER_FIRST_MESSAGES, WORDS
 
 pytestmark = pytest.mark.render
 
@@ -392,6 +392,66 @@ def test_at_phone_size_a_tap_the_bot_refuses_for_good_leaves_her_question_open(s
         "console: Failed to load resource: the server responded with a status of 400 (Bad Request)"]
 
 
+def test_her_first_screen_is_the_chat_window_itself_and_her_message_box_stays_where_it_was(served, edge):
+    """Angatlo's logo and name on top, its first messages under them, and her message box at the foot of the
+    screen, where it still is once she has started."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    expect(page.locator("#welcome")).to_be_visible()
+    logo = page.locator(".bar-logo")
+    assert logo.get_attribute("src") == "/static/angatlo-logo.svg"  # the project's own, as on WhatsApp and the guide
+    assert logo.evaluate("(image) => image.naturalWidth") > 0
+    box = page.locator("#text").bounding_box()
+    assert box["y"] > PHONE["viewport"]["height"] * 0.8
+    page.locator("#begin").click()
+    angatlo_says(page, "Shall we start?")
+    assert page.locator("#text").bounding_box() == box
+    assert phone.close() == []
+
+
+def test_each_language_on_her_first_screen_stands_beside_its_english_name(served, edge):
+    """So a helper, a relative or a judge can read the list too, and no script is there without its name."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    for code in ORDER:
+        button = page.locator(f'#welcome .language[data-language="{code}"]')
+        expect(button).to_be_in_viewport(ratio=0.99)
+        for name in {NAMES[code], ENGLISH_NAMES[code]}:
+            assert button.get_by_text(name, exact=True).bounding_box()["width"] > 10, name  # shown, not only read out
+    assert phone.close() == []
+
+
+@pytest.mark.parametrize("device", [PHONE, LAPTOP], ids=["phone", "laptop"])
+def test_her_steps_are_above_her_chat_on_a_phone_and_beside_it_on_a_laptop(served, edge, device):
+    _, address = served
+    watched = Watched(edge, address, device)
+    page = watched.page
+    agree(page)
+    on_step(page, 1)
+    steps, chat = page.locator("#steps").bounding_box(), page.locator("#chat").bounding_box()
+    if device is PHONE:
+        assert steps["y"] + steps["height"] <= chat["y"]
+    else:
+        assert steps["x"] + steps["width"] <= chat["x"]
+    for name in page.locator("#steps .step-name").all():
+        assert name.bounding_box()["width"] > 10  # each step says its name
+    assert watched.close() == []
+
+
+@pytest.mark.parametrize("device", [PHONE, LAPTOP], ids=["phone", "laptop"])
+def test_the_picture_on_her_first_screen_comes_to_rest_within_five_seconds(served, edge, device):
+    """WCAG 2.2.2: what moves by itself for longer needs a button to stop it."""
+    _, address = served
+    watched = Watched(edge, address, device)
+    expect(watched.page.locator("#welcome")).to_be_visible()
+    ends = watched.page.evaluate(
+        "() => document.getAnimations().map((motion) => motion.effect.getComputedTiming().endTime)")
+    assert max(ends, default=0) <= 5000  # milliseconds
+    assert watched.close() == []
+
+
 def test_her_first_screen_stays_at_its_top_on_a_phone_too_small_to_hold_it(served, edge):
     """Her chat keeps its newest line in view when its area shrinks. Her first screen has none: there it stays at
     the top, also when her keyboard takes half the screen."""
@@ -468,6 +528,9 @@ def test_at_phone_size_the_checks_of_her_label_are_drawn_as_counts_and_still_rea
     checks = page.locator("#log .line-angatlo .words").filter(has=page.locator(".counts"))
     expect(checks).to_have_count(1)
     expect(checks.locator(".count")).to_have_count(3)  # fine, missing, not clear
+    signs = checks.locator(".count").evaluate_all("""counts => counts.map((count) =>
+      [getComputedStyle(count, "::before").content, getComputedStyle(count, "::after").borderRightWidth].join(" "))""")
+    assert len(set(signs)) == 3  # so red and green, which look alike to some, are not all that tells them apart
     [written] = [line["text"] for line in json.loads(phone.fetch("/chat/lines?after=0"))["lines"]
                  if "Missing:" in (line["text"] or "")]
     assert checks.evaluate("words => words.textContent") == written
@@ -499,6 +562,32 @@ def test_at_phone_size_the_top_says_that_her_connection_is_lost_until_it_is_back
     phone.context.set_offline(False)
     expect(page.locator("#status.offline")).to_have_count(0)
     expect(page.locator("#status")).to_have_text(words["subtitle"])
+    assert all("net::ERR_INTERNET_DISCONNECTED" in problem for problem in phone.close())
+
+
+@pytest.mark.parametrize("width", [320, 360, 375])
+def test_on_a_phone_the_top_keeps_its_height_as_its_line_changes(served, edge, width):
+    """The line under the name turns from what Angatlo is into her step, or a lost connection. Were the top to grow
+    with it, her chat would jump as she reads."""
+    web, address = served
+    phone = Watched(edge, address, PHONE | {"viewport": {"width": width, "height": 720}})
+    page = phone.page
+
+    def height() -> float:
+        return page.locator(".bar").bounding_box()["height"]
+
+    heights = [height()]
+    agree_and_send_her_label(phone, web)
+    for language, words in WORDS.items():
+        page.locator("#menu-open").click()
+        page.locator(f'[data-page-language="{language}"]').click()
+        page.locator("#menu-close").click()
+        expect(page.locator("#status")).to_have_text(words["step_now"].format(step=2, name=words["step_questions"]))
+        heights.append(height())
+    phone.context.set_offline(True)
+    expect(page.locator("#status.offline")).to_have_text(WORDS["hi-IN"]["offline"])
+    heights.append(height())
+    assert len(set(heights)) == 1, heights
     assert all("net::ERR_INTERNET_DISCONNECTED" in problem for problem in phone.close())
 
 
@@ -549,3 +638,151 @@ def test_a_long_run_of_spaces_in_a_message_does_not_freeze_her_page(served, edge
     }""")
     assert took < 500  # milliseconds
     assert phone.close() == []
+
+
+def test_the_example_is_local_and_leaves_her_message_alone(served, edge):
+    """Trying the sample or reading the guide should not send even the first line of a chat."""
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator("#text").fill("I make pickles")
+    page.locator("#example-open").click(timeout=3000)
+    example = page.locator("#example")
+    expect(example).to_be_visible()
+    expect(example.locator("[data-scene='1']")).to_be_visible()
+    for step in (2, 1, 2, 3):
+        page.locator("#example-back" if step == 1 else "#example-next").click()
+        expect(example.locator(f'[data-scene="{step}"]')).to_be_visible()
+    page.locator("#example-next").click()
+    expect(example).to_be_hidden()
+    expect(page.locator("#example-open")).to_be_focused()
+    page.locator("#help-open").click()
+    expect(page.locator("#guide")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#text")).to_have_value("I make pickles")
+    assert json.loads(phone.fetch("/chat/lines?after=0"))["lines"] == []
+    assert web.sarvam.requests == []
+    assert phone.close() == []
+
+
+@pytest.mark.parametrize("device", [PHONE, LAPTOP], ids=["phone", "laptop"])
+def test_one_tap_starts_the_check_but_no_media_before_consent(served, edge, device):
+    _, address = served
+    watched = Watched(edge, address, device)
+    page = watched.page
+    expect(page.locator("#begin")).to_be_in_viewport(ratio=0.99)
+    expect(page.locator("#text")).to_be_in_viewport(ratio=0.99)
+    expect(page.locator("#tools")).to_be_hidden()
+    page.locator("#begin").click()
+    expect(page.locator("#log .line-her")).to_have_count(1)
+    expect(page.locator("#log .line-her .words")).to_have_text(FIRST_MESSAGES["en-IN"])
+    angatlo_says(page, "Shall we start?")
+    guide = page.locator("#log details")
+    expect(guide.locator("summary")).to_be_visible()
+    expect(guide.locator("ol")).to_be_hidden()
+    guide.locator("summary").click()
+    expect(guide.locator("li")).to_have_count(4)
+    expect(guide.locator("li").last).to_contain_text("ONDC")
+    guide.locator("summary").click()
+    expect(page.locator("#tools")).to_be_hidden()
+    expect(page.locator("#photo-tips")).to_be_hidden()
+    tap(page, "Yes")
+    expect(page.locator("#photo-tips")).to_be_in_viewport(ratio=0.99)
+    for button in ("#camera", "#gallery", "#speak", "#text", "#send"):
+        expect(page.locator(button)).to_be_in_viewport(ratio=0.99)
+    assert watched.close() == []
+
+
+def test_paging_back_never_loses_her_place_until_she_asks_for_the_latest_line(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    expect(page.locator("#photo-tips")).to_be_hidden()
+    page.locator("#chat").evaluate("(node) => { node.scrollTop = 0; }")
+    expect(page.locator("#latest")).to_be_visible()
+    web.bot.messenger.send_text(phone.maker(), "A later reply")
+    angatlo_says(page, "A later reply")
+    assert page.locator("#chat").evaluate("(node) => node.scrollTop") == 0
+    page.locator("#latest").click()
+    expect(page.locator("#latest")).to_be_hidden()
+    expect(page.locator("#log .line").last).to_be_in_viewport(ratio=0.99)
+    assert phone.close() == []
+
+
+def test_reduced_motion_suppresses_entrances_and_the_example_scan(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.emulate_media(reduced_motion="reduce")
+    expect(page.locator("#welcome")).to_be_visible()
+    assert page.evaluate("document.getAnimations().length") == 0
+    page.locator("#example-open").click()
+    assert page.evaluate("document.getAnimations().length") == 0
+    assert phone.close() == []
+
+
+def test_the_photo_opens_in_place_and_can_be_enlarged_by_keyboard(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    photo = page.locator("#log .line-her a.picture")
+    photo.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#viewer")).to_be_visible()
+    expect(page.locator("#zoom-photo")).to_have_attribute("src", photo.get_attribute("href"))
+    page.locator("#rotate").press("Enter")
+    expect(page.locator("#zoom-frame")).to_have_attribute("data-turn", "1")
+    page.locator("#zoom").press("Space")
+    expect(page.locator("#zoom")).to_have_attribute("aria-pressed", "true")
+    assert page.locator("#zoom-frame").evaluate("(frame) => frame.scrollWidth > frame.clientWidth")
+    page.keyboard.press("Escape")
+    expect(page.locator("#viewer")).to_be_hidden()
+    expect(photo).to_be_focused()
+    expect(page.locator("#zoom-photo")).not_to_have_attribute("src", re.compile(".+"))
+    photo.press("Enter")
+    expect(page.locator("#zoom-frame")).to_have_attribute("data-turn", "0")
+    expect(page.locator("#zoom")).to_have_attribute("aria-pressed", "false")
+    page.locator("#viewer-close").click()
+    assert phone.close() == []
+
+
+def test_recording_uses_one_mic_and_releases_the_level_meter_on_cancel(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE, before=SLOW_MIC)
+    page = phone.page
+    agree(page)
+    page.locator("#speak").click()
+    assert page.evaluate("startMics()") == 1
+    expect(page.locator("#levels")).to_be_visible()
+    page.wait_for_function("""() => {
+      const meter = document.getElementById("levels");
+      return meter.getContext("2d").getImageData(0, 0, meter.width, meter.height).data.some(value => value > 0);
+    }""")
+    page.locator("#cancel").click()
+    page.wait_for_function(MICS_OFF)
+    expect(page.locator("#levels")).to_be_hidden()
+    expect(page.locator("#log .line-her audio")).to_have_count(0)
+    assert phone.close() == []
+
+
+def test_a_browser_blocking_the_cookie_gets_one_reload_then_a_way_back(served, edge):
+    _, address = served
+    with edge.new_context(**PHONE) as context:
+        page = context.new_page()
+        requests = []
+
+        def refuse(route):
+            requests.append(route.request.url)
+            route.fulfill(status=401, json={"error": "no_cookie"})
+
+        page.route("**/chat/lines?*", refuse)
+        page.goto(address)
+        expect(page.locator("#cookie-error")).to_be_visible()
+        expect(page.locator("#text")).to_be_hidden()
+        assert len(requests) == 2
+        page.unroute("**/chat/lines?*")
+        page.locator("#cookie-retry").click()
+        expect(page.locator("#welcome")).to_be_visible()
+        expect(page.locator("#cookie-error")).to_be_hidden()
