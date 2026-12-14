@@ -46,6 +46,23 @@ In a second window, open the tunnel: `cloudflared tunnel --url http://127.0.0.1:
 
 If another program already uses port 8000, first run `$env:ANGATLO_PORT = "8010"`, and give the tunnel the same port.
 
+## Deploy on Render
+
+The web chat runs on Render's **free** plan from this repository's `Dockerfile` and `render.yaml` (a Blueprint). The user opens one link, pastes one key and clicks Apply; nothing is built on the laptop.
+
+1. Open `https://dashboard.render.com/blueprint/new?repo=https://github.com/Harshith029/angatlo` and sign in.
+2. Give the Blueprint a name if it asks, and paste the Sarvam key into the `SARVAM_API_KEY` box. It is never stored in git.
+3. Click **Apply**. The first build takes several minutes. The chat is then at `https://angatlo.onrender.com` (Render adds a suffix if the name is taken; its own `RENDER_EXTERNAL_HOSTNAME` is served either way).
+4. To keep it awake, add the repository variable `ANGATLO_URL` (the address above) under Settings, Secrets and variables, Actions, Variables. `.github/workflows/keep-warm.yml` then asks for `/health` every 10 minutes until 31 Dec 2026.
+
+What a visitor will notice on the free plan:
+
+- **It sleeps** after 15 minutes without a visit, and waking takes about a minute, during which Render shows its own loading page. The keep-warm job makes this rare, not impossible.
+- **Its disk is wiped** at every restart, deploy and sleep. Chats, her case, her labels and the helper's notes are lost then; a visitor with an old cookie simply gets a fresh, empty chat.
+- **One small instance:** 0.1 CPU and 512 MB of memory, no scaling. The label is drawn by a light headless Chromium, one at a time.
+- **There is no café helper.** With `ANGATLO_DEMO_HELPER=on`, a stand-in closes the FSSAI check and a failed listing check a few seconds after they open, with a made-up shop in Mysuru (example.com email, no real phone number), and tells her "In this demo, the café helper's step is simulated." Every other kind of task waits for a person, and nobody is there: it is a demo, not a service.
+- **The day's Sarvam spend is capped at ₹100** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait.
+
 ## Commands
 
 Each runs as `py -3.11 -m angatlo.cli.<name>`, after `$env:PYTHONPATH = "src"`. The top of each file in `src/angatlo/cli/` says more.

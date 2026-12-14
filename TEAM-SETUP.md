@@ -140,6 +140,21 @@ Good to know:
 - **Idle web chats are deleted after 30 days.** A web chat with no new line, no new file and no change to her case or shop for 30 days is deleted the same way. This runs when the bot starts, then once a day. Opening the chat only to read it does not count. WhatsApp makers are never deleted this way, and neither is a web chat with a message the bot took but has not finished: that message runs first. Each run deletes at most 100 chats, so if more than 100 are due, some go a day or more after their 30 days. The web chat started on 4 Dec, so nothing is deleted before 3 Jan 2027. The bot's log says how many chats were deleted, never whose. A log line "deleted rows not yet erased from the database files" means the erase after a delete did not finish, so older copies of the deleted rows are still on disk, in `angatlo.db` and `angatlo.db-wal`. The end of the line says why: `reason=busy` means something else was using the database at that moment; any other reason means SQLite itself failed, for example on a full disk or a file it cannot write. Until an erase finishes, the console's top bar also says "Deleted rows not yet erased, since" and the time it first failed. The next delete or the next day's run tries again. If the top bar keeps showing it, or a day later the log line turns into an error: for `reason=busy`, something is holding the database open, such as a database viewer, a backup copy in progress or another `angatlo` command, so close it; for any other reason, check the laptop's free disk space and the log lines just before it.
 - **Spending.** Fixed messages, such as the guide, the question to start and the button titles, are translated and spoken once per language and then reused, so only the first chat in each language pays for them. A full case costs about ₹10 to ₹15 of Sarvam. When Sarvam is down, the bot tries each voice note up to three times, and the cap counts every try even when Sarvam charged nothing, so a long outage can use up the day's cap. Raising `SARVAM_DAILY_RUPEES` for the user-test days is the team leader's decision. If the console's spend keeps rising while nobody is testing, someone else may have the link: close the tunnel and start a new one. Every maker then starts over, but her case stays in the console.
 
+### The public demo on Render's free plan
+
+The same web chat can run in a container on Render, for the judges (README "Deploy on Render", ADR 0005). The settings it uses, all optional and empty on this laptop (`.env.example` has them):
+
+| Setting | What it does | On this laptop | On Render |
+|---|---|---|---|
+| `ANGATLO_HOST` | the address the chat listens on; the helper console always stays on 127.0.0.1 | `127.0.0.1` | `0.0.0.0` |
+| `ANGATLO_BROWSER_CHANNEL` | the browser that draws labels | `msedge` | `chromium` (the light headless shell) |
+| `ANGATLO_DEMO_HELPER` | `on`: a stand-in closes the two café-helper tasks a judge would wait on, and says the step is simulated | `off` | `on` |
+| `ANGATLO_TRUST_FORWARDED` | `on`: her address for the limits comes from Render's `X-Forwarded-For` | `off` | `on` |
+| `PORT`, `RENDER_EXTERNAL_HOSTNAME` | Render's own; used when `ANGATLO_PORT` and `ANGATLO_PUBLIC_HOST` are empty | not set | set by Render |
+| `SARVAM_DAILY_RUPEES` | the day's Sarvam cap | `25` | `100` |
+
+The Sarvam key is pasted into Render's page by the user, never into a file.
+
 ## 11. The accuracy run (9 December)
 This gives the number we publish: how often Angatlo calls a label item fine when the graders found it missing or unclear (the false-pass rate). It runs once, on the 15 held-out labels, after they are graded as in section 5.
 
