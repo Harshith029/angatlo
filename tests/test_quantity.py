@@ -145,6 +145,30 @@ def test_one_pack_with_its_amount_stays_clear(text, amount, unit):
 
 
 @pytest.mark.parametrize("text, amount, unit", [
+    ("1 पैकेट 500 g", "500", "g"), ("500 ग्राम का 1 पैकेट", "500", "g"), ("1 ಪ್ಯಾಕೆಟ್ 200 g", "200", "g"),
+    ("1 ప్యాకెట్ 250 g", "250", "g"), ("1 பாக்கெட் 100 g", "100", "g"), ("1 প্যাকেট 500 g", "500", "g"),
+    ("1 बोतल 500 ml", "500", "ml"), ("200 g / 1 डिब्बा", "200", "g"),
+])
+def test_a_count_of_one_pack_written_in_her_script_stays_clear(text, amount, unit):
+    """"1 पैकेट 500 g" was refused: the 1 before an Indian-script word was taken for the amount printed again."""
+    assert parse_quantity(text) == Quantity(Decimal(amount), unit)
+
+
+@pytest.mark.parametrize("text", ["3 पैकेट 500 g", "500 g x 2 डिब्बे", "200 g / 250 ग्राम", "1 पैकेट 500 g / 400 ग्राम"])
+def test_more_packs_or_another_amount_in_her_script_is_still_asked_again(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text", ["500 g x 1.5", "500 g, pack of 1.5", "1.5 packs of 500 g", "500 g x 1/2",
+                                  "pack of 1,5 - 500 g", "1.5 पैकेट 500 g"])
+def test_a_count_of_packs_that_is_no_whole_number_is_read_in_full_and_asked_again(text):
+    """"500 g x 1.5" was read as "x 1", a count of one, so 500 g passed."""
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text, amount, unit", [
     ("Net Wt. 200 g / नेट वजन 200 ग्राम", "200", "g"), ("नेट वजन २०० ग्राम / Net Wt. 200 g", "200", "g"),
     ("1 kg (1000 g)", "1", "kg"), ("0.5 l (500 ml)", "0.5", "l"), ("500 g / ½ kg", "500", "g"),
     ("200 g / 0.2 kg / 7.05 oz", "200", "g"), ("Net Wt. 200 g - नेट वजन 200 ग्राम", "200", "g"),
