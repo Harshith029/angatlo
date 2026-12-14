@@ -157,6 +157,7 @@ class _Outcome:
     error: str = ""  # the error type when it failed
     case_updated: bool = False  # her case took the helper's answer, even if the task was not then marked closed
     superseded: bool = False  # a newer task of the same kind was waiting, so this one closed without an answer
+    changed: bool = False  # its details changed while the answer waited, so it stays open, to be checked again
     closed: bool = False  # its rows are closed: whatever fails after that, the close stands
     gone: bool = False  # a delete ahead of it in her queue took her task and chat, so nothing was written
 
@@ -331,6 +332,9 @@ def create_console(console: Console, port: int) -> FastAPI:
                        "her case will not take the answer twice." if outcome.case_updated else
                        f"It could not be closed ({outcome.error}). Nothing was saved: try again.")
             return page(request, "task.html", 502, **_task_context(console, found, [problem], submitted))
+        if outcome.changed:
+            return page(request, "task.html", 409, **_task_context(
+                console, console.handoffs.get(handoff_id) or found, [f"{CHANGED} Check it again, then save."]))
         if outcome.superseded:
             return RedirectResponse(f"/?superseded={handoff_id}", status_code=303)
         return RedirectResponse(f"/?closed={handoff_id}", status_code=303)
@@ -403,6 +407,8 @@ def _apply(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
       meanwhile, say a listing check that fails again, is a new task the helper must still see;
     - a task with a newer one of its kind waiting is out of date: it is closed without telling her case
       anything, so an answer from the old page can never settle the new task;
+    - a task whose details changed since the helper's page (she gave another number) stays open: the answer was
+      about the old ones (CodeRabbit on #16);
     - a task closed meanwhile (a second click) is left alone. A failure leaves it open, to try again; her
       case ignores an answer it already took, so trying again only closes it."""
     try:
@@ -422,6 +428,9 @@ def _close(console: Console, task: Handoff, maker_id: str, facts: Mapping[str, s
     if any(row_id > task.id for row_id in covered):
         console.handoffs.close([row_id for row_id in covered if row_id <= task.id])
         outcome.superseded = True
+        return
+    if _fingerprint(current.detail) != _fingerprint(task.detail):
+        outcome.changed = True
         return
     if maker_id:
         console.runtime.resolve_handoff(maker_id, task.kind, facts)

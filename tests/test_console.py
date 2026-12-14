@@ -488,6 +488,56 @@ def test_a_close_still_running_says_so_instead_of_claiming_it_is_done(tmp_path):
         database.close()
 
 
+class Changing:
+    """A queue in which something else changes her task just before the helper's answer runs."""
+
+    def __init__(self) -> None:
+        self.change = lambda: None
+
+    def submit(self, key, task):
+        self.change()
+        task()
+        return True
+
+
+NEW_NUMBER = {"number": "22345678901234"}
+
+
+def test_a_task_that_changes_while_its_answer_waits_in_her_queue_is_left_open(tmp_path):
+    """CodeRabbit's re-check of #16: the old answer did not verify her new number, but it closed the task that asks
+    about it, so nobody would have checked it."""
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        later, recording = Later(), Recording()
+        desk = Desk(database, queue=later, wait_seconds=0.05)
+        run_demo(desk.world)
+        task_id = desk.open_task()
+        desk.world.runtime.resolve_handoff = recording.resolve_handoff
+        desk.close(task_id, {"fssai_verified": "yes"})
+        desk.handoffs.open(desk.cases.load(MAKER).case_id, "verify_fssai", NEW_NUMBER)
+        later.run_all()
+        assert recording.kinds == []  # her case is not told the old answer
+        [task] = desk.handoffs.waiting()
+        assert (task.id, dict(task.detail)) == (task_id, NEW_NUMBER)
+    finally:
+        database.close()
+
+
+def test_the_helper_sees_the_new_details_of_a_task_that_changed_as_the_answer_ran(tmp_path):
+    database = Database(tmp_path / "angatlo.db")
+    try:
+        changing = Changing()
+        desk = Desk(database, queue=changing)
+        run_demo(desk.world)
+        case_id = desk.cases.load(MAKER).case_id
+        changing.change = lambda: desk.handoffs.open(case_id, "verify_fssai", NEW_NUMBER)
+        page = desk.close(desk.open_task(), {"fssai_verified": "yes"})
+        assert page.status_code == 409 and CHANGED in page.text and NEW_NUMBER["number"] in page.text
+        assert len(desk.handoffs.waiting()) == 1
+    finally:
+        database.close()
+
+
 def test_two_quick_clicks_close_the_task_once(tmp_path):
     database = Database(tmp_path / "angatlo.db")
     try:
