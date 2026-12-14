@@ -11,6 +11,9 @@ from types import MappingProxyType
 from angatlo.models import Finding, FixKind, LabelReading, Product, Status
 from angatlo.rules.allergens import SULPHITE, declared_groups, detect_allergen_groups
 from angatlo.rules.items import ITEMS, ItemSpec
+from angatlo.rules.nutrition_values import PER_100, has_values, nutrition_problems
+from angatlo.rules.printed_dates import printed_date
+from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 FSSAI_DIGITS = 14
 SHORT_SHELF_LIFE_DAYS = 7  # Reg 8(3): may leave out the manufacture date
@@ -33,7 +36,6 @@ NOT_THE_TOTAL = MappingProxyType({
 })
 # The table's values must be per 100 g or 100 ml (Reg 5(3)), not only per serving: "per 100 g",
 # "Per (100g)" or "kcal/100 g". A pack size of 100 g says nothing about what the values are for.
-PER_100 = re.compile(r"(?:\bper|/)\s*[(\[]?\s*100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
 ALLOWED_LANGUAGES = frozenset({"english", "hindi"})
 VEG_MARKS = frozenset({"veg", "non-veg", "nonveg", "non veg"})
 
@@ -45,7 +47,6 @@ PIN_CODE = re.compile(
     re.IGNORECASE)
 PHONE = re.compile(r"(?:\+?91[\s-]?)?\b[6-9]\d{9}\b|\b1800[\s-]?\d{3}[\s-]?\d{3,4}\b|\b0\d{2,4}[\s-]?\d{6,8}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-QUANTITY = re.compile(r"\d+(?:\.\d+)?\s*(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?)\b", re.IGNORECASE)
 TAX_WORDS = re.compile(r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*taxes", re.IGNORECASE)
 # An additive written into the ingredient list: an INS or E number, or a functional class (Reg 5(5)).
 _INS_NUMBER = r"\b(?:INS|E)[\s-]?\d{3,4}[a-z]?\b"
@@ -168,6 +169,12 @@ def _nutrition(reading: LabelReading, product: Product) -> Verdict:
     if not PER_100.search(reading.nutrition_text):  # not seen: the table may lack it, or the reader its heading
         return Verdict(Status.UNCLEAR, "Couldn't see values per 100 g or per 100 ml; values only per serving "
                                        "are not enough.")
+    if not has_values(reading.nutrition_text):
+        return Verdict(Status.UNCLEAR, "The table names its nutrients but no value could be read.", FixKind.LAB)
+    problems = nutrition_problems(reading.nutrition_text)
+    if problems:
+        return Verdict(Status.UNCLEAR, "These values cannot all be right: " + " ".join(problems) +
+                       " They need checking against the lab report.", FixKind.LAB)
     return Verdict(Status.PRESENT)
 
 
@@ -345,7 +352,11 @@ def _net_qty(reading: LabelReading, product: Product) -> Verdict:
     text = reading.net_quantity.strip()
     if not text:
         return Verdict(Status.MISSING, "No net quantity seen.")
-    if not QUANTITY.search(text):
+    try:
+        found = parse_quantity(text)
+    except UnclearQuantity:
+        return Verdict(Status.UNCLEAR, "The net quantity is not one clear amount with one unit, such as 200 g.")
+    if found is None:
         return Verdict(Status.MISSING, "The net quantity needs its unit: g, kg, ml or l.")
     return Verdict(Status.PRESENT)
 
@@ -384,6 +395,11 @@ def _dates(reading: LabelReading, product: Product) -> Verdict:
         return Verdict(Status.MISSING, note, FixKind.LAB)
     if not reading.mfg_or_pack_date.strip() and not _may_skip_packing_date(product):
         return Verdict(Status.MISSING, "No packing or manufacture date seen.", FixKind.HER_FACT)
+    packed = printed_date(reading.mfg_or_pack_date)
+    use_by = printed_date(reading.use_by_or_expiry, last_day=True)
+    if packed is not None and use_by is not None and use_by <= packed:
+        return Verdict(Status.UNCLEAR, "The use-by date is on or before the packing date; the dates need a check.",
+                       FixKind.HER_FACT)
     return Verdict(Status.PRESENT)
 
 

@@ -219,6 +219,12 @@ def test_negated_future_or_very_old_dates_are_asked_again(text):
     assert parse("q_packing_date", text) is None
 
 
+def test_a_packing_date_after_today_is_asked_again_and_today_still_works():
+    """BUG-07: a batch not yet packed is a plan, not a batch."""
+    assert parse("q_packing_date", "4/12/2026") is None
+    assert parse("q_packing_date", "3/12/2026") == "2026-12-03"
+
+
 def test_fssai_number_needs_all_fourteen_digits():
     assert parse("q_fssai", "2012345678901") is None
 

@@ -33,8 +33,8 @@ ONDC_CATEGORY = MappingProxyType({
 
 # Words for a 'Contains:' line; each is recognised by rules.allergens for exactly its own group.
 ALLERGEN_LABEL_WORDS = MappingProxyType({
-    GLUTEN: "wheat (gluten)",
-    "crustaceans": "crustaceans (prawn)",
+    GLUTEN: "cereals containing gluten",  # never "wheat": oats or barley do not make wheat (BUG-10)
+    "crustaceans": "crustaceans",  # never "prawn": a crab is not one
     "milk": "milk",
     "egg": "egg",
     "fish": "fish",

@@ -99,8 +99,20 @@ class HelperResolved:
     facts: Mapping[str, str] = field(default_factory=_empty)
 
 
+@dataclass(frozen=True)
+class LabelNotSent:
+    """Her label was made but neither file reached her (BUG-02): she cannot approve what she has not seen."""
+    reason: str
+
+
+@dataclass(frozen=True)
+class BatchNotSaved:
+    """Her batch record could not be written (BUG-03): her approval is not final until it is kept."""
+    reason: str
+
+
 Event = (TextIn | ButtonIn | PhotoIn | TimerFired | LabelRead | ReadFailed | Rendered | RenderFailed
-         | Validated | ValidatorDown | Submitted | SubmitFailed | HelperResolved)
+         | Validated | ValidatorDown | Submitted | SubmitFailed | HelperResolved | LabelNotSent | BatchNotSaved)
 
 
 # ---------- commands (core -> outside world) ----------

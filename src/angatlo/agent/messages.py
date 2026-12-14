@@ -72,6 +72,13 @@ MESSAGES = MappingProxyType({
     # label
     "rendering": "Your corrected label is being made now.",
     "label_ready": "Here is your corrected label. Please check it carefully. Shall I use this label?",
+    "dates_expired": "A batch packed on {packed} with a shelf life of {days} days is already past its use-by date "
+                     "({use_by}), so I cannot make a label for it. Please tell me the packing date and the shelf "
+                     "life again.",
+    "dates_in_future": "The packing date {packed} has not come yet. I make a label only for a batch you have "
+                       "already packed. Please tell me the packing date again when it is packed.",
+    "batch_not_saved": "I could not save the record of this batch, so your approval is not final yet. "
+                       "Please tap the button to approve your label again.",
     # price and where to sell
     "price_review": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission, the lowest "
                      "safe price is Rs {floor}. You chose Rs {price}. Shall I use Rs {price}?"),
@@ -169,6 +176,7 @@ HANDOFF_TOPICS = MappingProxyType({
     "shelf_life_test": "a shelf-life test",
     "listing_error": "your online listing",
     "render_failed": "making your label",
+    "label_delivery": "sending your label to you",
     "maker_asked": "your question",
     "message_lost": "your last message",
 })

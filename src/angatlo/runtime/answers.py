@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 from angatlo.agent.events import Intent
 from angatlo.agent.questions import Kind, Question
+from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 # Zero of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam digits.
 _ZEROS = (0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66)
@@ -52,7 +53,7 @@ MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
-MAX_FUTURE_DAYS = 1
+MAX_FUTURE_DAYS = 0  # a batch not packed yet is a plan, not a batch (BUG-07)
 
 MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "crore": 10_000_000,
                                 "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})
@@ -61,8 +62,6 @@ DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
 DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
 YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-QUANTITY = re.compile(r"(\d+(?:\.\d+)?)\s*(kgs?|kilos?|kilograms?|gms?|grams?|g|ml|millilit(?:re|er)s?|"
-                      r"ltrs?|lit(?:re|er)s?|l)\b")
 SHELF_LIFE_FIELD = "shelf_life_days"
 DAYS_PER_UNIT = MappingProxyType({
     365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
@@ -203,12 +202,13 @@ def _care(clean: str) -> str | None:
 
 
 def _quantity(clean: str) -> str | None:
-    found = QUANTITY.search(DIGIT_COMMA.sub("", clean))
-    if not found:
+    """Her net quantity as one amount and unit, such as "0.5 kg" for "1/2 kg"; None (she is asked again) when her
+    words hold no quantity or an unclear one: "2 x 250 g", "20 g + 30 g", "0 g" (BUG-08)."""
+    try:
+        found = parse_quantity(clean)
+    except UnclearQuantity:
         return None
-    unit = found.group(2)
-    canonical = "kg" if unit.startswith("k") else "ml" if unit.startswith("m") else "l" if unit.startswith("l") else "g"
-    return f"{found.group(1)} {canonical}"
+    return str(found) if found else None
 
 
 def _fssai(clean: str) -> str | None:

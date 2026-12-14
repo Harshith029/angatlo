@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
@@ -235,6 +235,12 @@ def _render(case: Case, merged: LabelReading, product: Product, full_hash: str,
     return StepResult(rendering, (*before, RenderLabel(merged, product, full_hash), Say("rendering")))
 
 
+def _is_made(case: Case, full_hash: str) -> bool:
+    """Her label of this version was really rendered: its hash is kept before rendering starts, so the hash
+    alone proves nothing (BUG-01). Only the two files a successful render leaves count."""
+    return case.label_hash == full_hash and bool(case.label_png) and bool(case.label_pdf)
+
+
 def advance(case: Case, policy: Policy) -> StepResult:
     """Decide what to do next. Called after every change to the case."""
     product = product_of(case)
@@ -263,7 +269,9 @@ def advance(case: Case, policy: Policy) -> StepResult:
         return handoff(case, "register_fssai", {"number": merged.fssai_number}, opened)
     full_hash = content_hash(merged, product)
     if f"G1:{short(full_hash)}" not in case.approvals:
-        return _render(case, merged, product, full_hash, opened) if case.label_hash != full_hash else label_review(case)
+        if _is_made(case, full_hash):
+            return label_review(case)
+        return _render(case, merged, product, full_hash, opened)
     return _after_label(case, policy)
 
 
@@ -352,6 +360,28 @@ def batch_of(case: Case) -> RecordBatch | None:
     if not batch or not days.isdecimal() or int(days) < 1:
         return None
     return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
+
+
+def dates_problem(case: Case, today: date) -> Say | None:
+    """Her packing date and shelf life cannot make a batch she may label: one packed after today is a plan, and one
+    already past its use-by date cannot be sold (BUG-07). None when they are fine or not both given yet."""
+    try:
+        packed = date.fromisoformat(case.fact("packing_date") or "")
+    except ValueError:
+        return None
+    if packed > today:
+        return Say("dates_in_future", MappingProxyType({"packed": day_month_year(packed)}))
+    days = case.fact("shelf_life_days") or ""
+    if not days.isdecimal() or int(days) < 1:
+        return None
+    try:
+        use_by = packed + timedelta(days=int(days))
+    except OverflowError:
+        return None
+    if use_by < today:
+        return Say("dates_expired", MappingProxyType({"packed": day_month_year(packed), "days": days,
+                                                      "use_by": day_month_year(use_by)}))
+    return None
 
 
 def freshness_say(case: Case) -> tuple[Say, ...]:

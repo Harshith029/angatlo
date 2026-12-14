@@ -21,8 +21,9 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
 from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MESSAGES
+from angatlo.agent.planner import price_key
 from angatlo.agent.policy import DEFAULT_POLICY
-from angatlo.agent.state import Case, Stage
+from angatlo.agent.state import Case, Source, Stage, with_fact
 from angatlo.catalogue import FoodMark, seller_code
 from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
@@ -145,6 +146,81 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
     assert world.meter.total("sarvam_stt", "calls") == 3
     assert case.language == "te-IN"
+
+
+def test_a_label_that_could_not_be_sent_cannot_be_approved_and_goes_to_a_helper():
+    """BUG-02: with both files undelivered she could still approve, and the case reached a submission."""
+    world = make_world()
+    phone = run_demo(world)
+    world.messenger.fail_media_with = TemporaryError("whatsapp 503")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    stale_approval = phone.last_buttons()[0]
+    case = world.case(MAKER)
+    assert case.stage == Stage.WAITING and "label_delivery" in case.open_handoffs
+    assert "label_ready" not in world.audit.said(case.case_id)  # no approve button for a label she never got
+    phone.tap(stale_approval)
+    assert world.case(MAKER).stage == Stage.WAITING and world.batches.kept == []
+    world.messenger.fail_media_with = None
+    made_before = world.renderer.rendered
+    world.runtime.resolve_handoff(MAKER, "label_delivery", {})
+    assert world.renderer.rendered == made_before + 1  # marking it done makes her label again, then sends it
+    assert world.case(MAKER).stage == Stage.LABEL_REVIEW
+    assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
+    phone.tap(phone.last_buttons()[0])
+    assert len(world.batches.kept) == 1
+
+
+def test_a_batch_record_that_could_not_be_saved_keeps_the_label_waiting_for_approval():
+    """BUG-03: the failed write was only logged, and the case went on to a submission with no batch kept."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    world.batches.fail_with = TemporaryError("disk busy")
+    phone.tap(phone.last_buttons()[0])
+    case = world.case(MAKER)
+    said = world.audit.said(case.case_id)
+    assert case.stage == Stage.LABEL_REVIEW and world.batches.kept == []
+    assert said[-2:] == ["batch_not_saved", "label_ready"] and "ask_unit_cost" not in said
+    world.batches.fail_with = None
+    phone.tap(phone.last_buttons()[0])
+    assert world.case(MAKER).stage == Stage.ASKING and len(world.batches.kept) == 1
+
+
+def test_a_helper_she_asked_for_before_her_approval_is_not_forgotten_when_her_batch_is_not_saved():
+    """Code review of #14, 14 Dec: every open task was dropped with the approval, so nobody waited for her helper."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    approve = phone.last_buttons()[0]
+    phone.text("helper")
+    world.batches.fail_with = TemporaryError("disk busy")
+    phone.tap(approve)
+    case = world.case(MAKER)
+    assert case.stage == Stage.LABEL_REVIEW and case.open_handoffs == {"maker_asked"}
+    world.batches.fail_with = None
+    phone.tap(approve)
+    assert world.case(MAKER).stage == Stage.WAITING and len(world.batches.kept) == 1
+    world.runtime.resolve_handoff(MAKER, "maker_asked", {})
+    assert world.case(MAKER).pending == "q_unit_cost"
+
+
+def test_a_task_that_never_went_out_because_her_batch_was_not_saved_is_not_left_open():
+    """The step after her approval would open a task for her licence. It is skipped, so no helper will ever close it."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    case = world.case(MAKER)
+    for name, value in (("unit_cost", "50"), ("selling_price", "150"), ("annual_sales", "30000000"),
+                        ("sells_other_states", "no"), ("gst_registered", "yes")):
+        case = with_fact(case, name, value, Source.MAKER)
+    world.store.save(replace(case, approvals=case.approvals | {f"G2:{price_key(case)}"}), case.version)
+    world.batches.fail_with = TemporaryError("disk busy")
+    phone.tap(phone.last_buttons()[0])
+    case = world.case(MAKER)
+    assert case.stage == Stage.LABEL_REVIEW and case.open_handoffs == frozenset()
+    world.batches.fail_with = None
+    phone.tap(phone.last_buttons()[0])
+    assert world.case(MAKER).open_handoffs == {"fssai_licence"}
 
 
 def test_she_can_answer_a_read_back_by_voice():

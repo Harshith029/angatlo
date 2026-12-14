@@ -494,6 +494,19 @@ def test_label_approval_is_tied_to_the_label_version():
     assert said(commands) == ["label_ready"]
 
 
+def test_a_label_that_failed_to_render_is_made_again_and_never_offered_for_approval():
+    """BUG-01: the hash is kept before rendering, so a helper closing render_failed took it for a made label."""
+    case, _ = _through_label_questions()
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
+    case, _ = run(case, RenderFailed("browser crashed"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("render_failed", {}))
+    assert case.stage == Stage.RENDERING
+    assert any(isinstance(c, RenderLabel) for c in commands)
+    assert "label_ready" not in said(commands)
+    assert case.label_png is None and case.label_pdf is None
+
+
 def test_spoken_yes_at_a_gate_only_repeats_the_buttons():
     case, _ = _rendered()
     case, commands = run(case, TextIn(text="haan", answer="yes"))
@@ -511,6 +524,55 @@ def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_lif
     _, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert [c for c in commands if isinstance(c, RecordBatch)] == [
         RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")]
+
+
+def _through_dates(packed, days):
+    yes = ButtonIn("RB:yes")
+    return run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+               ButtonIn("A:q_batch:new"), answer(packed), yes, ButtonIn("A:q_shelf_basis:own_trial"),
+               answer(days), yes)
+
+
+@pytest.mark.parametrize("packed, days, said_message", [
+    ("2026-01-01", "120", "dates_expired"),  # use-by 1 May 2026, long gone on 3 Dec 2026
+    ("2026-11-30", "2", "dates_expired"),  # use-by 2 Dec 2026, a day ago
+])
+def test_dates_that_make_an_expired_or_unpacked_batch_are_asked_again_not_labelled(packed, days, said_message):
+    """BUG-07: these went all the way to a submitted listing."""
+    case, commands = _through_dates(packed, days)
+    assert said_message in said(commands)
+    assert case.stage == Stage.ASKING and case.pending == "q_packing_date"
+    assert case.fact("packing_date") is None and case.fact("shelf_life_days") is None
+
+
+def test_her_shelf_life_is_asked_again_even_when_the_pack_prints_a_use_by_date():
+    """Code review of #14, 14 Dec: the use-by date on her old pack filled the gap, so her shelf life was never asked
+    again, and the batch on her new label was already past that date."""
+    printed = replace(SAMBAR, mfg_or_pack_date="", use_by_or_expiry="Use by: 30/11/2026")
+    yes = ButtonIn("RB:yes")
+    case, _ = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(printed),
+                  ButtonIn("A:q_category:spice_mix"), answer("20123456789012"), yes, answer("9876543210"), yes,
+                  ButtonIn("A:q_batch:new"), answer("2026-12-01"), yes, ButtonIn("A:q_shelf_basis:own_trial"))
+    case, commands = run(case, answer("1"), yes)  # use-by 2 Dec 2026, a day ago
+    assert "dates_expired" in said(commands) and case.pending == "q_packing_date"
+    case, _ = run(case, answer("2026-11-29"), yes)
+    assert case.pending == "q_shelf_days"
+
+
+def test_a_packing_date_after_today_is_asked_again_at_once():
+    yes = ButtonIn("RB:yes")
+    case, commands = run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+                         ButtonIn("A:q_batch:new"), answer("2026-12-04"), yes)  # a plan, not a batch
+    assert "dates_in_future" in said(commands)
+    assert case.pending == "q_packing_date" and case.fact("packing_date") is None
+
+
+def test_a_batch_whose_dates_went_bad_before_she_approves_is_not_approved():
+    case, commands = _rendered()
+    stale = with_fact(case, "packing_date", "2026-01-01", Source.HELPER)
+    after, commands = run(stale, ButtonIn(last_buttons(commands)[0]))
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert after.pending == "q_packing_date" and "dates_expired" in said(commands)
 
 
 def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
