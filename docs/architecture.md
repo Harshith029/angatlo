@@ -125,6 +125,8 @@ sequenceDiagram
 
 From step 4 on, nothing changes. Replies are written into her chat, and her page asks for new lines (`GET /chat/lines`).
 
+Two commands that only her page sends go to `/chat/text` too. `/language te-IN` changes her language: her answers stay, and the question she is on is asked again in the new one. `/new` closes her case, removes what it kept, and starts an empty chat (`languages.py`, `runtime/engine.py`).
+
 ## 4. Components
 
 ### 4.1 The pure core
@@ -277,7 +279,7 @@ FastAPI, with pages rendered on the server.
 | `POST /webhook` | Meta, for every incoming message. WhatsApp mode only. | The tunnel |
 | `GET /` and `GET /static/{name}` | Her chat page, and its own scripts, styles, logo and fonts (Noto Sans for each writing system and one heavy cut of it for headings, `web_fonts.py`; her phone fetches only the ones the page shows). Its other pictures are drawn in the page itself (`templates/chat_art.html`). Through the tunnel, a laptop screen also shows a QR code of the page's own address, "Scan to open on your phone" (`qr.py`); it holds the address alone, never her cookie. Web mode only. | The tunnel |
 | `POST /chat/text`, `/chat/button`, `/chat/photo` and `/chat/voice` | Her page, for each message she sends. Web mode only. | The tunnel |
-| `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, whether she has agreed, and the step her case is on (`agent/progress.py`); and her files. All for her own cookie only. Web mode only. | The tunnel |
+| `GET /chat/lines?after=N` and `GET /chat/media/{id}` | Her page: her new lines, whether she has agreed, the language of her chat, and the step her case is on (`agent/progress.py`); and her files. All for her own cookie only. Web mode only. | The tunnel |
 | `/p/{token}` | Built only if time allows | The tunnel |
 | `/helper` | The café helper's console. Built on 1 Dec as its own listener, `http://127.0.0.1:8001/` (`console.py`). A web maker's task page has a **Write to her** box and shows her last 20 chat lines. | 127.0.0.1 only |
 | `/cases` and `/trace/{case}` | The team and the judges, on the console's listener: the latest cases with what each cost at most; and for one case, every step, what it used and cost, and how long her label and her listing took | 127.0.0.1 only |
