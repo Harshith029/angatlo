@@ -5,6 +5,7 @@ console error (a refused Content-Security-Policy is one), no script error and no
 
 Tests marked "render" start the Edge installed on this laptop: run them with -m render."""
 import io
+import json
 import re
 import socket
 import threading
@@ -21,10 +22,12 @@ from test_webchat_flow import CARE, KANNADA, MARK, PDF, Web, no_hidden_data
 
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.webchat import COOKIE, WebChatSetup, WebLimits, maker_for
+from angatlo.webchat_words import OTHER_FIRST_MESSAGES, WORDS
 
 pytestmark = pytest.mark.render
 
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 3}
+NARROW = {**PHONE, "viewport": {"width": 320, "height": 568}}
 LAPTOP = {"viewport": {"width": 1366, "height": 768}}
 FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
 READ_MS = 15_000  # a line the page reads on its own comes within its 2-second poll; this allows a slow laptop
@@ -157,6 +160,11 @@ def fits_the_screen(page: Page) -> bool:
     return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
 
 
+def fits_across(page: Page, part: str) -> bool:
+    """That part of the page has nothing wider than itself."""
+    return page.locator(part).evaluate("part => part.scrollWidth <= part.clientWidth")
+
+
 def agree(page: Page) -> None:
     """In Kannada, from the page's own button: yes to start, which shows her the camera and the mic."""
     page.locator(f'.language[data-language="{KANNADA}"]').click()
@@ -240,9 +248,11 @@ def test_at_phone_size_she_answers_by_voice_and_by_typing_and_downloads_her_labe
 
     web.sarvam.heard.append("My FSSAI number is 2012 3456 7890 12")
     page.locator("#speak").click()
-    expect(page.locator("#recording")).to_be_visible()
+    expect(page.locator("#stop")).to_be_focused()  # Speak is gone: a keyboard or a screen reader goes on from here
     page.wait_for_timeout(SPEAK_MS)
+    expect(page.locator("#timer")).to_have_text(re.compile(r"^0:0[2-9] / 0:\d\d$"))  # how long, of how long she may
     page.locator("#stop").click()
+    expect(page.locator("#speak")).to_be_focused()
     expect(page.locator("#log .line-her audio")).to_have_count(1)
     angatlo_says(page, f"{MARK}I understood: 20123456789012. Is that correct?")
     [heard] = web.sarvam.asked("speech-to-text")
@@ -380,3 +390,162 @@ def test_at_phone_size_a_tap_the_bot_refuses_for_good_leaves_her_question_open(s
     assert sorted(phone.close()) == [  # the one refusal the test made, as the page and Edge report it
         f"400 {address}/chat/button",
         "console: Failed to load resource: the server responded with a status of 400 (Bad Request)"]
+
+
+def test_her_first_screen_stays_at_its_top_on_a_phone_too_small_to_hold_it(served, edge):
+    """Her chat keeps its newest line in view when its area shrinks. Her first screen has none: there it stays at
+    the top, also when her keyboard takes half the screen."""
+    _, address = served
+    phone = Watched(edge, address, NARROW)
+    page = phone.page
+    expect(page.locator("#welcome")).to_be_visible()
+    chat = page.locator("#chat")
+    assert chat.evaluate("chat => chat.scrollHeight > chat.clientHeight")  # it is taller than this phone
+    page.set_viewport_size({"width": 320, "height": 480})  # her keyboard opens
+    page.evaluate("() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))")
+    assert chat.evaluate("chat => chat.scrollTop") == 0
+    expect(page.locator("#welcome h1")).to_be_in_viewport()
+    assert phone.close() == []
+
+
+def test_on_the_narrowest_phone_nothing_scrolls_sideways(served, edge):
+    """320 pixels: the smallest phones, and WCAG 2.2's reflow rule (1.4.10), a laptop page zoomed to 400%."""
+    web, address = served
+    phone = Watched(edge, address, NARROW)
+    page = phone.page
+    for opens, sheet, closes in (("#more-open", "#more", "#more-close"), ("#menu-open", "#menu", "#menu-close")):
+        page.locator(opens).click()
+        expect(page.locator(sheet)).to_be_visible()
+        assert fits_across(page, sheet), sheet
+        page.locator(closes).click()
+    agree_and_send_her_label(phone, web)
+    assert fits_across(page, "#chat")
+    assert fits_the_screen(page)
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_tap_on_tamil_among_the_other_languages_starts_her_chat_in_tamil(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    expect(page.locator("#more")).not_to_be_visible()  # her first screen shows four languages, not eleven scripts
+    page.locator("#more-open").click()
+    expect(page.locator("#more [data-first]")).to_have_count(len(OTHER_FIRST_MESSAGES))
+    page.locator("#more [data-first]", has_text="Tamil").click()
+    expect(page.locator("#more")).not_to_be_visible()
+    first = page.locator("#log .line-her .words")
+    expect(first).to_have_text(OTHER_FIRST_MESSAGES["ta-IN"])
+    expect(first).to_have_attribute("lang", "ta")  # so a screen reader says it with its Tamil voice
+    angatlo_says(page, "Namaste! I am Angatlo")
+    assert {json.loads(asked.content)["target_language_code"] for asked in web.sarvam.asked("translate")} == {"ta-IN"}
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_top_names_her_step_and_a_line_says_angatlo_is_writing(served, edge):
+    web, address = served
+    words = WORDS[KANNADA]
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    expect(page.locator("#status")).to_have_text(WORDS["en-IN"]["subtitle"])
+    agree(page)
+    expect(page.locator("#status")).to_have_text(words["step_now"].format(step=1, name=words["step_photos"]))
+    page.locator("#gallery-input").set_input_files(files=[{
+        "name": "label.jpg", "mimeType": "image/jpeg", "buffer": phone_photo(width=1200, height=900)}])
+    expect(page.locator("#log .line-her .picture img")).to_have_count(1)
+    expect(page.locator("#writing")).to_be_visible()  # her photo is with Angatlo, which has not answered yet
+    assert web.wait(8) == 1
+    angatlo_says(page, f"{MARK}What kind of product is this?")
+    expect(page.locator("#writing")).to_be_hidden()
+    expect(page.locator("#status")).to_have_text(words["step_now"].format(step=2, name=words["step_questions"]))
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_checks_of_her_label_are_drawn_as_counts_and_still_read_as_written(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    checks = page.locator("#log .line-angatlo .words").filter(has=page.locator(".counts"))
+    expect(checks).to_have_count(1)
+    expect(checks.locator(".count")).to_have_count(3)  # fine, missing, not clear
+    [written] = [line["text"] for line in json.loads(phone.fetch("/chat/lines?after=0"))["lines"]
+                 if "Missing:" in (line["text"] or "")]
+    assert checks.evaluate("words => words.textContent") == written
+    assert phone.close() == []
+
+
+def test_at_phone_size_her_answer_is_still_ticked_when_she_opens_her_chat_again(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    expect(page.locator("#log .chip.chosen")).to_have_text(f"{MARK}Yes")
+    page.reload()
+    expect(page.locator("#log .chip.chosen")).to_have_text(f"{MARK}Yes")
+    expect(page.locator('#log .chip[aria-pressed="true"]')).to_have_text(f"{MARK}Yes")  # the tick, said aloud
+    expect(page.locator("#log .chip:not([disabled])")).to_have_count(0)  # answered: no more taps
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_top_says_that_her_connection_is_lost_until_it_is_back(served, edge):
+    _, address = served
+    words = WORDS["en-IN"]
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    phone.context.set_offline(True)
+    expect(page.locator("#status.offline")).to_have_text(words["offline"])
+    phone.context.set_offline(False)
+    expect(page.locator("#status.offline")).to_have_count(0)
+    expect(page.locator("#status")).to_have_text(words["subtitle"])
+    assert all("net::ERR_INTERNET_DISCONNECTED" in problem for problem in phone.close())
+
+
+def test_at_phone_size_a_message_that_did_not_go_is_said_aloud_as_well_as_shown(served, edge):
+    _, address = served
+    words = WORDS["en-IN"]
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    expect(page.locator("#log")).to_have_attribute("aria-live", "polite")  # from now on: not her whole old chat
+    page.route("**/chat/text", lambda route: route.abort())
+    page.locator("#text").fill("my batch is 12")
+    page.locator("#send").click()
+    expect(page.locator("#outbox .line.failed .again")).to_be_in_viewport(ratio=0.99)  # not below her last line
+    expect(page.locator("#spoken")).to_have_text(f"{words['not_sent']} {words['tap_again']}")
+    page.unroute("**/chat/text")
+    page.locator("#outbox .again").click()
+    expect(page.locator("#log .line-her .words", has_text="my batch is 12")).to_be_visible()
+    assert all("net::ERR_FAILED" in problem for problem in phone.close())
+
+
+@pytest.mark.parametrize("width, height", [(320, 256), (740, 190)])
+def test_zoomed_in_or_typing_on_a_phone_on_its_side_she_still_reaches_every_part(served, edge, width, height):
+    """A laptop page at 400% is 320 by 256 pixels, and a phone on its side with its keyboard open is about as low.
+    The chat keeps a height she can read in, and the page scrolls to what does not fit."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    page.set_viewport_size({"width": width, "height": height})
+    assert page.locator("#chat").evaluate("chat => chat.clientHeight") >= 100
+    for part in ("#menu-open", "#speak", "#text", "#send"):
+        page.locator(part).scroll_into_view_if_needed()
+        expect(page.locator(part)).to_be_in_viewport(ratio=0.99)
+    assert fits_the_screen(page)
+    assert phone.close() == []
+
+
+def test_a_long_run_of_spaces_in_a_message_does_not_freeze_her_page(served, edge):
+    """Looking for the three counts once took ten seconds on 4,000 spaces, which a label's text can bring."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    took = phone.page.evaluate("""() => {
+      const from = performance.now();
+      AngatloWords.write(document.createElement("p"), "ab" + " ".repeat(3000) + "cd", true);
+      return performance.now() - from;
+    }""")
+    assert took < 500  # milliseconds
+    assert phone.close() == []

@@ -88,7 +88,7 @@ from angatlo.runtime.spend import (
     TTS_PAISE_PER_1000_CHARACTERS,
 )
 from angatlo.web_fonts import WEB_FONTS, WOFF_TYPE
-from angatlo.webchat_words import NAMES, ORDER, WORDS
+from angatlo.webchat_words import NAMES, ORDER, OTHER_FIRST_MESSAGES, OTHER_LANGUAGES, WORDS, language_rows
 
 LOG = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -113,6 +113,7 @@ LOGO = HERE / "whatsapp_assets" / "angatlo-logo.svg"  # Angatlo's one logo, as o
 # text/plain, and with nosniff a browser would then refuse to run it.
 PAGE_FILES = MappingProxyType({
     "chat.css": (HERE / "static" / "chat.css", "text/css; charset=utf-8"),
+    "chat-words.js": (HERE / "static" / "chat-words.js", "text/javascript; charset=utf-8"),
     "chat.js": (HERE / "static" / "chat.js", "text/javascript; charset=utf-8"),
     "angatlo-logo.svg": (LOGO, "image/svg+xml"),
     **{font.file: (HERE / "static" / font.file, WOFF_TYPE) for font in WEB_FONTS},  # Noto Sans, one per script
@@ -543,13 +544,14 @@ def _page_files() -> dict[str, _PageFile]:
 
 
 def _page_context(limits: WebLimits) -> dict[str, Any]:
-    """What her page is drawn from: the language buttons, each with its first message, and for its script the
-    page's words in every language and the limits it checks before sending."""
+    """What her page is drawn from: the languages she can pick, the page's English words, and for its script its
+    words in every language it is written in and the limits it checks before sending."""
     checks = {"text": limits.text_characters, "photo": limits.photo_bytes, "voice": limits.voice_bytes,
               "record_seconds": RECORD_SECONDS}
     data = {"words": {language: dict(words) for language, words in WORDS.items()}, "order": list(ORDER),
-            "names": dict(NAMES), "limits": checks}
-    return {"order": ORDER, "names": NAMES, "first_messages": FIRST_MESSAGES, "words": WORDS,
+            "limits": checks}
+    return {"languages": language_rows(NAMES, FIRST_MESSAGES),
+            "more_languages": language_rows(OTHER_LANGUAGES, OTHER_FIRST_MESSAGES),
             "english": WORDS["en-IN"], "limits": checks, "page_data": data}
 
 

@@ -1,80 +1,97 @@
 <!doctype html>
+{%- macro chevron() %}<svg class="chevron" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M9 5.5l6.5 6.5L9 18.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>{% endmacro %}
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0b2a5b">
+<meta name="theme-color" content="#fffdf9">
 <meta name="color-scheme" content="light">
 <meta name="robots" content="noindex, nofollow">
-<title>Angatlo</title>
+<meta name="description" content="{{ english.tagline }}">
+<title>Angatlo: {{ english.subtitle|lower }}</title>
 <link rel="icon" href="/static/angatlo-logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/chat.css">
 <link rel="preload" href="/static/noto-sans-latin.woff" as="font" type="font/woff" crossorigin>
+<script src="/static/chat-words.js" defer></script>
 <script src="/static/chat.js" defer></script>
 </head>
 <body>
 <header class="bar">
-  <img class="bar-logo" src="/static/angatlo-logo.svg" alt="" width="40" height="40">
-  <p class="bar-name"><strong>Angatlo</strong> <span id="status" data-word="subtitle" aria-live="polite">{{ english.subtitle }}</span></p>
+  <img class="bar-logo" src="/static/angatlo-logo.svg" alt="" width="36" height="36">
+  <p class="bar-name"><strong>Angatlo</strong> <span id="status" role="status">{{ english.subtitle }}</span></p>
   <button type="button" id="menu-open" class="bar-button" aria-haspopup="dialog" aria-controls="menu">
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
     <span data-word="menu">{{ english.menu }}</span>
   </button>
 </header>
 
 <ol id="steps" class="steps" aria-label="{{ english.steps }}" data-word-label="steps" hidden>
-  <li class="step" data-step="1"><span class="step-number">1</span><span class="step-name" data-word="step_photos">{{ english.step_photos }}</span></li>
-  <li class="step" data-step="2"><span class="step-number">2</span><span class="step-name" data-word="step_questions">{{ english.step_questions }}</span></li>
-  <li class="step" data-step="3"><span class="step-number">3</span><span class="step-name" data-word="step_label">{{ english.step_label }}</span></li>
-  <li class="step" data-step="4"><span class="step-number">4</span><span class="step-name" data-word="step_online">{{ english.step_online }}</span></li>
+  <li class="step" data-step="1"><span class="step-number">1</span> <span class="step-name" data-word="step_photos">{{ english.step_photos }}</span></li>
+  <li class="step" data-step="2"><span class="step-number">2</span> <span class="step-name" data-word="step_questions">{{ english.step_questions }}</span></li>
+  <li class="step" data-step="3"><span class="step-number">3</span> <span class="step-name" data-word="step_label">{{ english.step_label }}</span></li>
+  <li class="step" data-step="4"><span class="step-number">4</span> <span class="step-name" data-word="step_online">{{ english.step_online }}</span></li>
 </ol>
 
-<main id="chat" class="chat">
+<main id="chat" class="chat" tabindex="-1">
   <section id="welcome" class="welcome" aria-labelledby="welcome-name" hidden>
-    <img class="welcome-logo" src="/static/angatlo-logo.svg" alt="" width="88" height="88">
+    <img class="welcome-logo" src="/static/angatlo-logo.svg" alt="" width="48" height="48">
     <h1 id="welcome-name">Angatlo</h1>
     <p class="tagline" data-word="tagline">{{ english.tagline }}</p>
-    <p class="choose">{% for language in order %}<span lang="{{ language[:2] }}">{{ words[language].choose }}</span>{% endfor %}</p>
-    <div class="languages">
-      {%- for language in order %}
-      <button type="button" class="language" lang="{{ language[:2] }}" data-language="{{ language }}" data-first="{{ first_messages[language] }}">
-        <span class="language-name">{{ names[language] }}</span>
-        <span class="language-first">“{{ first_messages[language] }}”</span>
+    <ol class="how">
+      <li><span class="how-number" aria-hidden="true">1</span> <strong data-word="how_photo">{{ english.how_photo }}</strong> <span data-word="how_photo_sub">{{ english.how_photo_sub }}</span></li>
+      <li><span class="how-number" aria-hidden="true">2</span> <strong data-word="how_questions">{{ english.how_questions }}</strong> <span data-word="how_questions_sub">{{ english.how_questions_sub }}</span></li>
+      <li><span class="how-number" aria-hidden="true">3</span> <strong data-word="how_label">{{ english.how_label }}</strong> <span data-word="how_label_sub">{{ english.how_label_sub }}</span></li>
+    </ol>
+    <h2 id="pick" class="pick" data-word="pick">{{ english.pick }}</h2>
+    <div class="rows" role="group" aria-labelledby="pick">
+      {%- for language in languages %}
+      <button type="button" class="row language" data-language="{{ language.code }}" data-first="{{ language.first }}">
+        <span class="language-name" lang="{{ language.tag }}">{{ language.name }}</span>
+        {% if language.code == "en-IN" %}<span class="row-note" data-word="go">{{ english.go }}</span>{% else %}<span class="row-note" lang="en">{{ language.english }}</span>{% endif %}
+        {{ chevron() }}
       </button>
       {%- endfor %}
+      <button type="button" id="more-open" class="row row-more" aria-haspopup="dialog" aria-controls="more">
+        <span class="row-name" data-word="more_languages">{{ english.more_languages }}</span>
+        <span class="row-note" data-word="more_some">{{ english.more_some }}</span>
+        {{ chevron() }}
+      </button>
     </div>
+    <p class="any-language" data-word="any_language">{{ english.any_language }}</p>
     <p class="privacy" data-word="privacy">{{ english.privacy }}</p>
   </section>
-  <ol id="log" class="log" aria-live="polite"></ol>
+  <ol id="log" class="log"></ol>
   <ol id="outbox" class="log outbox"></ol>
+  <p id="writing" class="writing" hidden><span class="writing-dots" aria-hidden="true"><span></span><span></span><span></span></span> <span data-word="writing">{{ english.writing }}</span></p>
 </main>
 
 <footer class="composer">
-  <p id="notice" class="notice" role="status" hidden></p>
+  <p id="spoken" class="unseen" role="status"></p>
+  <p id="notice" class="notice" hidden></p>
   <div id="tools" class="tools" hidden>
     <button type="button" id="camera" class="tool">
-      <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9 4.5h6l1.6 2.3H20a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7.8a1 1 0 0 1 1-1h3.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M9 4.5h6l1.6 2.3H20a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7.8a1 1 0 0 1 1-1h3.4z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.6" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>
       <span data-word="photo">{{ english.photo }}</span>
     </button>
     <button type="button" id="gallery" class="tool">
-      <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8.5" cy="9.5" r="1.7" fill="currentColor"/><path d="M3.6 17.2l5-5 4 4 3-3 4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="8.5" cy="9.5" r="1.7" fill="currentColor"/><path d="M3.6 17.2l5-5 4 4 3-3 4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
       <span data-word="gallery">{{ english.gallery }}</span>
     </button>
     <button type="button" id="speak" class="tool tool-speak">
-      <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="11.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
       <span data-word="speak">{{ english.speak }}</span>
     </button>
   </div>
   <div id="recording" class="recording" hidden>
-    <p class="recording-now"><span class="recording-dot" aria-hidden="true"></span><span data-word="recording">{{ english.recording }}</span></p>
-    <button type="button" id="stop" class="stop"></button>
+    <p class="recording-now"><span class="recording-dot" aria-hidden="true"></span><span data-word="recording">{{ english.recording }}</span> <span id="timer" class="timer" role="timer"></span></p>
+    <button type="button" id="stop" class="stop" data-word="stop">{{ english.stop }}</button>
     <button type="button" id="cancel" class="cancel" data-word="cancel">{{ english.cancel }}</button>
   </div>
   <form id="write" class="write">
     <textarea id="text" rows="1" maxlength="{{ limits.text }}" placeholder="{{ english.type_here }}" aria-label="{{ english.type_here }}"></textarea>
     <span id="counter" class="counter" hidden></span>
     <button type="submit" id="send" class="send" aria-label="{{ english.send }}">
-      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M3.4 20.4l17.4-7.5a1 1 0 0 0 0-1.8L3.4 3.6a.7.7 0 0 0-1 .8L4.6 11l8.4 1-8.4 1-2.2 6.6a.7.7 0 0 0 1 .8z" fill="currentColor"/></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M3.4 20.4l17.4-7.5a1 1 0 0 0 0-1.8L3.4 3.6a.7.7 0 0 0-1 .8L4.6 11l8.4 1-8.4 1-2.2 6.6a.7.7 0 0 0 1 .8z" fill="currentColor"/></svg>
     </button>
   </form>
   <input type="file" id="camera-input" class="file-input" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
@@ -89,21 +106,48 @@
 </aside>
 {%- endif %}
 
-<dialog id="menu" class="menu" aria-labelledby="menu-title">
-  <h2 id="menu-title" data-word="menu">{{ english.menu }}</h2>
-  <div class="menu-list">
-    <button type="button" data-command="/start" data-word="start">{{ english.start }}</button>
-    <button type="button" data-command="/help" data-word="help">{{ english.help }}</button>
-    <button type="button" data-command="/helper" data-word="helper">{{ english.helper }}</button>
-    <button type="button" data-command="/delete" class="danger" data-word="delete">{{ english.delete }}</button>
-  </div>
-  <h3 data-word="page_language">{{ english.page_language }}</h3>
-  <div class="menu-languages">
-    {%- for language in order %}
-    <button type="button" lang="{{ language[:2] }}" data-page-language="{{ language }}" aria-pressed="false">{{ names[language] }}</button>
+<dialog id="more" class="sheet" aria-labelledby="more-title">
+  <h2 id="more-title" data-word="more_title">{{ english.more_title }}</h2>
+  <p class="sheet-lead" data-word="more_languages_lead">{{ english.more_languages_lead }}</p>
+  <div class="rows">
+    {%- for language in more_languages %}
+    <button type="button" class="row" data-first="{{ language.first }}">
+      <span class="language-name" lang="{{ language.tag }}">{{ language.name }}</span>
+      <span class="row-note" lang="en">{{ language.english }}</span>
+      {{ chevron() }}
+    </button>
     {%- endfor %}
   </div>
-  <button type="button" id="menu-close" class="menu-close" data-word="close">{{ english.close }}</button>
+  <button type="button" id="more-close" class="sheet-close" data-word="close">{{ english.close }}</button>
+</dialog>
+
+<dialog id="menu" class="sheet" aria-labelledby="menu-title">
+  <h2 id="menu-title" data-word="menu">{{ english.menu }}</h2>
+  <div class="menu-list">
+    <button type="button" data-command="/start">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M10 8.4v7.2l5.8-3.6z" fill="currentColor"/></svg>
+      <span data-word="start">{{ english.start }}</span>
+    </button>
+    <button type="button" data-command="/help">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2.9-1.2 1.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="16.7" r="1.2" fill="currentColor"/></svg>
+      <span data-word="help">{{ english.help }}</span>
+    </button>
+    <button type="button" data-command="/helper">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="12" cy="8.2" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M4.5 20c.8-3.7 3.8-5.8 7.5-5.8s6.7 2.1 7.5 5.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      <span data-word="helper">{{ english.helper }}</span>
+    </button>
+    <button type="button" data-command="/delete" class="danger">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.9 12.5h9.2L17.5 7M10.3 10.5V16M13.7 10.5V16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span data-word="delete">{{ english.delete }}</span>
+    </button>
+  </div>
+  <h3 id="menu-language" data-word="page_language">{{ english.page_language }}</h3>
+  <div class="menu-languages" role="group" aria-labelledby="menu-language">
+    {%- for language in languages %}
+    <button type="button" lang="{{ language.tag }}" data-page-language="{{ language.code }}" aria-pressed="false">{{ language.name }}</button>
+    {%- endfor %}
+  </div>
+  <button type="button" id="menu-close" class="sheet-close" data-word="close">{{ english.close }}</button>
 </dialog>
 
 <script type="application/json" id="page-data">{{ page_data|tojson }}</script>

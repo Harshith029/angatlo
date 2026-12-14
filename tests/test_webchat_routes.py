@@ -40,7 +40,7 @@ from angatlo.webchat import (
     message_id,
     text_paise,
 )
-from angatlo.webchat_words import NAMES, ORDER, WORDS
+from angatlo.webchat_words import ENGLISH_NAMES, NAMES, ORDER, OTHER_FIRST_MESSAGES, OTHER_LANGUAGES, WORDS, html_lang
 
 SITE = "https://testserver"
 FROM_THE_PAGE = {"Origin": SITE, "Sec-Fetch-Site": "same-origin"}
@@ -177,6 +177,24 @@ def test_her_first_visit_gives_her_the_page_and_a_cookie_only_this_site_can_read
     assert all(flag in cookie for flag in ("httponly", "secure", "samesite=lax", "path=/", "max-age=2592000"))
     assert "domain" not in cookie  # a __Host- cookie belongs to this host alone
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", secret_in(reply))
+
+
+def test_her_first_screen_asks_in_one_language_and_names_each_language_once_beside_its_english_name(chat):
+    """The user, 14 Dec: a first screen that says the same thing in four scripts is noise to a reader of one."""
+    page = Site(chat).client.get("/").text.split('<script type="application/json"')[0]  # what she sees
+    for language in ORDER:
+        assert page.count(WORDS[language]["pick"]) == (1 if language == "en-IN" else 0)
+    for language, name in {**NAMES, **OTHER_LANGUAGES}.items():
+        assert page.count(f'<span class="language-name" lang="{html_lang(language)}">{name}</span>') == 1
+        assert language == "en-IN" or page.count(f'lang="en">{ENGLISH_NAMES[language]}</span>') == 1
+
+
+def test_her_first_screen_offers_the_other_languages_behind_one_row_each_with_its_own_first_message(chat):
+    page = Site(chat).client.get("/").text
+    sheet = page[page.index('<dialog id="more"'):page.index('<dialog id="menu"')]
+    assert WORDS["en-IN"]["more_languages"] in page and WORDS["en-IN"]["any_language"] in page
+    assert all(f'data-first="{words}"' in sheet for words in OTHER_FIRST_MESSAGES.values())
+    assert not any(name in page.replace(sheet, "") for name in OTHER_LANGUAGES.values())
 
 
 def test_her_cookie_is_kept_and_renewed_at_each_visit_and_a_broken_one_is_replaced(chat):
@@ -905,7 +923,7 @@ def test_her_page_offers_the_four_languages_each_with_its_first_message(chat):
         assert NAMES[language] in page and FIRST_MESSAGES[language] in page
     data = page_data(page)
     assert data["words"] == {language: dict(words) for language, words in WORDS.items()}
-    assert (data["order"], data["names"]) == (list(ORDER), dict(NAMES))
+    assert data["order"] == list(ORDER)
     assert data["limits"] == {"text": 1000, "photo": 5 * 1024**2, "voice": 2 * 1024**2, "record_seconds": 28}
 
 

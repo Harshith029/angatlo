@@ -2,29 +2,95 @@
 
 The bot's messages are written once in English and translated as they are sent (agent/messages.py). These few
 are the page's, so they are written here in each language and its own script, and the page shows the set for
-the language she picks (webchat.py hands the page all four). The page fills in {seconds} and {limit}.
+the language she picks (webchat.py hands the page all four). The page fills in {limit}, {step} and {name}.
 They follow the WhatsApp guide's words (cli/whatsapp_guide.py). A speaker of each language should read them.
+
+Her first screen is in one language, English until she or her phone picks another, and names each language
+once: four in a list (ORDER), and the other seven behind one row (OTHER_LANGUAGES). A maker who reads one
+script sees a screen of eleven as noise.
 """
+from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 
 ZWNJ = "‌"  # zero-width non-joiner: keeps an English word's letters apart, as people write them
 
-ORDER = ("kn-IN", "te-IN", "hi-IN", "en-IN")  # the language buttons on her first screen, by Sarvam's code
-NAMES = MappingProxyType({"kn-IN": "ಕನ್ನಡ", "te-IN": "తెలుగు", "hi-IN": "हिन्दी", "en-IN": "English"})
+ORDER = ("en-IN", "kn-IN", "te-IN", "hi-IN")  # the language buttons on her first screen, by Sarvam's code
+NAMES = MappingProxyType({"en-IN": "English", "kn-IN": "ಕನ್ನಡ", "te-IN": "తెలుగు", "hi-IN": "हिन्दी"})
+
+# The other languages she can use, in the order the "more languages" sheet lists them. The page's own words are
+# not written in them, so its buttons stay in the page's language; Angatlo's replies are in hers.
+OTHER_LANGUAGES = MappingProxyType({
+    "ta-IN": "தமிழ்", "ml-IN": "മലയാളം", "mr-IN": "मराठी", "bn-IN": "বাংলা", "gu-IN": "ગુજરાતી", "od-IN": "ଓଡ଼ିଆ",
+    "pa-IN": "ਪੰਜਾਬੀ",
+})
+# "Check my food label" in each, sent as her first message when she taps its name, so the chat opens in it
+# (FIRST_MESSAGES in agent/messages.py holds the same for the four buttons). No speaker has read these yet.
+OTHER_FIRST_MESSAGES = MappingProxyType({
+    "ta-IN": "என் உணவு லேபிளைச் சரிபார்க்கவும்",
+    "ml-IN": "എന്റെ ഭക്ഷണ ലേബൽ പരിശോധിക്കൂ",
+    "mr-IN": "माझे फूड लेबल तपासा",
+    "bn-IN": "আমার খাবারের লেবেল পরীক্ষা করুন",
+    "gu-IN": "મારું ફૂડ લેબલ તપાસો",
+    "od-IN": "ମୋ ଖାଦ୍ୟ ଲେବଲ ଯାଞ୍ଚ କରନ୍ତୁ",
+    "pa-IN": "ਮੇਰਾ ਫੂਡ ਲੇਬਲ ਚੈੱਕ ਕਰੋ",
+})
+# Beside each name, so anyone can read the list: a helper, a relative, a judge
+ENGLISH_NAMES = MappingProxyType({
+    "en-IN": "English", "kn-IN": "Kannada", "te-IN": "Telugu", "hi-IN": "Hindi", "ta-IN": "Tamil",
+    "ml-IN": "Malayalam", "mr-IN": "Marathi", "bn-IN": "Bengali", "gu-IN": "Gujarati", "od-IN": "Odia",
+    "pa-IN": "Punjabi",
+})
+_WEB_TAGS = MappingProxyType({"od": "or"})  # Sarvam's code for Odia is not the web's
+
+
+def html_lang(language: str) -> str:
+    """The lang tag a browser knows for one of Sarvam's codes, so it picks the right font and voice."""
+    tag = language[:2]
+    return _WEB_TAGS.get(tag, tag)
+
+
+@dataclass(frozen=True)
+class LanguageRow:
+    """A language she can pick: a tap on its row sends `first`, which starts her chat in it."""
+    code: str  # Sarvam's
+    tag: str  # the web's (html_lang)
+    name: str  # in its own script
+    english: str
+    first: str
+
+
+def language_rows(names: Mapping[str, str], first_messages: Mapping[str, str]) -> tuple[LanguageRow, ...]:
+    return tuple(LanguageRow(code, html_lang(code), name, ENGLISH_NAMES[code], first_messages[code])
+                 for code, name in names.items())
+
 
 WORDS = MappingProxyType({
     "en-IN": MappingProxyType({
         "subtitle": "Food label helper",
         "tagline": "Get your food label right, and get ready to sell online.",
-        "choose": "Choose your language",
-        "privacy": "Your chat is saved, so you can carry on later on this phone. Delete it any time from the menu.",
+        "pick": "Pick your language to start",
+        "go": "Start",
+        "how_photo": "Send a photo",
+        "how_photo_sub": "of your label",
+        "how_questions": "Answer questions",
+        "how_questions_sub": "by voice or typing",
+        "how_label": "Get a new label",
+        "how_label_sub": "and an online listing",
+        "more_languages": "7 more languages",
+        "more_some": "Tamil, Bengali…",
+        "more_title": "More languages",
+        "more_languages_lead": "Tap one to start, or just type or speak in it. Angatlo answers in the same "
+                               "language.",
+        "any_language": "Or just type or speak in your own language. Angatlo answers in it.",
+        "privacy": "Your chat is saved so you can carry on later. Delete it any time from the menu.",
         "type_here": "Type here",
         "send": "Send",
-        "photo": "Take a photo",
-        "gallery": "Choose photos",
+        "photo": "Photo",
+        "gallery": "Gallery",
         "speak": "Speak",
         "recording": "Recording",
-        "stop": "Stop and send ({seconds})",
+        "stop": "Stop and send",
         "cancel": "Cancel",
         "menu": "Menu",
         "start": "Start, or carry on",
@@ -51,7 +117,10 @@ WORDS = MappingProxyType({
         "download_pdf": "Download to print (PDF)",
         "helper_name": "JanAI Café helper",
         "steps": "Your steps",
-        "step_photos": "Label photos",
+        "step_now": "Step {step} of 4 · {name}",
+        "steps_done": "All 4 steps done",
+        "writing": "Angatlo is writing…",
+        "step_photos": "Photos",
         "step_questions": "Questions",
         "step_label": "New label",
         "step_online": "Sell online",
@@ -61,16 +130,28 @@ WORDS = MappingProxyType({
     "kn-IN": MappingProxyType({
         "subtitle": "ಆಹಾರ ಲೇಬಲ್ ಸಹಾಯಕ",
         "tagline": f"ನಿಮ್ಮ ಆಹಾರ ಲೇಬಲ್ ಸರಿಪಡಿಸಿ, ಆನ್{ZWNJ}ಲೈನ್{ZWNJ}ನಲ್ಲಿ ಮಾರಾಟಕ್ಕೆ ಸಿದ್ಧರಾಗಿ.",
-        "choose": "ನಿಮ್ಮ ಭಾಷೆ ಆಯ್ಕೆಮಾಡಿ",
-        "privacy": f"ನಿಮ್ಮ ಚಾಟ್ ಉಳಿಯುತ್ತದೆ, ಹಾಗಾಗಿ ಇದೇ ಫೋನ್{ZWNJ}ನಲ್ಲಿ ನಂತರ ಮುಂದುವರಿಸಬಹುದು. "
-                   "ಮೆನುವಿನಿಂದ ಯಾವಾಗ ಬೇಕಾದರೂ ಅಳಿಸಿ.",
+        "pick": "ಆರಂಭಿಸಲು ನಿಮ್ಮ ಭಾಷೆ ಆಯ್ಕೆಮಾಡಿ",
+        "go": "ಆರಂಭಿಸಿ",
+        "how_photo": "ಫೋಟೋ ಕಳುಹಿಸಿ",
+        "how_photo_sub": f"ನಿಮ್ಮ ಲೇಬಲ್{ZWNJ}ನದು",
+        "how_questions": "ಪ್ರಶ್ನೆಗಳಿಗೆ ಉತ್ತರಿಸಿ",
+        "how_questions_sub": "ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ",
+        "how_label": "ಹೊಸ ಲೇಬಲ್ ಪಡೆಯಿರಿ",
+        "how_label_sub": f"ಮತ್ತು ಆನ್{ZWNJ}ಲೈನ್ ಲಿಸ್ಟಿಂಗ್",
+        "more_languages": "ಇನ್ನೂ 7 ಭಾಷೆಗಳು",
+        "more_some": "ತಮಿಳು, ಬಂಗಾಳಿ…",
+        "more_title": "ಇನ್ನಷ್ಟು ಭಾಷೆಗಳು",
+        "more_languages_lead": "ಆರಂಭಿಸಲು ಒಂದನ್ನು ಒತ್ತಿ, ಅಥವಾ ಅದರಲ್ಲೇ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಮಾತನಾಡಿ. Angatlo ಅದೇ "
+                               "ಭಾಷೆಯಲ್ಲಿ ಉತ್ತರಿಸುತ್ತದೆ.",
+        "any_language": "ಅಥವಾ ನಿಮ್ಮ ಭಾಷೆಯಲ್ಲೇ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಮಾತನಾಡಿ. Angatlo ಅದರಲ್ಲೇ ಉತ್ತರಿಸುತ್ತದೆ.",
+        "privacy": "ನಂತರ ಮುಂದುವರಿಸಲು ನಿಮ್ಮ ಚಾಟ್ ಉಳಿಯುತ್ತದೆ. ಮೆನುವಿನಿಂದ ಯಾವಾಗ ಬೇಕಾದರೂ ಅಳಿಸಿ.",
         "type_here": "ಇಲ್ಲಿ ಟೈಪ್ ಮಾಡಿ",
         "send": "ಕಳುಹಿಸಿ",
-        "photo": "ಫೋಟೋ ತೆಗೆಯಿರಿ",
-        "gallery": "ಫೋಟೋ ಆಯ್ಕೆಮಾಡಿ",
+        "photo": "ಫೋಟೋ",
+        "gallery": "ಗ್ಯಾಲರಿ",
         "speak": "ಮಾತನಾಡಿ",
         "recording": "ರೆಕಾರ್ಡ್ ಆಗುತ್ತಿದೆ",
-        "stop": "ನಿಲ್ಲಿಸಿ, ಕಳುಹಿಸಿ ({seconds})",
+        "stop": "ನಿಲ್ಲಿಸಿ, ಕಳುಹಿಸಿ",
         "cancel": "ರದ್ದುಮಾಡಿ",
         "menu": "ಮೆನು",
         "start": "ಆರಂಭಿಸಿ ಅಥವಾ ಮುಂದುವರಿಸಿ",
@@ -97,7 +178,10 @@ WORDS = MappingProxyType({
         "download_pdf": f"ಮುದ್ರಿಸಲು ಡೌನ್{ZWNJ}ಲೋಡ್ ಮಾಡಿ (PDF)",
         "helper_name": "JanAI Café ಸಹಾಯಕರು",
         "steps": "ನಿಮ್ಮ ಹಂತಗಳು",
-        "step_photos": "ಲೇಬಲ್ ಫೋಟೋ",
+        "step_now": "ಹಂತ {step}/4 · {name}",
+        "steps_done": "ಎಲ್ಲಾ 4 ಹಂತಗಳು ಮುಗಿದಿವೆ",
+        "writing": "Angatlo ಬರೆಯುತ್ತಿದೆ…",
+        "step_photos": "ಫೋಟೋಗಳು",
         "step_questions": "ಪ್ರಶ್ನೆಗಳು",
         "step_label": "ಹೊಸ ಲೇಬಲ್",
         "step_online": f"ಆನ್{ZWNJ}ಲೈನ್ ಮಾರಾಟ",
@@ -107,16 +191,28 @@ WORDS = MappingProxyType({
     "te-IN": MappingProxyType({
         "subtitle": "ఆహార లేబుల్ సహాయకుడు",
         "tagline": f"మీ ఆహార లేబుల్ సరిచేసుకోండి, ఆన్{ZWNJ}లైన్{ZWNJ}లో అమ్మడానికి సిద్ధంగా ఉండండి.",
-        "choose": "మీ భాషను ఎంచుకోండి",
-        "privacy": f"మీ చాట్ సేవ్ అవుతుంది, కాబట్టి ఇదే ఫోన్{ZWNJ}లో తర్వాత కొనసాగించవచ్చు. "
-                   "మెనూ నుండి ఎప్పుడైనా తొలగించవచ్చు.",
+        "pick": "మొదలుపెట్టడానికి మీ భాషను ఎంచుకోండి",
+        "go": "మొదలుపెట్టండి",
+        "how_photo": "ఫోటో పంపండి",
+        "how_photo_sub": f"మీ లేబుల్{ZWNJ}ది",
+        "how_questions": "ప్రశ్నలకు జవాబివ్వండి",
+        "how_questions_sub": "మాట్లాడి లేదా టైప్ చేసి",
+        "how_label": "కొత్త లేబుల్ పొందండి",
+        "how_label_sub": f"ఆన్{ZWNJ}లైన్ లిస్టింగ్ కూడా",
+        "more_languages": "మరో 7 భాషలు",
+        "more_some": "తమిళం, బెంగాలీ…",
+        "more_title": "మరిన్ని భాషలు",
+        "more_languages_lead": "మొదలుపెట్టడానికి ఒకదాన్ని నొక్కండి, లేదా అందులోనే టైప్ చేయండి లేదా మాట్లాడండి. "
+                               "Angatlo అదే భాషలో జవాబిస్తుంది.",
+        "any_language": "లేదా మీ భాషలోనే టైప్ చేయండి లేదా మాట్లాడండి. Angatlo అందులోనే జవాబిస్తుంది.",
+        "privacy": "తర్వాత కొనసాగించడానికి మీ చాట్ సేవ్ అవుతుంది. మెనూ నుండి ఎప్పుడైనా తొలగించవచ్చు.",
         "type_here": "ఇక్కడ టైప్ చేయండి",
         "send": "పంపండి",
-        "photo": "ఫోటో తీయండి",
-        "gallery": "ఫోటోలు ఎంచుకోండి",
+        "photo": "ఫోటో",
+        "gallery": "గ్యాలరీ",
         "speak": "మాట్లాడండి",
         "recording": "రికార్డ్ అవుతోంది",
-        "stop": "ఆపి పంపండి ({seconds})",
+        "stop": "ఆపి పంపండి",
         "cancel": "రద్దు చేయండి",
         "menu": "మెనూ",
         "start": "మొదలుపెట్టండి లేదా కొనసాగించండి",
@@ -143,7 +239,10 @@ WORDS = MappingProxyType({
         "download_pdf": f"ప్రింట్ కోసం డౌన్{ZWNJ}లోడ్ చేయండి (PDF)",
         "helper_name": "JanAI Café సహాయకులు",
         "steps": "మీ దశలు",
-        "step_photos": "లేబుల్ ఫోటోలు",
+        "step_now": "దశ {step}/4 · {name}",
+        "steps_done": "మొత్తం 4 దశలు పూర్తయ్యాయి",
+        "writing": "Angatlo రాస్తోంది…",
+        "step_photos": "ఫోటోలు",
         "step_questions": "ప్రశ్నలు",
         "step_label": "కొత్త లేబుల్",
         "step_online": f"ఆన్{ZWNJ}లైన్ అమ్మకం",
@@ -153,15 +252,28 @@ WORDS = MappingProxyType({
     "hi-IN": MappingProxyType({
         "subtitle": "फ़ूड लेबल सहायक",
         "tagline": "अपना फ़ूड लेबल सही करें, और ऑनलाइन बेचने के लिए तैयार हो जाएँ।",
-        "choose": "अपनी भाषा चुनें",
-        "privacy": "आपकी चैट सेव रहती है, ताकि आप इसी फ़ोन पर बाद में आगे बढ़ सकें। मेनू से इसे कभी भी मिटा सकते हैं।",
+        "pick": "शुरू करने के लिए अपनी भाषा चुनें",
+        "go": "शुरू करें",
+        "how_photo": "फ़ोटो भेजें",
+        "how_photo_sub": "अपने लेबल की",
+        "how_questions": "सवालों के जवाब दें",
+        "how_questions_sub": "बोलकर या लिखकर",
+        "how_label": "नया लेबल पाएँ",
+        "how_label_sub": "और ऑनलाइन लिस्टिंग",
+        "more_languages": "7 और भाषाएँ",
+        "more_some": "तमिल, बंगाली…",
+        "more_title": "और भाषाएँ",
+        "more_languages_lead": "शुरू करने के लिए एक भाषा दबाएँ, या उसी में लिखें या बोलें। Angatlo उसी भाषा में "
+                               "जवाब देता है।",
+        "any_language": "या सीधे अपनी भाषा में लिखें या बोलें। Angatlo उसी में जवाब देता है।",
+        "privacy": "बाद में आगे बढ़ने के लिए आपकी चैट सेव रहती है। मेनू से इसे कभी भी मिटा सकते हैं।",
         "type_here": "यहाँ लिखें",
         "send": "भेजें",
-        "photo": "फ़ोटो लें",
-        "gallery": "फ़ोटो चुनें",
+        "photo": "फ़ोटो",
+        "gallery": "गैलरी",
         "speak": "बोलें",
         "recording": "रिकॉर्ड हो रहा है",
-        "stop": "रोकें और भेजें ({seconds})",
+        "stop": "रोकें और भेजें",
         "cancel": "रद्द करें",
         "menu": "मेनू",
         "start": "शुरू करें या आगे बढ़ें",
@@ -188,7 +300,10 @@ WORDS = MappingProxyType({
         "download_pdf": "प्रिंट के लिए डाउनलोड करें (PDF)",
         "helper_name": "JanAI Café सहायक",
         "steps": "आपके चरण",
-        "step_photos": "लेबल फ़ोटो",
+        "step_now": "चरण {step}/4 · {name}",
+        "steps_done": "चारों चरण पूरे हुए",
+        "writing": "Angatlo लिख रहा है…",
+        "step_photos": "फ़ोटो",
         "step_questions": "सवाल",
         "step_label": "नया लेबल",
         "step_online": "ऑनलाइन बिक्री",
