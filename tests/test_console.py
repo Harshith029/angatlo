@@ -483,7 +483,8 @@ def test_a_close_still_running_says_so_instead_of_claiming_it_is_done(tmp_path):
         assert sent.headers["location"] == f"/?sent={task_id}"
         sent_page = desk.client.get(f"/?sent={task_id}").text
         assert "still being handled" in sent_page
-        assert "open it and check it again" in sent_page  # it may have changed meanwhile, and then it stays open
+        assert "may not be used" in sent_page  # it may change meanwhile, and then it stays open (CodeRabbit on #17)
+        assert "send your answer again" in sent_page
         later.run_all()
         assert desk.handoffs.waiting() == []
     finally:

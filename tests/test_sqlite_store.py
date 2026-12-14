@@ -429,23 +429,35 @@ def test_a_message_taken_but_not_finished_runs_again_after_a_restart(path):
     again.close()
 
 
-@pytest.mark.parametrize("later, kept", [(True, False), (False, True)])
-def test_a_new_chat_already_made_is_not_made_again_after_a_restart(path, later, kept):
+def test_a_new_chat_already_made_is_not_made_again_after_a_restart(path):
     """CodeRabbit on #17: "/new" was carried out, but its journal row could not be removed. Run again at the next
-    start, it would delete the chat she began since. One that was not carried out yet still runs."""
-    asked, began = NOW, NOW + timedelta(minutes=1) if later else NOW - timedelta(minutes=1)
+    start, it would delete the chat she began since. So the step that deletes her chat takes the row away too."""
     first = Database(path)
-    new_chat = Inbound("web.1", "web:a1", InboundKind.TEXT, text="/new")
-    hi = Inbound("web.2", "web:a1", InboundKind.TEXT, text="hi")
-    intake = SqliteIntake(first, clock=lambda: asked)
-    assert intake.add(new_chat) and intake.add(hi)
-    SqliteCaseStore(first).save(Case("c2", "web:a1"), 0)
-    SqliteAudit(first, clock=lambda: began).record("c2", "event", "TextIn")
+    made, hi, asked_again, theirs = (Inbound(f"web.{number}", maker, InboundKind.TEXT, text=text) for number, maker, text in (
+        (1, "web:a1", "/new"), (2, "web:a1", "hi"), (3, "web:a1", "/new"), (4, "web:b2", "/new")))
+    intake = SqliteIntake(first)
+    assert all([intake.add(inbound) for inbound in (made, hi, asked_again, theirs)])
+    SqliteCaseStore(first).purge("web:a1")  # the first "/new" ran, and the bot stopped before its row was removed
     first.close()
     again = Database(path)
-    intake = SqliteIntake(again)
-    assert intake.unfinished() == ([new_chat, hi] if kept else [hi])
-    assert intake.count() == (2 if kept else 1)
+    assert SqliteIntake(again).unfinished() == [hi, asked_again, theirs]
+    again.close()
+
+
+def test_a_new_chat_not_made_yet_is_made_after_a_restart(path):
+    """CodeRabbit's re-check of #17: "hi" began her case after "/new" was taken in, and the bot stopped before it
+    ran "/new". The case is newer than "/new", and still the one that "/new" is to delete."""
+    first = Database(path)
+    hi = Inbound("web.1", "web:a1", InboundKind.TEXT, text="hi")
+    new_chat = Inbound("web.2", "web:a1", InboundKind.TEXT, text="/new")
+    intake = SqliteIntake(first, clock=lambda: NOW)
+    assert intake.add(hi) and intake.add(new_chat)
+    SqliteCaseStore(first).save(Case("c2", "web:a1"), 0)
+    SqliteAudit(first, clock=lambda: NOW + timedelta(minutes=1)).record("c2", "event", "TextIn")
+    intake.done("web.1")
+    first.close()
+    again = Database(path)
+    assert SqliteIntake(again).unfinished() == [new_chat]
     again.close()
 
 

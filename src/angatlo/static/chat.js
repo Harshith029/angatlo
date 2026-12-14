@@ -225,10 +225,18 @@
     return choice ? choice[1] : "";
   }
 
+  function begunIn(lines, change) {
+    // her first message tells it if she tapped a language to begin; else, of Hindi and Marathi, the one she left
+    const hers = lines.find((line) => line.side === "her");
+    const tapped = [...document.querySelectorAll("[data-first]")].find((one) => one.dataset.first === hers.text);
+    if (tapped) return tapped.dataset.language;
+    return change === "hi-IN" ? "mr-IN" : "hi-IN";
+  }
+
   function showLines(lines) {
     // Hindi and Marathi share their letters, so each line is read in the language her chat had then
-    const first = lines.map(choiceIn).find(Boolean);
-    if (first && !state.last) chatIn(first === "hi-IN" ? "mr-IN" : "hi-IN");
+    const change = lines.map(choiceIn).find(Boolean);
+    if (change && !state.last) chatIn(begunIn(lines, change));
     for (const line of lines) {
       if (line.id <= state.last) continue;
       if (choiceIn(line)) chatIn(choiceIn(line));
@@ -893,6 +901,8 @@
     if (!words) return;
     view.text.value = "";
     showCounter();
+    const chosen = LANGUAGE_CHOICE.exec(words);
+    if (chosen && chatting()) state.asked = chosen[1]; // typed, it takes the place of the one she chose before
     if (words === NEW_CHAT) view.fresh.showModal(); // typed, it asks her first as well, whichever view shows
     else send({ kind: "text", text: words });
   });

@@ -22,7 +22,7 @@ PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|r
 # A column for one serving or one pack, printed before the per-100 column: "Per serving (30 g), per 100 g".
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
 # What such a heading may say besides, on a line of its own: the size of the serving ("200 g").
-_SERVING_SIZE = re.compile(r"\d++(?:[.,]\d++)?\s?(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
+_SERVING_SIZE = re.compile(r"\d++(?:[.,]\d++)?\s*+(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
 # "Servings per pack" counts them, and so does "4 servings": such a line is about the pack, not a column.
 _SERVINGS = re.compile(r"\bservings\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.

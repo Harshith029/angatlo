@@ -932,6 +932,50 @@ def test_at_phone_size_what_angatlo_said_in_hindi_is_still_read_as_hindi_after_m
     assert phone.close() == []
 
 
+def test_at_phone_size_a_language_she_types_takes_the_place_of_the_one_she_chose(served, edge):
+    """CodeRabbit's re-check of #17: Hindi chosen, then Marathi typed, and Hindi could not be chosen again."""
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    held, holding = [], [True]
+    page.route("**/chat/lines?*", lambda route: held.append(route) if holding[0] else route.continue_())
+    page.locator("#language-open").click()
+    page.locator("#more .row:visible", has_text="Hindi").click()
+    page.locator("#text").fill("/language mr-IN")
+    page.locator("#send").click()
+    expect(page.locator("#outbox .line")).to_have_count(2)
+    holding[0] = False
+    for route in held:
+        route.continue_()
+    expect(page.locator("#outbox .line")).to_have_count(0)
+    page.locator("#language-open").click()
+    page.locator("#more .row:visible", has_text="Hindi").click()
+    expect(page.locator("#log .line-her")).to_have_count(4)  # her first message, and three choices
+    expect(page.locator("#log .line").last).to_have_attribute("data-side", "angatlo")
+    assert web.bot.cases.load(phone.maker()).language == "hi-IN"
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_chat_begun_in_marathi_is_still_read_as_marathi_after_english(served, edge):
+    """CodeRabbit's re-check of #17: her first change was to English, so a reload took her first lines for Hindi."""
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator("#more-open").click()
+    page.locator("#more [data-first]", has_text="Marathi").click()
+    for count, name in enumerate(("English", "Marathi"), 2):
+        expect(page.locator("#log .line").last).to_have_attribute("data-side", "angatlo")
+        page.locator("#language-open").click()
+        page.locator("#more .row:visible", has_text=name).click()
+        expect(page.locator("#log .line-her")).to_have_count(count)
+    page.reload()
+    expect(page.locator("#log .line-her")).to_have_count(3)
+    expect(page.locator("#log .line-her .words").first).to_have_attribute("lang", "mr")
+    assert phone.close() == []
+
+
 def test_at_phone_size_a_message_that_never_went_does_not_keep_her_in_the_old_chat(served, edge):
     web, address = served
     phone = Watched(edge, address, PHONE)

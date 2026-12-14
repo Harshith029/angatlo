@@ -724,6 +724,7 @@ def test_a_table_that_prints_its_serving_column_first_is_read_from_its_per_100_c
 
 @pytest.mark.parametrize("headings", [
     "Per serving (200 g)\nPer 100 g",  # CodeRabbit's example
+    "Per serving (200  g)\nPer 100 g",  # and its re-check of #17: the reader keeps both spaces
     "Nutrition facts\nPer Serve 200 g\nPer 100 g",
     "Amount per portion:\n- per 100 g",
     "(Per pack 200 g)\n(Per 100 g)",
