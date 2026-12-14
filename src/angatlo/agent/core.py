@@ -381,7 +381,7 @@ def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> St
     if isinstance(event, LabelNotSent):  # she has not seen her label: a helper sends it, then she can approve
         return handoff(replace(case, label_png=None, label_pdf=None), "label_delivery", {"reason": event.reason})
     if isinstance(event, ButtonIn) and event.button_id == expected:
-        problem = dates_problem(case, india_date(now))  # a day may have passed, or a helper may have set them
+        problem = dates_problem(case, india_date(now), as_printed=True)  # what her new label prints, today
         if problem:
             return _redo_dates(case, problem, policy)
         planned = advance(replace(case, approvals=case.approvals | {expected}), policy)

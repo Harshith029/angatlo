@@ -414,26 +414,43 @@ def batch_of(case: Case) -> RecordBatch | None:
     return RecordBatch(batch, packed.isoformat(), (use_by - packed).days, case.label_hash or "")
 
 
-def dates_problem(case: Case, today: date) -> Say | None:
-    """Her packing date and shelf life cannot make a batch she may label: one packed after today is a plan, and one
-    already past its use-by date cannot be sold (BUG-07). None when they are fine or not both given yet."""
-    try:
-        packed = date.fromisoformat(case.fact("packing_date") or "")
-    except ValueError:
+def dates_problem(case: Case, today: date, as_printed: bool = False) -> Say | None:
+    """Her batch's dates cannot make a batch she may label: one packed after today is a plan, and one already past
+    its use-by date cannot be sold (BUG-07). By default these are her answers, while she gives them: her old pack's
+    use-by date says nothing about a batch she packs now. `as_printed` takes the dates her new label prints, hers or
+    else her own pack's, as when she approves it (CodeRabbit on #16). None when they are fine or not known; a date
+    that names only a month gives no day, so it is not checked here (BUG-06)."""
+    packed, use_by = _printed_dates(case) if as_printed else _answered_dates(case)
+    if packed is None:
         return None
     if packed > today:
         return Say("dates_in_future", MappingProxyType({"packed": day_month_year(packed)}))
+    if use_by is None or use_by <= packed or use_by >= today:
+        return None
+    return Say("dates_expired", MappingProxyType({"packed": day_month_year(packed), "days": str((use_by - packed).days),
+                                                  "use_by": day_month_year(use_by)}))
+
+
+def _answered_dates(case: Case) -> tuple[date | None, date | None]:
+    try:
+        packed = date.fromisoformat(case.fact("packing_date") or "")
+    except ValueError:
+        return None, None
     days = case.fact("shelf_life_days") or ""
     if not days.isdecimal() or int(days) < 1:
-        return None
+        return packed, None
     try:
-        use_by = packed + timedelta(days=int(days))
+        return packed, packed + timedelta(days=int(days))
     except OverflowError:
-        return None
-    if use_by < today:
-        return Say("dates_expired", MappingProxyType({"packed": day_month_year(packed), "days": days,
-                                                      "use_by": day_month_year(use_by)}))
-    return None
+        return packed, None
+
+
+def _printed_dates(case: Case) -> tuple[date | None, date | None]:
+    try:
+        merged = merge(case)
+    except OverflowError:  # a shelf life of millions of days: there is no use-by date to check
+        return None, None
+    return exact_printed_date(merged.mfg_or_pack_date), exact_printed_date(merged.use_by_or_expiry)
 
 
 def freshness_say(case: Case) -> tuple[Say, ...]:

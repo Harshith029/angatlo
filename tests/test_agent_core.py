@@ -610,6 +610,34 @@ def test_her_packing_date_beside_a_use_by_date_printed_on_her_pack_keeps_her_bat
     assert batch_of(month_only) is None  # no day is invented
 
 
+def _approve_as_printed(packed_fact, packed, use_by):
+    """Her label, approved on 3 Dec 2026, with these dates printed on her own pack and no shelf life from her."""
+    case, commands = _rendered()
+    case = without_facts(case, ("packing_date", "shelf_life_days"))
+    if packed_fact:
+        case = with_fact(case, "packing_date", packed_fact, Source.HELPER)
+    case = replace(case, reading=replace(case.reading, mfg_or_pack_date=packed, use_by_or_expiry=use_by))
+    return run(case, ButtonIn(last_buttons(commands)[0]))
+
+
+@pytest.mark.parametrize("packed_fact, packed, use_by", [
+    ("", "Pkd: 01/10/2026", "Use by: 01/11/2026"),  # both dates from her old pack, a month past
+    ("2026-12-01", "", "Use by: 02/12/2026"),  # her packing date beside her pack's use-by date, a day past
+])
+def test_a_label_that_would_print_a_past_use_by_date_is_not_approved(packed_fact, packed, use_by):
+    """CodeRabbit on #16: with no shelf life from her, the dates came from her pack and were never checked against
+    today, so a batch already past its use-by date was approved and kept."""
+    after, commands = _approve_as_printed(packed_fact, packed, use_by)
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert "dates_expired" in said(commands) and after.pending == "q_packing_date"
+
+
+def test_a_label_that_prints_a_use_by_date_still_ahead_is_approved_with_its_batch():
+    after, commands = _approve_as_printed("", "Pkd: 01/12/2026", "Use by: 31/03/2027")
+    assert "dates_expired" not in said(commands)
+    assert [c.packed_on for c in commands if isinstance(c, RecordBatch)] == ["2026-12-01"]
+
+
 @pytest.mark.parametrize("days", ["²", "3²"])
 def test_a_shelf_life_that_is_not_plain_digits_keeps_no_batch_instead_of_crashing(days):
     """Code review, 6 Dec: "²" passes str.isdigit(), but int() refuses it."""
