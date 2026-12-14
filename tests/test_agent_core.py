@@ -494,6 +494,19 @@ def test_label_approval_is_tied_to_the_label_version():
     assert said(commands) == ["label_ready"]
 
 
+def test_a_label_that_failed_to_render_is_made_again_and_never_offered_for_approval():
+    """BUG-01: the hash is kept before rendering, so a helper closing render_failed took it for a made label."""
+    case, _ = _through_label_questions()
+    case, commands = run(case, CHECKED_GIVEN_NUMBER)
+    case, _ = run(case, RenderFailed("browser crashed"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("render_failed", {}))
+    assert case.stage == Stage.RENDERING
+    assert any(isinstance(c, RenderLabel) for c in commands)
+    assert "label_ready" not in said(commands)
+    assert case.label_png is None and case.label_pdf is None
+
+
 def test_spoken_yes_at_a_gate_only_repeats_the_buttons():
     case, _ = _rendered()
     case, commands = run(case, TextIn(text="haan", answer="yes"))

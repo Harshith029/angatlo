@@ -235,6 +235,12 @@ def _render(case: Case, merged: LabelReading, product: Product, full_hash: str,
     return StepResult(rendering, (*before, RenderLabel(merged, product, full_hash), Say("rendering")))
 
 
+def _is_made(case: Case, full_hash: str) -> bool:
+    """Her label of this version was really rendered: its hash is kept before rendering starts, so the hash
+    alone proves nothing (BUG-01). Only the two files a successful render leaves count."""
+    return case.label_hash == full_hash and bool(case.label_png) and bool(case.label_pdf)
+
+
 def advance(case: Case, policy: Policy) -> StepResult:
     """Decide what to do next. Called after every change to the case."""
     product = product_of(case)
@@ -263,7 +269,9 @@ def advance(case: Case, policy: Policy) -> StepResult:
         return handoff(case, "register_fssai", {"number": merged.fssai_number}, opened)
     full_hash = content_hash(merged, product)
     if f"G1:{short(full_hash)}" not in case.approvals:
-        return _render(case, merged, product, full_hash, opened) if case.label_hash != full_hash else label_review(case)
+        if _is_made(case, full_hash):
+            return label_review(case)
+        return _render(case, merged, product, full_hash, opened)
     return _after_label(case, policy)
 
 
