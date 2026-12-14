@@ -7,7 +7,8 @@ opens, this closes it the way the helper console does, and tells her plainly tha
 Every other kind of task waits for a person, as always.
 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
-without telling her case, as the console does. A failure is logged with its error type and tried again after a
+without telling her case, as the console does. A task is checked with its newest details: one task of a kind stays
+open for her case, with what she said last (SqliteHandoffs.open). A failure is logged with its error type and tried again after a
 wait, so it never strands her; the note is said once per task. Nothing here is a real FoSCoS check or a real shop.
 """
 from __future__ import annotations
@@ -154,7 +155,7 @@ class DemoHelper:
         case = self._cases.find(task.case_id)
         if case is None:
             return
-        facts = self._facts(task, case)
+        facts = self._facts(current, case)  # its newest details: she may have given another number since
         if facts is None:
             return
         self._tell(task.id, case)

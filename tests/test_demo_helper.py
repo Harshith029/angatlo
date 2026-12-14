@@ -22,6 +22,22 @@ class RunNow:
         return True
 
 
+class Later:
+    """Her queue, run by hand: a close waits until run() is called."""
+
+    def __init__(self):
+        self.waiting = []
+
+    def submit(self, key, task):
+        self.waiting.append(task)
+        return True
+
+    def run(self):
+        waiting, self.waiting = self.waiting, []
+        for task in waiting:
+            task()
+
+
 class FakeRuntime:
     def __init__(self, handoffs):
         self.handoffs = handoffs
@@ -55,8 +71,8 @@ def world(tmp_path):
     shops = SqliteShops(database, lambda: NOW)
     audit = SqliteAudit(database, lambda: NOW)
 
-    def make(delay=5.0, retry=30.0, every=2.0):
-        return DemoHelper(handoffs=handoffs, cases=cases, shops=shops, runtime=runtime, queue=RunNow(),
+    def make(delay=5.0, retry=30.0, every=2.0, queue=None):
+        return DemoHelper(handoffs=handoffs, cases=cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
                           audit=audit, note=lambda case: told.append(case.maker_id), clock=clock, now=lambda: NOW,
                           delay=delay, retry=retry, every=every)
 
@@ -122,13 +138,26 @@ def test_an_older_task_is_closed_without_telling_her_case_when_a_newer_one_waits
     world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
     helper = world.make()
     helper.run_once()
-    world.handoffs.open(CASE, "verify_fssai", {"number": "22222222222222"})
+    world.handoffs.open(CASE, "verify_fssai", {"number": "22222222222222"}, again=True)  # a second task, not the same
     world.clock.now += 6
     helper.run_once()  # the older one is superseded, the newer one is not yet old enough
     assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 1
     world.clock.now += 6
     helper.run_once()
     assert [r[2][CHECKED_NUMBER] for r in world.runtime.resolved] == ["22222222222222"]
+
+
+def test_her_task_is_checked_with_the_newest_number_she_gave_before_its_turn_came(world):
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    queue = Later()
+    helper = world.make(queue=queue)
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()  # queued in her queue, as she sends another number
+    world.handoffs.open(CASE, "verify_fssai", {"number": "22222222222222"})  # the same task, newer details
+    queue.run()
+    assert [r[2][CHECKED_NUMBER] for r in world.runtime.resolved] == ["22222222222222"]
+    assert world.handoffs.waiting() == [] and world.told == [MAKER]
 
 
 def test_a_failure_is_logged_and_tried_again_later_without_telling_her_twice(world, caplog):
