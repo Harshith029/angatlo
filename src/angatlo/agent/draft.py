@@ -11,6 +11,7 @@ from types import MappingProxyType
 from angatlo.agent.state import Case
 from angatlo.models import Additive, LabelReading, Product
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
+from angatlo.rules.printed_dates import printed_date
 from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME, INS_LIST_SEPARATOR, is_amount
 
 MANUFACTURED_BY = "Manufactured by"
@@ -223,8 +224,13 @@ def _amount(text: str) -> str:
     return found.group(1) if found else ""
 
 
+def mrp_of(case: Case) -> str:
+    """Her MRP in rupees as digits: the one she gave, else the one her label prints; "" when there is none."""
+    return case.fact("mrp") or _amount(merge(case).mrp_text)
+
+
 def _month_year(case: Case) -> str:
-    packed = _date(case.fact("packing_date"))
+    packed = _date(case.fact("packing_date")) or printed_date(merge(case).mfg_or_pack_date)  # as printed (BUG-06)
     return packed.strftime("%m/%Y") if packed else ""
 
 

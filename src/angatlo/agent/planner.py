@@ -7,13 +7,23 @@ submission (G3). Every approval key is a content hash, so any later change asks 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
-from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, product_of
-from angatlo.agent.events import Button, Command, OpenHandoff, RecordBatch, RenderLabel, Say, ValidateListing
+from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, mrp_of, product_of
+from angatlo.agent.events import (
+    Button,
+    Command,
+    OpenHandoff,
+    RecordBatch,
+    RenderLabel,
+    Say,
+    SubmitListing,
+    ValidateListing,
+)
 from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
 from angatlo.agent.policy import Policy
@@ -29,8 +39,16 @@ from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.channels import freshness
 from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
-from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
+from angatlo.areas import state_named
+from angatlo.registration import (
+    LOWER_GST_GOODS_THRESHOLD_RUPEES,
+    FssaiTier,
+    GstRoute,
+    fssai_tier,
+    gst_route,
+)
 from angatlo.rules.allergens import detect_allergen_groups
+from angatlo.rules.printed_dates import exact_printed_date
 from angatlo.rules.items import ITEM_KEYS, READING_FIELD_ITEMS
 from angatlo.rules.label_rules import check_label
 
@@ -266,7 +284,7 @@ def advance(case: Case, policy: Policy) -> StepResult:
         waiting = replace(case, stage=Stage.WAITING, pending=None)
         return StepResult(waiting, (*opened, Say("waiting", MappingProxyType({"topic": topic(first)}))))
     if case.fact("fssai_verified") == "no":
-        return handoff(case, "register_fssai", {"number": merged.fssai_number}, opened)
+        return handoff(case, "register_fssai", {"number": merged.fssai_number}, (*opened, Say("register_fssai_steps")))
     full_hash = content_hash(merged, product)
     if f"G1:{short(full_hash)}" not in case.approvals:
         if _is_made(case, full_hash):
@@ -295,6 +313,10 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
         floor = money(sheet.floor_price) if sheet else "?"
         warn = Say("price_below_floor", MappingProxyType({"price": money(price), "floor": floor}))
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
+    mrp = to_decimal(mrp_of(case))
+    if mrp is not None and price > mrp:  # a seller app refuses it, and she may not sell above her MRP (BUG-17)
+        warn = Say("price_above_mrp", MappingProxyType({"price": money(price), "mrp": money(mrp)}))
+        return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
     if f"G2:{price_key(case)}" in case.approvals:
         return None
     params = {"unit_cost": money(sheet.unit_cost), "commission": str(policy.commission_pct),
@@ -307,17 +329,42 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
     return StepResult(review, (Say(message, MappingProxyType(params), buttons),))
 
 
+def _state_in(address: str) -> str | None:
+    """The State her address names, as India Post spells it; None when no part of it is one (never guessed)."""
+    for part in re.split(r"[,\n]", address):
+        found = state_named(re.sub(r"[\d\-]+", " ", part).strip())
+        if found:
+            return found
+    return None
+
+
 def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
     sales = int(to_decimal(case.fact("annual_sales")) or 0)
     tier = fssai_tier(annual_turnover_rupees=sales)
     if tier.tier == FssaiTier.LICENCE and "fssai_licence" not in case.done_handoffs:
         return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (Say("fssai_licence_needed"),))
+    state = _state_in(merge(case).address_text)
     gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
-                    gst_registered=case.fact("gst_registered") == "yes")
-    radius = "india" if gst.route == GstRoute.REGISTERED else "state"
+                    gst_registered=case.fact("gst_registered") == "yes", state=state)
+    wants_other_states = case.fact("sells_other_states") == "yes"
+    # Registration only allows the wider area; it never widens what she chose (BUG-12).
+    radius = "india" if gst.route == GstRoute.REGISTERED and wants_other_states else "state"
     if case.fact("radius") == radius:
         return case, ()
-    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(f"radius_{gst.code.value}"),)
+    said = "radius_registered_state" if gst.route == GstRoute.REGISTERED and not wants_other_states \
+        else f"radius_{gst.code.value}"
+    # Her State is not on her address, and her sales are in the band where a lower State limit could matter (BUG-13).
+    unsure = (Say("gst_state_unknown"),) if state is None and sales > LOWER_GST_GOODS_THRESHOLD_RUPEES else ()
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(said), *unsure)
+
+
+def _listing_summary(case: Case) -> Mapping[str, str]:
+    """What she approves at the last step, in her words: the listing she is about to submit (BUG-14)."""
+    facts = listing_facts(case)
+    return MappingProxyType({
+        "name": facts["common_name"], "quantity": facts["net_quantity"], "mrp": facts["mrp"], "price": facts["price"],
+        "fssai": facts["fssai_number"], "batch": facts["batch"] or "not given",
+        "where": "all of India" if facts["radius"] == "india" else "your own state"})
 
 
 def _after_label(case: Case, policy: Policy) -> StepResult:
@@ -339,9 +386,11 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
     if f"G3:{short(key)}" not in case.approvals:
         buttons = (Button(f"G3:{short(key)}", "btn_submit"), Button("LATER", "btn_later"))
         return StepResult(replace(case, stage=Stage.SUBMIT_REVIEW, pending=None),
-                          (*said, Say("listing_passes", buttons=buttons)))
+                          (*said, Say("listing_passes", _listing_summary(case), buttons)))
     if case.submission_ref is None:
-        return StepResult(replace(case, stage=Stage.SUBMITTING), (Say("submitting"),))
+        # Approved but not yet confirmed: send it (again) under the same key, so a retry never lists it twice (BUG-05).
+        return StepResult(replace(case, stage=Stage.SUBMITTING),
+                          (SubmitListing(key, MappingProxyType(listing_facts(case))), Say("submitting")))
     return StepResult(replace(case, stage=Stage.SUBMITTED),
                       (Say("submitted", MappingProxyType({"reference": case.submission_ref})),))
 
@@ -351,12 +400,16 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
 def batch_of(case: Case) -> RecordBatch | None:
     """Her batch as her label prints it, with the packing date and shelf life she gave; None until all three are
     known. Dates printed on her own pack are kept as printed and never parsed, so they give none."""
-    batch = merge(case).batch.strip()
+    merged = merge(case)
+    batch = merged.batch.strip()
     days = case.fact("shelf_life_days") or ""
     try:
         packed = date.fromisoformat(case.fact("packing_date") or "")
     except ValueError:
-        return None
+        printed, use_by = exact_printed_date(merged.mfg_or_pack_date), exact_printed_date(merged.use_by_or_expiry)
+        if printed is None or use_by is None:  # only a month is printed: no day is invented (BUG-06)
+            return None
+        packed, days = printed, str((use_by - printed).days)
     if not batch or not days.isdecimal() or int(days) < 1:
         return None
     return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")

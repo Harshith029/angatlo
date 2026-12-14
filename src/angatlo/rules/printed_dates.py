@@ -32,6 +32,12 @@ def _make(year: int, month: int, day: int | None, last_day: bool) -> date | None
         return None
 
 
+def exact_printed_date(text: str) -> date | None:
+    """The day printed in these words, or None when only a month is printed: a day is never invented."""
+    found = printed_date(text)
+    return found if found is not None and found == printed_date(text, last_day=True) else None
+
+
 def printed_date(text: str, last_day: bool = False) -> date | None:
     """The date in these words, or None when there is none or it cannot be read. `last_day`: a month-only date
     stands for the end of its month (a use-by date) instead of its start (a packing date)."""

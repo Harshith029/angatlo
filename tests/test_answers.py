@@ -271,3 +271,45 @@ def test_help_inside_her_answer_stays_her_answer(text):
 ])
 def test_the_whatsapp_commands_and_her_own_words_for_help(text, intent):
     assert PARSER.intent(text) == intent
+
+
+# ---------- BUG-09: amounts and durations keep every part of what she said ----------
+
+@pytest.mark.parametrize("text, expected", [
+    ("2 lakh 50 thousand", "250000"), ("2 lakh and 50 thousand", "250000"), ("1 crore 20 lakh", "12000000"),
+    ("3 lakh", "300000"), ("1.5 lakh", "150000"), ("2 lakh 50 thousand 500", "250500"),
+])
+def test_a_spoken_amount_in_parts_is_added_up(text, expected):
+    assert parse("q_annual_sales", text) == expected
+
+
+@pytest.mark.parametrize("text", ["50+10", "-95", "95 to 100", "95-100", "50 or 60", "2 lakh 3 lakh", "50 thousand 2 lakh",
+                                  "100 x 3"])
+def test_a_sum_a_range_or_a_sign_is_asked_again_never_half_read(text):
+    assert parse("q_selling_price", text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("30-60 days", "30"), ("3 to 4 months", "90"), ("6 months", "180"), ("1.5 years", "547"),
+    ("2 or 3 weeks", "14"),
+])
+def test_a_shelf_life_range_takes_the_shorter_safer_value(text, expected):
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", ["1 year 6 months", "30 days 5 days 2", "months"])
+def test_a_shelf_life_that_is_not_one_value_or_one_range_is_asked_again(text):
+    assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text", ["no", "I do not have one", "I don't have FSSAI", "nahi", "not yet registered"])
+def test_no_fssai_number_is_a_clear_answer_to_the_fssai_question(text):
+    assert parse("q_fssai", text) == "none"
+
+
+def test_digits_win_over_a_no_word_in_the_fssai_answer():
+    assert parse("q_fssai", "no problem, it is 20123456789012") == "20123456789012"
+
+
+def test_a_mistyped_fssai_number_is_asked_again_not_taken_as_having_none():
+    assert parse("q_fssai", "FSSAI no 1234567890123") is None

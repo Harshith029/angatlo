@@ -186,6 +186,33 @@ def test_a_batch_record_that_could_not_be_saved_keeps_the_label_waiting_for_appr
     assert world.case(MAKER).stage == Stage.ASKING and len(world.batches.kept) == 1
 
 
+def test_a_helper_task_that_could_not_be_opened_does_not_leave_her_waiting_for_nobody():
+    """BUG-04: the case moved to waiting on a helper nobody was asked."""
+    world = make_world()
+    phone = run_demo(world)  # reaches the FSSAI check, whose task is opened
+    before = world.case(MAKER)
+    world.handoffs.fail_with = TemporaryError("db busy")
+    with pytest.raises(TemporaryError):
+        world.runtime.resolve_handoff(MAKER, "verify_fssai", {**CHECKED, "fssai_verified": "no"})
+    assert world.case(MAKER) == before  # nothing was saved, so the same step can be run again
+    world.handoffs.fail_with = None
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", {**CHECKED, "fssai_verified": "no"})
+    assert [h[1] for h in world.handoffs.opened][-1] == "register_fssai" and phone.sent
+
+
+def test_a_photo_timer_that_could_not_be_set_is_tried_again_not_lost():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    world.timers.fail_with = TemporaryError("scheduler down")
+    with pytest.raises(TemporaryError):
+        phone.photo("p2")
+    world.timers.fail_with = None
+    world.runtime.handle(Inbound(message_id="wamid.3", maker_id=MAKER, kind=InboundKind.IMAGE, media_id="p2"))
+    assert world.timers.scheduled and world.case(MAKER).photo_ids == ("p2",)
+
+
 def test_a_helper_she_asked_for_before_her_approval_is_not_forgotten_when_her_batch_is_not_saved():
     """Code review of #14, 14 Dec: every open task was dropped with the approval, so nobody waited for her helper."""
     world = make_world()

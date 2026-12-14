@@ -36,7 +36,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
-from angatlo.agent.planner import batch_of, readback_tag
+from angatlo.agent.planner import batch_of, readback_tag, submit_key
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.models import LabelReading
@@ -460,6 +460,24 @@ def test_the_fssai_number_waits_for_a_helper_check_before_rendering():
     assert any(isinstance(c, RenderLabel) for c in commands)
 
 
+def test_a_maker_with_no_fssai_registration_is_told_what_to_do_next_and_a_helper_is_asked():
+    """BUG-16: "I do not have one" was misheard until a helper was asked about "your last answer"."""
+    case = read_and_categorised()
+    assert case.pending == "q_fssai"
+    case, commands = run(case, TextIn(text="I do not have one", answer="none"))
+    assert case.stage == Stage.WAITING and "register_fssai" in case.open_handoffs
+    assert said(commands)[0] == "register_fssai_steps"
+    assert any(isinstance(c, OpenHandoff) and c.kind == "register_fssai" for c in commands)
+    text = MESSAGES["register_fssai_steps"]
+    assert "FoSCoS" in text and "1.5 crore" in text and "I do not apply" in text
+
+
+def test_a_number_the_check_says_is_not_registered_gets_the_same_next_steps():
+    case, _ = _through_label_questions()
+    case, commands = run(case, HelperResolved("verify_fssai", {"fssai_checked": "20123456789012", "fssai_verified": "no"}))
+    assert said(commands)[0] == "register_fssai_steps"
+
+
 def test_a_question_a_helper_is_answering_is_not_asked_again_when_another_task_closes():
     """Live run, 4 Dec: she said she has a lab report, so a helper took over the nutrition values. When the FSSAI
     check closed first, she was asked about the lab report again."""
@@ -597,6 +615,18 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     assert case.pending == "q_selling_price"
 
 
+def test_a_selling_price_above_the_mrp_on_her_label_is_flagged_at_once():
+    """BUG-17: the price went on to a listing that a seller app would refuse, or sold above the printed MRP."""
+    case, _ = _approved_label()
+    mrp = Decimal(re.search(r"\d+(?:\.\d+)?", merge(case).mrp_text).group(0))
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, str(mrp + 10))
+    assert "price_above_mrp" in said(commands) and case.pending == "q_selling_price"
+    assert case.fact("selling_price") is None
+    case, commands = confirmed(case, str(mrp))  # the MRP itself is allowed
+    assert case.stage == Stage.PRICE_REVIEW
+
+
 def _listing_being_saved():
     """The spice journey from her approved label to her test listing being saved."""
     case, _ = _approved_label()
@@ -615,6 +645,52 @@ def _listing_being_saved():
     case, commands = run(case, ButtonIn(last_buttons(commands)[0]))
     assert any(isinstance(c, SubmitListing) for c in commands)
     return case
+
+
+def test_the_final_approval_shows_her_the_whole_listing():
+    """BUG-14: she was asked to submit a listing she had not seen."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn("A:q_other_states:no"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:no"))
+    case, commands = run(case, Validated())
+    review = next(c for c in commands if c.__class__ is Say and c.message == "listing_passes")
+    assert {"name", "price", "mrp", "quantity", "fssai", "batch", "where"} <= set(review.params)
+    assert review.params["price"] == "85" and review.params["quantity"] == "200 g"
+    assert review.params["fssai"] == "20123456789012" and review.params["where"] == "your own state"
+
+
+@pytest.mark.parametrize("other_states, expected", [("no", "state"), ("yes", "india")])
+def test_gst_registration_never_widens_the_area_she_chose(other_states, expected):
+    """BUG-12: "no other states" plus "I have GST" gave a listing for all of India."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn(f"A:q_other_states:{other_states}"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:yes"))
+    assert case.fact("radius") == expected
+    listing = next(c for c in commands if isinstance(c, ValidateListing)).listing
+    assert listing["radius"] == expected
+
+
+def test_a_failed_submission_is_tried_again_with_the_same_key_once_the_helper_is_done():
+    """BUG-05: after the helper closed the task she was told "submitting" and nothing was ever sent."""
+    case = _listing_being_saved()
+    first_key = submit_key(case)
+    case, commands = run(case, SubmitFailed("503"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("listing_error", {}))
+    again = [c for c in commands if isinstance(c, SubmitListing)]
+    assert len(again) == 1 and again[0].idempotency_key == first_key and case.stage == Stage.SUBMITTING
+    case, commands = run(case, TextIn(text="/start", intent=Intent.START))  # a stuck case sends it again
+    assert any(isinstance(c, SubmitListing) for c in commands)
+    case, commands = run(case, Submitted("SANDBOX-1"))
+    assert case.stage == Stage.SUBMITTED
 
 
 def test_full_spice_journey_ends_submitted_in_test_mode():
@@ -870,3 +946,27 @@ def test_a_word_sent_along_with_her_photos_gets_no_reminder():
 def test_a_word_before_any_photo_gets_the_reminder():
     _, commands = run(consented(), TextIn(text="what now"))
     assert said(commands) == ["ask_photos"]
+
+
+def _where(address, sales="2500000"):
+    from angatlo.agent.planner import _where_to_sell
+    case = with_fact(with_fact(with_fact(with_fact(read_and_categorised(), "annual_sales", sales, Source.MAKER),
+                                         "sells_other_states", "no", Source.MAKER),
+                               "gst_registered", "no", Source.MAKER),
+                     "maker_address", address, Source.MAKER)
+    return _where_to_sell(case)
+
+
+def test_her_state_is_read_from_her_address_and_a_lower_limit_state_needs_registration_at_rs_25_lakh():
+    case, said_now = _where("7 Main Road, Hyderabad, Telangana 500001")
+    assert [s.message for s in said_now] == ["radius_over_threshold"]
+
+
+def test_an_address_with_no_state_in_it_gets_a_note_about_the_lower_limit_states():
+    _, said_now = _where("7 Main Road, Hyderabad 500001")
+    assert [s.message for s in said_now] == ["radius_pan_enrolment", "gst_state_unknown"]
+
+
+def test_a_state_with_the_usual_limit_gets_no_note():
+    _, said_now = _where("4-12 Temple Street, Guntur, Andhra Pradesh 522002")
+    assert [s.message for s in said_now] == ["radius_pan_enrolment"]

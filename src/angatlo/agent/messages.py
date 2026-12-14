@@ -86,10 +86,21 @@ MESSAGES = MappingProxyType({
     "price_review_courier": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and "
                              "Rs {courier} for the courier, the lowest safe price is Rs {floor}. You chose "
                              "Rs {price}. Shall I use Rs {price}?"),
+    "price_above_mrp": "Rs {price} is more than the MRP on your label, Rs {mrp}. You cannot sell above the MRP. "
+                       "Please give a price of Rs {mrp} or less.",
     "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
                           "Rs {floor}. Please choose a higher price."),
     # where she may sell, one message for each GST reason (registration.GstReason)
-    "radius_registered": "You have GST registration, so your listing can reach buyers in every state.",
+    "register_fssai_steps": ("To sell food you need an FSSAI registration. If your yearly sales are up to Rs 1.5 crore, "
+                             "apply for the basic registration on FoSCoS (foscos.fssai.gov.in); above that you need "
+                             "a licence. I do not apply for you. A helper at your nearby JanAI Café can help you "
+                             "apply."),
+    "gst_state_unknown": ("One more check: in Arunachal Pradesh, Manipur, Meghalaya, Mizoram, Nagaland, Puducherry, "
+                          "Sikkim, Telangana, Tripura and Uttarakhand the GST limit for selling food is Rs 20 lakh a "
+                          "year, not Rs 40 lakh. If your shop is in one of them, tell your café helper."),
+    "radius_registered_state": ("You have GST registration, but you chose to sell only inside your own state, so "
+                                "your listing stays in your state."),
+    "radius_registered":"You have GST registration, so your listing can reach buyers in every state.",
     "radius_other_states": ("Selling to buyers in other states needs GST registration (CGST Act, section "
                             "24(i)). Until you register, your listing stays in your own state."),
     "radius_over_threshold": "Your yearly sales are above the GST limit, so you need GST registration.",
@@ -102,8 +113,9 @@ MESSAGES = MappingProxyType({
     "validator_down": "The ONDC checker is not answering. I will try again in a minute.",
     "listing_needs_fix": "The listing check found a problem with {problem}. Let us fix it.",
     # Until a real seller app takes Angatlo on, her listing is kept as a test listing: she is told so plainly.
-    "listing_passes": ("Your listing passes ONDC's checks. Shall I submit it as a test listing? It will not go "
-                       "live on ONDC yet."),
+    "listing_passes": ("Your listing passes ONDC's checks. Please read it once more: {name}, {quantity}. MRP Rs {mrp}, "
+                       "your price Rs {price}. FSSAI number {fssai}. Batch {batch}. It can reach buyers in "
+                       "{where}. Shall I submit it as a test listing? It will not go live on ONDC yet."),
     "later_ok": "Okay. Press Submit when you are ready.",
     "submitting": "Submitting your test listing now.",
     "submitted": ("Done! Your test listing is saved (reference {reference}). It is not live on ONDC, so buyers "
