@@ -526,6 +526,41 @@ def test_approving_her_label_keeps_its_batch_with_the_packing_date_and_shelf_lif
         RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")]
 
 
+def _through_dates(packed, days):
+    yes = ButtonIn("RB:yes")
+    return run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+               ButtonIn("A:q_batch:new"), answer(packed), yes, ButtonIn("A:q_shelf_basis:own_trial"),
+               answer(days), yes)
+
+
+@pytest.mark.parametrize("packed, days, said_message", [
+    ("2026-01-01", "120", "dates_expired"),  # use-by 1 May 2026, long gone on 3 Dec 2026
+    ("2026-11-30", "2", "dates_expired"),  # use-by 2 Dec 2026, a day ago
+])
+def test_dates_that_make_an_expired_or_unpacked_batch_are_asked_again_not_labelled(packed, days, said_message):
+    """BUG-07: these went all the way to a submitted listing."""
+    case, commands = _through_dates(packed, days)
+    assert said_message in said(commands)
+    assert case.stage == Stage.ASKING and case.pending == "q_packing_date"
+    assert case.fact("packing_date") is None and case.fact("shelf_life_days") is None
+
+
+def test_a_packing_date_after_today_is_asked_again_at_once():
+    yes = ButtonIn("RB:yes")
+    case, commands = run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,
+                         ButtonIn("A:q_batch:new"), answer("2026-12-04"), yes)  # a plan, not a batch
+    assert "dates_in_future" in said(commands)
+    assert case.pending == "q_packing_date" and case.fact("packing_date") is None
+
+
+def test_a_batch_whose_dates_went_bad_before_she_approves_is_not_approved():
+    case, commands = _rendered()
+    stale = with_fact(case, "packing_date", "2026-01-01", Source.HELPER)
+    after, commands = run(stale, ButtonIn(last_buttons(commands)[0]))
+    assert not any(isinstance(c, RecordBatch) for c in commands)
+    assert after.pending == "q_packing_date" and "dates_expired" in said(commands)
+
+
 def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
     """Dates printed on her own pack are kept as printed, never parsed, so they give no dates to keep."""
     case, commands = _rendered()

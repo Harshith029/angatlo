@@ -53,7 +53,7 @@ MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
-MAX_FUTURE_DAYS = 1
+MAX_FUTURE_DAYS = 0  # a batch not packed yet is a plan, not a batch (BUG-07)
 
 MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "crore": 10_000_000,
                                 "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})

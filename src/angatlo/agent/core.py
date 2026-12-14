@@ -42,7 +42,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.hashing import short
-from angatlo.agent.india_time import india_time
+from angatlo.agent.india_time import india_date, india_time
 from angatlo.agent.messages import GUIDE, topic
 from angatlo.agent.planner import (
     CHECKED_NUMBER,
@@ -53,6 +53,7 @@ from angatlo.agent.planner import (
     ask,
     batch_of,
     consent_say,
+    dates_problem,
     freshness_say,
     handoff,
     label_review,
@@ -91,6 +92,8 @@ LISTING_ERROR_FACTS = (
     ("common_or_generic_name", ("food_name",)),
     ("veg_mark", ("veg_mark",)),
 )
+
+DATE_FACTS = ("packing_date", "shelf_life_days")  # the two facts that make her batch's dates
 
 Handler = Callable[[Case, Event, datetime, Policy], StepResult]
 
@@ -329,14 +332,21 @@ def _readback_reply(case: Case, event: Event) -> bool | None:
     return None
 
 
+def _redo_dates(case: Case, problem: Say, policy: Policy) -> StepResult:
+    """Her packing date and shelf life cannot be right together: both are asked again, after saying why."""
+    planned = advance(without_facts(case, tuple(DATE_FACTS)), policy)
+    return StepResult(planned.case, (problem, *planned.commands))
+
+
 def _asking(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     question = QUESTIONS[case.pending] if case.pending else None
     if question is None:
         return advance(case, policy)
     reply = _readback_reply(case, event)
     if reply and case.proposed is not None:  # her yes answers the read-back, so nothing waits for one any more
-        confirmed = replace(case, proposed=None)
-        return advance(with_fact(confirmed, question.field, case.proposed, Source.MAKER), policy)
+        confirmed = with_fact(replace(case, proposed=None), question.field, case.proposed, Source.MAKER)
+        problem = dates_problem(confirmed, india_date(now)) if question.field in DATE_FACTS else None
+        return _redo_dates(confirmed, problem, policy) if problem else advance(confirmed, policy)
     if reply is False:  # never the answer she just said no to, even when her label shows it
         return ask(case, question.id, policy, offer_printed=False)
     if isinstance(event, ButtonIn) and event.button_id.startswith(f"A:{question.id}:"):
@@ -364,6 +374,9 @@ def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> St
     if isinstance(event, LabelNotSent):  # she has not seen her label: a helper sends it, then she can approve
         return handoff(replace(case, label_png=None, label_pdf=None), "label_delivery", {"reason": event.reason})
     if isinstance(event, ButtonIn) and event.button_id == expected:
+        problem = dates_problem(case, india_date(now))  # a day may have passed, or a helper may have set them
+        if problem:
+            return _redo_dates(case, problem, policy)
         planned = advance(replace(case, approvals=case.approvals | {expected}), policy)
         batch = batch_of(case)  # the label she approved is the one this batch is packed under: keep it in her log
         return StepResult(planned.case, (batch, *planned.commands) if batch else planned.commands)

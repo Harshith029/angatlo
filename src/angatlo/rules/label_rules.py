@@ -11,6 +11,7 @@ from types import MappingProxyType
 from angatlo.models import Finding, FixKind, LabelReading, Product, Status
 from angatlo.rules.allergens import SULPHITE, declared_groups, detect_allergen_groups
 from angatlo.rules.items import ITEMS, ItemSpec
+from angatlo.rules.printed_dates import printed_date
 from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
 FSSAI_DIGITS = 14
@@ -388,6 +389,11 @@ def _dates(reading: LabelReading, product: Product) -> Verdict:
         return Verdict(Status.MISSING, note, FixKind.LAB)
     if not reading.mfg_or_pack_date.strip() and not _may_skip_packing_date(product):
         return Verdict(Status.MISSING, "No packing or manufacture date seen.", FixKind.HER_FACT)
+    packed = printed_date(reading.mfg_or_pack_date)
+    use_by = printed_date(reading.use_by_or_expiry, last_day=True)
+    if packed is not None and use_by is not None and use_by <= packed:
+        return Verdict(Status.UNCLEAR, "The use-by date is on or before the packing date; the dates need a check.",
+                       FixKind.HER_FACT)
     return Verdict(Status.PRESENT)
 
 

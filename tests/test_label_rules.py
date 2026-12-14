@@ -257,6 +257,27 @@ def test_missing_packing_date_is_her_fact():
     assert f.fix_kind == FixKind.HER_FACT
 
 
+@pytest.mark.parametrize("packed, use_by", [
+    ("Pkd 12/2026", "Use by 10/2026"),  # BUG-07: expiry before packing was "present"
+    ("Pkd: 01/12/2026", "Use by: 01/12/2026"),
+    ("Packed 5 Dec 2026", "Expiry 4 Dec 2026"),
+    ("Pkd 2026-12-01", "Exp 2026-11-01"),
+])
+def test_printed_dates_that_cannot_both_be_true_are_not_clear(packed, use_by):
+    f = finding(replace(GOOD_LABEL, mfg_or_pack_date=packed, use_by_or_expiry=use_by), "dates")
+    assert f.status == Status.UNCLEAR and "before" in f.note
+
+
+@pytest.mark.parametrize("packed, use_by", [
+    ("Pkd 10/2026", "Use by 04/2027"), ("Pkd: 01/12/2026", "Use by: 31/03/2027"),
+    ("Packed on the day", "Use by 04/2027"),  # a date it cannot read is never called wrong
+    ("Pkd 12/2026", "Use by 12/2026"),  # the same month: a month-only expiry runs to its end
+])
+def test_printed_dates_in_order_or_unreadable_stay_present(packed, use_by):
+    assert finding(replace(GOOD_LABEL, mfg_or_pack_date=packed, use_by_or_expiry=use_by), "dates").status \
+        == Status.PRESENT
+
+
 def test_food_that_keeps_seven_days_or_less_may_skip_the_packing_date():
     fresh = Product(name="Murukku", category="snack", shelf_life_days=5)
     assert finding(replace(GOOD_LABEL, mfg_or_pack_date=""), "dates", fresh).status == Status.PRESENT
