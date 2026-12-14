@@ -13,6 +13,7 @@ from angatlo.models import Additive, LabelReading, Product
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, SULPHITE
 from angatlo.rules.printed_dates import printed_date
 from angatlo.rules.label_rules import ADDITIVE_CLASS, ADDITIVE_HINT, ADDITIVE_NAME, INS_LIST_SEPARATOR, is_amount
+from angatlo.rules.plain_numbers import plain
 
 MANUFACTURED_BY = "Manufactured by"
 NOT_APPLICABLE = "NA"
@@ -22,6 +23,9 @@ NO_ALLERGEN_LINE = "none"  # a helper emptied her allergen line, so her label pr
 _HEADING_WORD = r"(?:weight|wt|quantity|qty|contents?|vol(?:ume)?|mass)"
 QUANTITY_HEADING = re.compile(rf"^\s*(?:nett?(?:[\s.\-–]*{_HEADING_WORD})?|{_HEADING_WORD})\b\.?\s*[:\-–]?\s*",
                               re.IGNORECASE)
+# The heading before a batch ("Batch No.", "B.No.", "Lot number:"), which her label prints too. A code that only starts
+# like one ("B-14", "Lot 5") stays whole.
+BATCH_HEADING = re.compile(r"^\s*(?:(?:batch|lot|b)[\s.]*(?:no|number|code)\b|(?:batch|lot)(?=\s*:))[\s.:\-–]*", re.IGNORECASE)
 ADDITIVE_NUMBER = re.compile(r"\b(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # "INS 211", "E211", "211"
 NEXT_NUMBER = re.compile(INS_LIST_SEPARATOR + r"(?:INS|E)?[\s-]?(\d{3,4}[a-z]?)\b", re.IGNORECASE)  # the ", 471"
 MARK = re.compile(r"(?:INS|E)[\s-]?$", re.IGNORECASE)  # what marks a number as an INS number: "INS ", "E"
@@ -197,12 +201,18 @@ def quantity_only(text: str) -> str:
     return QUANTITY_HEADING.sub("", text, count=1).strip() or text.strip()
 
 
+def batch_only(text: str) -> str:
+    """The batch number without the heading printed before it; all of it when nothing is left."""
+    return BATCH_HEADING.sub("", text, count=1).strip() or text.strip()
+
+
 def merge(case: Case) -> LabelReading:
     """The corrected label: the photo reading with every confirmed fact applied on top."""
     reading = case.reading or LabelReading()
     merged = replace(reading, **_simple_overrides(case), **_structured_overrides(case))
     languages = merged.languages if "English" in merged.languages else (*merged.languages, "English")
-    tidy = replace(merged, languages=languages, unreadable=(), net_quantity=quantity_only(merged.net_quantity))
+    tidy = replace(merged, languages=languages, unreadable=(), net_quantity=quantity_only(merged.net_quantity),
+                   batch=batch_only(merged.batch))
     return _dates(case, tidy)
 
 
@@ -220,7 +230,7 @@ def contains_line(groups: frozenset[str]) -> str:
 
 
 def _amount(text: str) -> str:
-    found = AMOUNT.search(text)
+    found = AMOUNT.search(plain(text))
     return found.group(1) if found else ""
 
 

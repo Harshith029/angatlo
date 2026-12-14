@@ -233,12 +233,14 @@ class InMemoryInbox:
 
 
 class RecordingHandoffs:
+    """Every call, in order, also one that the real queue (SqliteHandoffs) takes as a task already open."""
+
     def __init__(self) -> None:
         self.opened: list[tuple[str, str, dict[str, str]]] = []
         self.fail_with: Exception | None = None
         self._guard = threading.Lock()
 
-    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None:
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str], again: bool = False) -> None:
         if self.fail_with is not None:
             raise self.fail_with
         with self._guard:

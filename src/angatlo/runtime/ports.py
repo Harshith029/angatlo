@@ -144,7 +144,11 @@ class Inbox(Protocol):
 
 
 class HandoffQueue(Protocol):
-    def open(self, case_id: str, kind: str, detail: Mapping[str, str]) -> None: ...
+    def open(self, case_id: str, kind: str, detail: Mapping[str, str], again: bool = False) -> None:
+        """One open task of a kind for each case: opening it again (a message run again after its turn failed) only
+        brings its details up to date. `again`: a helper is closing the open one now, so this is a new task."""
+        ...
+
     def purge(self, case_id: str) -> None: ...
 
 

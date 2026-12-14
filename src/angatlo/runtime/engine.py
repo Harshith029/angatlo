@@ -181,6 +181,7 @@ class Runtime:
         expected_version = case.version
         events: deque[Event] = deque([first])
         handled, purged = 0, False
+        closing = first.kind if isinstance(first, HelperResolved) else ""  # the kind of task a helper is closing now
         while events:
             handled += 1
             if handled > MAX_EVENTS_PER_TURN:
@@ -196,7 +197,7 @@ class Runtime:
                     self._purge(case)
                     purged = True
                     continue
-                follow_up = self._execute(case, command, audit=not purged)
+                follow_up = self._execute(case, command, audit=not purged, closing=closing)
                 if follow_up is not None:
                     events.append(follow_up)
                 if isinstance(follow_up, BatchNotSaved):  # the first command of her approval: nothing else has gone out
@@ -280,7 +281,7 @@ class Runtime:
 
     # ---------- commands to the outside world ----------
 
-    def _execute(self, case: Case, command: Command, audit: bool) -> Event | None:
+    def _execute(self, case: Case, command: Command, audit: bool, closing: str) -> Event | None:
         if isinstance(command, Say):
             self._say(case, command, audit)
         elif isinstance(command, SendLabel):
@@ -294,7 +295,8 @@ class Runtime:
         elif isinstance(command, SubmitListing):
             return self._submit(case, command)
         elif isinstance(command, OpenHandoff):
-            self._required("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
+            self._required("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail,
+                                                                    again=command.kind == closing))
         elif isinstance(command, StartTimer):
             self._required("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
         elif isinstance(command, RecordBatch):

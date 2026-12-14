@@ -1,5 +1,6 @@
 import pytest
 
+from angatlo.agent.messages import MESSAGES
 from angatlo.registration import FssaiTier, GstReason, GstRoute, fssai_tier, gst_route
 
 
@@ -65,23 +66,24 @@ def test_each_gst_answer_names_its_reason_so_she_is_told_it_in_her_own_words(sal
 
 # ---------- BUG-13: a few states have a lower GST limit for goods ----------
 
-LOWER = ["Arunachal Pradesh", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Puducherry", "Sikkim", "Telangana",
-         "Tripura", "Uttarakhand"]
+RS_10_LAKH = ("Manipur", "Mizoram", "Nagaland", "Tripura")  # CGST Act, section 22, Explanation (iii)
+RS_20_LAKH = ("Arunachal Pradesh", "Meghalaya", "Puducherry", "Sikkim", "Telangana", "Uttarakhand")
+LIMITS = [*((state, 1_000_000) for state in RS_10_LAKH), *((state, 2_000_000) for state in RS_20_LAKH),
+          *((state, 4_000_000) for state in ("Andhra Pradesh", "Karnataka", None))]
 
 
-@pytest.mark.parametrize("state", LOWER)
-def test_a_seller_of_goods_in_a_lower_limit_state_needs_registration_above_rs_20_lakh(state):
-    result = gst_route(annual_turnover_rupees=2_500_000, sells_to_other_states=False, gst_registered=False, state=state)
-    assert result.route == GstRoute.NEEDS_REGISTRATION and result.code == GstReason.OVER_THRESHOLD
+@pytest.mark.parametrize("state, limit", LIMITS)
+def test_a_seller_of_goods_needs_gst_registration_only_above_the_limit_of_her_state(state, limit):
+    """14 Dec: all ten States had Rs 20 lakh, so a maker in Nagaland with Rs 15 lakh was told that a PAN is enough."""
+    def route(sales):
+        return gst_route(annual_turnover_rupees=sales, sells_to_other_states=False, gst_registered=False, state=state)
+    assert route(limit).route == GstRoute.ENROL_WITH_PAN
+    above = route(limit + 1)
+    assert (above.route, above.code) == (GstRoute.NEEDS_REGISTRATION, GstReason.OVER_THRESHOLD)
 
 
-@pytest.mark.parametrize("state", ["Andhra Pradesh", "Karnataka", None])
-def test_other_or_unknown_states_keep_the_rs_40_lakh_limit(state):
-    result = gst_route(annual_turnover_rupees=2_500_000, sells_to_other_states=False, gst_registered=False, state=state)
-    assert result.route == GstRoute.ENROL_WITH_PAN
-
-
-def test_the_lower_limit_does_not_apply_at_or_below_rs_20_lakh():
-    result = gst_route(annual_turnover_rupees=2_000_000, sells_to_other_states=False, gst_registered=False,
-                       state="Telangana")
-    assert result.route == GstRoute.ENROL_WITH_PAN
+def test_the_note_about_lower_limits_names_each_state_with_its_own_limit():
+    sentences = MESSAGES["gst_state_unknown"].split(". ")
+    for limit, states in (("Rs 10 lakh", RS_10_LAKH), ("Rs 20 lakh", RS_20_LAKH)):
+        [about] = [sentence for sentence in sentences if limit in sentence]
+        assert [state for state in RS_10_LAKH + RS_20_LAKH if state in about] == list(states)

@@ -540,7 +540,7 @@ class Reopening:
         self.handoffs = handoffs
 
     def resolve_handoff(self, maker_id, kind, facts):
-        self.handoffs.open("c1", kind, {"errors": "seller_profile"})
+        self.handoffs.open("c1", kind, {"errors": "seller_profile"}, again=True)  # as the engine does
 
 
 def test_closing_a_task_leaves_open_the_new_one_her_case_opened_meanwhile(tmp_path):
@@ -640,7 +640,7 @@ def test_an_out_of_date_task_never_answers_a_newer_one_of_its_kind(tmp_path):
         desk = Desk(database, runtime=recording)
         desk.cases.save(Case("c1", MAKER, stage=Stage.WAITING, open_handoffs=frozenset({"listing_error"})), 0)
         desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})
-        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"})  # her case opened it again
+        desk.handoffs.open("c1", "listing_error", {"errors": "seller_profile"}, again=True)  # while a close ran
         older, newer = (task.id for task in desk.handoffs.waiting())
         stale = desk.close(older, {})
         assert stale.headers["location"] == f"/?superseded={older}"
