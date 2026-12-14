@@ -563,6 +563,20 @@ def test_dates_that_make_an_expired_or_unpacked_batch_are_asked_again_not_labell
     assert case.fact("packing_date") is None and case.fact("shelf_life_days") is None
 
 
+def test_her_shelf_life_is_asked_again_even_when_the_pack_prints_a_use_by_date():
+    """Code review of #14, 14 Dec: the use-by date on her old pack filled the gap, so her shelf life was never asked
+    again, and the batch on her new label was already past that date."""
+    printed = replace(SAMBAR, mfg_or_pack_date="", use_by_or_expiry="Use by: 30/11/2026")
+    yes = ButtonIn("RB:yes")
+    case, _ = run(consented(), PhotoIn("p1"), TimerFired("photos_settled"), LabelRead(printed),
+                  ButtonIn("A:q_category:spice_mix"), answer("20123456789012"), yes, answer("9876543210"), yes,
+                  ButtonIn("A:q_batch:new"), answer("2026-12-01"), yes, ButtonIn("A:q_shelf_basis:own_trial"))
+    case, commands = run(case, answer("1"), yes)  # use-by 2 Dec 2026, a day ago
+    assert "dates_expired" in said(commands) and case.pending == "q_packing_date"
+    case, _ = run(case, answer("2026-11-29"), yes)
+    assert case.pending == "q_shelf_days"
+
+
 def test_a_packing_date_after_today_is_asked_again_at_once():
     yes = ButtonIn("RB:yes")
     case, commands = run(read_and_categorised(), answer("20123456789012"), yes, answer("9876543210"), yes,

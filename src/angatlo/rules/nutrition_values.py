@@ -4,84 +4,199 @@ These catch values that cannot be right, such as 120 g of protein in 100 g or mo
 do not prove a table is right: a table that passes still needs the lab report. A table copied as "|"-divided cells
 has several columns (per 100 g, per serving), so its numbers are not read here: it is only checked for having
 numbers at all. A table nobody can read cleanly is never called wrong; it simply gets no number checks.
+
+The text is read word by word, once from start to end, so a long or odd one never takes long.
 """
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from decimal import Decimal
+from types import MappingProxyType
 
-PER_100 = re.compile(r"(?:\bper|/)\s*[(\[]?\s*100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
-_PAIR = re.compile(r"(?P<name>[a-z][a-z ,\-/()]*?)\s*[=:]?\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>kcal|kj|mg|mcg|µg|g)?"
-                   r"(?![a-z\d])")
-_WORDS = re.compile(r"[a-z]+")
+from angatlo.rules.plain_numbers import plain
+
+# The heading that says what the values are for: "per 100 g", "Per (100g)", "kcal/100 ml".
+PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|rams?)?)\b", re.IGNORECASE)
+# One nutrient's name; "saturated fat" is one name, not two.
+_NAME = re.compile(r"\b(?:(?P<saturated>saturate[ds])(?: fats?)?|(?P<trans>trans)(?: fats?)?|(?P<energy>energy|calories?)"
+                   r"|(?P<protein>proteins?)|(?P<carbohydrate>carb(?:ohydrate)?s?)|(?P<sugars>sugars?)|(?P<fat>fats?))\b")
+REQUIRED = frozenset({"energy", "protein", "carbohydrate", "sugars", "fat"})
+# Words beside a name that make it a part of that nutrient: "added sugars", "calories from fat".
 _PARTS = frozenset({"added", "from", "alcohol", "alcohols", "polyol", "polyols", "reducing", "unsaturated",
                     "monounsaturated", "polyunsaturated", "mono", "poly", "mufa", "pufa", "omega", "soluble", "free"})
-_NAMES = (("saturated", {"saturated", "saturates"}), ("trans", {"trans"}),
-          ("energy", {"energy", "calories", "calorie", "kcal", "kj"}), ("protein", {"protein", "proteins"}),
-          ("carbohydrate", {"carbohydrate", "carbohydrates", "carb", "carbs"}), ("sugars", {"sugar", "sugars"}),
-          ("fat", {"fat", "fats"}))
+# Words that begin another row, so the number after them is not the nutrient's before: "Fat g; Serving size 30 g".
+# Not after "per": "Energy: per serve 75 kcal".
+_OTHER_ROWS = frozenset({"serving", "servings", "serve", "serves", "portion", "pack", "weight", "wt", "quantity", "rda",
+                         "fibre", "fiber", "sodium", "salt", "cholesterol", "vitamin", "vitamins", "calcium", "iron",
+                         "potassium", "starch", "moisture", "ash", "water", "mineral", "minerals"})
+# Numbers that belong to a name, not to a value: "Protein (N x 6.25)", "Omega-3".
+_NAME_NUMBER = re.compile(r"\bn\s?[x×*]\s?\d+(?:\.\d+)?|(?<=\bomega)[\s-]?\d+")
+_TOKEN = re.compile(
+    r"(?P<number>\d+(?:[.,]\d+)*)(?:\s?(?:(?P<share>%)|(?P<unit>kcal|kj|cals?|g(?:ms?|rams?)?|mg|mcg|[uµμ]g)(?![^\W\d_])))?"
+    r"|(?P<nothing>\b(?:nil|none|zero|traces?|absent|negligible|detected|nd|bdl)\b)|(?P<word>[^\W\d_]+)|(?P<stop>[,;:|.)\n])")
+_STOP = ","  # any mark that ends a name, in a row's words
+_LONGEST_NUMBER = 9  # characters; a longer one is no value of a nutrition table
+_GRAMS = MappingProxyType({"g": Decimal(1), "gm": Decimal(1), "gms": Decimal(1), "gram": Decimal(1), "grams": Decimal(1),
+                           "mg": Decimal("0.001"), "mcg": Decimal("0.000001"), "ug": Decimal("0.000001"),
+                           "µg": Decimal("0.000001"), "μg": Decimal("0.000001")})
 KJ_PER_KCAL = Decimal("4.184")
+_KCAL = MappingProxyType({"kcal": Decimal(1), "cal": Decimal(1), "cals": Decimal(1), "kj": 1 / KJ_PER_KCAL})
 MAX_GRAMS_PER_100 = Decimal(100)
 MAX_ENERGY_KCAL = Decimal(950)  # pure fat is about 900 kcal per 100 g
 KCAL_PER_GRAM = (("protein", 4), ("carbohydrate", 4), ("fat", 9))
 ENERGY_RATIO = (Decimal("0.5"), Decimal("1.6"))  # a wide band: fibre, polyols and rounding all move the sum
 ENERGY_SLACK_KCAL = Decimal(30)  # below this much difference a small value is never called wrong
 NUTRIENTS_IN_GRAMS = ("protein", "carbohydrate", "sugars", "fat", "saturated", "trans")
+_KINDS_OF_FAT = ("saturated", "trans")
+_FEWEST_COLUMNS = 3  # names in a row of titles, with the values after them
+
+
+@dataclass(frozen=True)
+class _Amount:
+    value: Decimal | None  # None: a number that cannot be read, such as "2,5"
+    unit: str = ""
+
+
+@dataclass(frozen=True)
+class _Row:
+    """The words up to a value, and the value with any others beside it: "energy kcal ,", then 250 and 75."""
+
+    words: str
+    amounts: tuple[_Amount, ...]
 
 
 def has_values(text: str) -> bool:
-    """Any number in the table besides its "per 100 g" heading."""
-    return bool(re.search(r"\d", PER_100.sub(" ", text)))
-
-
-def _kind(name: str) -> str:
-    words = set(_WORDS.findall(name.lower()))
-    if words & _PARTS and not words & {"saturated", "saturates", "trans"}:
-        return ""
-    return next((kind for kind, names in _NAMES if words & names), "")
+    """Whether each required nutrient the text names has an amount beside it. A copied "|" table, or one that names
+    none of them in English, only needs a number besides its heading."""
+    if "|" in text:
+        return bool(re.search(r"\d", PER_100.sub(" ", text)))
+    named, values = _read(text)
+    if named & REQUIRED:
+        return named & REQUIRED <= values.keys()
+    return any(row.amounts and not _another_row(row.words) for row in _rows(text))
 
 
 def read_values(text: str) -> dict[str, Decimal]:
-    """The first value of each nutrient the text names, in g (energy in kcal). Empty for a copied "|" table."""
-    if "|" in text:
-        return {}
-    values: dict[str, Decimal] = {}
-    for found in _PAIR.finditer(PER_100.sub(" ", text).lower()):
-        kind = _kind(found["name"])
-        if not kind or kind in values:
+    """The first value of each nutrient the text names, in g (energy in kcal), where it can be read for sure. Empty
+    for a copied "|" table."""
+    return {} if "|" in text else {kind: value for kind, value in _read(text)[1].items() if value is not None}
+
+
+def _rows(text: str) -> list[_Row]:
+    rows: list[_Row] = []
+    words: list[str] = []
+    amounts: list[_Amount] = []
+    for token in _TOKEN.finditer(_NAME_NUMBER.sub(" ", PER_100.sub(f" {_STOP} ", plain(text)))):
+        if token["share"]:  # "12%" of the daily need is no amount
             continue
-        amount, unit = Decimal(found["value"]), found["unit"] or ""
-        if kind == "energy":
-            in_kj = unit == "kj" or (not unit and "kj" in _WORDS.findall(found["name"].lower()))
-            values[kind] = amount / KJ_PER_KCAL if in_kj else amount
-        elif unit in ("", "g"):  # a nutrient in mg or mcg is a different part of the table
-            values[kind] = amount
-    return values
+        if token["number"]:
+            amounts.append(_Amount(_decimal(token["number"]), token["unit"] or ""))
+        elif token["nothing"]:
+            amounts.append(_Amount(Decimal(0)))
+        elif token["stop"]:
+            words.append(_STOP)
+        else:
+            if amounts:
+                rows.append(_Row(" ".join(words), tuple(amounts)))
+                words, amounts = [], []
+            words.append(token["word"])
+    rows.append(_Row(" ".join(words), tuple(amounts)))
+    if not rows[0].words.strip(f" {_STOP}") and _NAME.search(rows[-1].words) and not rows[-1].amounts:
+        return [_Row(name.words, value.amounts) for value, name in zip(rows, rows[1:])]  # "250 kcal energy, 2 g protein"
+    return rows
+
+
+def _decimal(number: str) -> Decimal | None:
+    """A number token as it stands; None for one with a comma that groups nothing ("2,5") or with two points."""
+    return Decimal(number) if re.fullmatch(r"\d+(?:\.\d+)?", number) and len(number) <= _LONGEST_NUMBER else None
+
+
+def _read(text: str) -> tuple[set[str], dict[str, Decimal | None]]:
+    """The nutrients the text names, and the first amount of each that has one (None when it cannot be read)."""
+    named: set[str] = set()
+    values: dict[str, Decimal | None] = {}
+    for row in _rows(text):
+        names = _names(row.words)
+        kinds = {kind for kind, _ in names if kind}
+        named |= kinds
+        if len(row.amounts) >= len(kinds) >= _FEWEST_COLUMNS:  # a row of titles, then its values: there, not matched up
+            values = {**dict.fromkeys(kinds), **values}
+        elif row.amounts and names:
+            kind, after = names[-1]  # a number belongs to the name just before it
+            found = _amount(kind, after.split(), row.amounts) if kind and not _another_row(after) else None
+            if found is not None:
+                values.setdefault(kind, found.value)
+    return named, values
+
+
+def _names(words: str) -> list[tuple[str, str]]:
+    """Each nutrient the words name, in order, with all the words after its name. One that is only a part of a nutrient
+    ("added sugars") has the kind ""."""
+    found = list(_NAME.finditer(words))
+    starts, ends = [0, *(one.end() for one in found)], [*(one.start() for one in found[1:]), len(words)]
+    names = []
+    for name, start, end in zip(found, starts, ends):  # its own words run from the last name or stop to the next
+        beside = f"{words[start:name.start()].rpartition(_STOP)[2]} {words[name.end():end].partition(_STOP)[0]}".split()
+        kind = name.lastgroup or ""
+        names.append(("" if kind not in _KINDS_OF_FAT and _PARTS.intersection(beside) else kind, words[name.end():]))
+    return names
+
+
+def _another_row(words: str) -> bool:
+    """Whether the words begin a row about something else: "g , dietary fibre"."""
+    each = words.split()
+    return any(word in _OTHER_ROWS and before != "per" for before, word in zip(["", *each], each))
+
+
+def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...]) -> _Amount | None:
+    """The first of the amounts that can be one of this nutrient, in kcal or g; None when there is none. Its unit
+    stands right after it, or after the name: "Protein (mg) 2000". With both energy units there, the first value has
+    the first unit: "Energy (kcal/kJ) 250/1046". A unit that is not certain leaves the value out."""
+    units, others = (_KCAL, _GRAMS) if kind == "energy" else (_GRAMS, _KCAL)
+    own = [amount for amount in amounts if amount.unit not in others]
+    if not own:
+        return None
+    first = own[0]
+    beside_name = list(dict.fromkeys(word for word in after if word in units))
+    if first.unit:
+        unit = first.unit
+    elif len(beside_name) == 1 or (beside_name and kind == "energy" and len(own) > 1):
+        unit = beside_name[0]
+    elif beside_name or (kind == "energy" and len(own) > 1):  # "Energy (kcal/kJ) 250", "Energy 1046/250"
+        return _Amount(None)
+    else:
+        unit = next(iter(units))
+    return _Amount(None if first.value is None else first.value * units[unit])
 
 
 def nutrition_problems(text: str) -> list[str]:
     """Plain sentences for values that cannot be right; empty when none is found (which proves nothing)."""
     values = read_values(text)
-    problems = [f"{name.capitalize()} is more than 100 g in 100 g." for name in NUTRIENTS_IN_GRAMS
-                if values.get(name, 0) > MAX_GRAMS_PER_100]
-    major = [values[n] for n in ("protein", "carbohydrate", "fat") if n in values]
-    if sum(major) > MAX_GRAMS_PER_100:
-        problems.append("Protein, carbohydrate and fat together are more than 100 g in 100 g.")
+    by_volume = any(heading["unit"].lower() == "ml" for heading in PER_100.finditer(text))
+    problems = [] if by_volume else _weight_problems(values)  # 100 ml can weigh more than 100 g, as syrup does
     if values.get("sugars", 0) > values.get("carbohydrate", MAX_GRAMS_PER_100):
         problems.append("Sugars are more than carbohydrate.")
     parts = values.get("saturated", Decimal(0)) + values.get("trans", Decimal(0))
     if "fat" in values and parts > values["fat"]:
         problems.append("Saturated plus trans fat is more than total fat.")
-    problems.extend(_energy_problems(values))
+    return [*problems, *_energy_problems(values, "100 ml" if by_volume else "100 g")]
+
+
+def _weight_problems(values: dict[str, Decimal]) -> list[str]:
+    problems = [f"{name.capitalize()} is more than 100 g in 100 g." for name in NUTRIENTS_IN_GRAMS
+                if values.get(name, 0) > MAX_GRAMS_PER_100]
+    if sum(values.get(name, 0) for name in ("protein", "carbohydrate", "fat")) > MAX_GRAMS_PER_100:
+        problems.append("Protein, carbohydrate and fat together are more than 100 g in 100 g.")
     return problems
 
 
-def _energy_problems(values: dict[str, Decimal]) -> list[str]:
+def _energy_problems(values: dict[str, Decimal], basis: str) -> list[str]:
     energy = values.get("energy")
     if energy is None:
         return []
     if energy > MAX_ENERGY_KCAL:
-        return ["Energy is over 950 kcal in 100 g, more than any food has."]
+        return [f"Energy is over 950 kcal in {basis}, more than any food has."]
     if not all(name in values for name, _ in KCAL_PER_GRAM):
         return []
     worked = sum(values[name] * factor for name, factor in KCAL_PER_GRAM)

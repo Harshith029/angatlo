@@ -70,6 +70,7 @@ from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.readings import combine_readings
 from angatlo.agent.questions import NO_FSSAI, QUESTIONS, Choice, Kind, Question
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
+from angatlo.models import LabelReading
 
 PHOTOS_SETTLED = "photos_settled"
 VALIDATE_RETRY = "validate_retry"
@@ -168,10 +169,9 @@ def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepR
 
 def _batch_not_saved(case: Case) -> StepResult:
     """Her approval was not kept, because her batch could not be saved (BUG-03): the label waits for her yes again,
-    and she is told, so the case never goes on without the record."""
-    # No helper task can be open at her approval, and any the skipped commands would have opened never went out.
-    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None,
-                       open_handoffs=frozenset())
+    and she is told, so the case never goes on without the record. The helper tasks open before her approval stay
+    open; the engine has already put the case back to then, without any that the skipped step would have opened."""
+    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None)
     review = label_review(reopened)
     return StepResult(review.case, (_say("batch_not_saved"), *review.commands))
 
@@ -338,8 +338,10 @@ def _readback_reply(case: Case, event: Event) -> bool | None:
 
 
 def _redo_dates(case: Case, problem: Say, policy: Policy) -> StepResult:
-    """Her packing date and shelf life cannot be right together: both are asked again, after saying why."""
-    planned = advance(without_facts(case, tuple(DATE_FACTS)), policy)
+    """Her packing date and shelf life cannot be right together: both are asked again, after saying why. The dates
+    printed on her old pack are dropped too: one of them beside her new answer could pass for both."""
+    unprinted = replace(case.reading or LabelReading(), mfg_or_pack_date="", use_by_or_expiry="")
+    planned = advance(replace(without_facts(case, DATE_FACTS), reading=unprinted), policy)
     return StepResult(planned.case, (problem, *planned.commands))
 
 

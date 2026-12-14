@@ -8,22 +8,19 @@ from __future__ import annotations
 
 import calendar
 import re
-import unicodedata
 from datetime import date
+
+from angatlo.rules.plain_numbers import plain
 
 _MONTHS = {name: number for number, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 _ISO = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _DMY = re.compile(r"(?<![\d/.\-])(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})(?!\d)")
-_DAY_MONTH_NAME = re.compile(r"(?<!\d)(\d{1,2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,.\-]*(\d{4})")
-_MONTH_NAME = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,.\-]*(\d{4})")
+_NAMED_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*+[\s,.\-/]*+(\d{4})"
+_DAY_MONTH_NAME = re.compile(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s.\-/]*+" + _NAMED_MONTH)  # "5 Dec 2026", "05-DEC-2026"
+_MONTH_NAME = re.compile(r"\b" + _NAMED_MONTH)
 _MONTH_YEAR = re.compile(r"(?<![\d/.\-])(\d{1,2})[/.\-](\d{4})(?!\d)")
 _TWO_DIGIT_YEAR_BASE = 2000
-
-
-def _fold(text: str) -> str:
-    folded = unicodedata.normalize("NFC", text).lower()
-    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in folded)
 
 
 def _make(year: int, month: int, day: int | None, last_day: bool) -> date | None:
@@ -44,7 +41,7 @@ def exact_printed_date(text: str) -> date | None:
 def printed_date(text: str, last_day: bool = False) -> date | None:
     """The date in these words, or None when there is none or it cannot be read. `last_day`: a month-only date
     stands for the end of its month (a use-by date) instead of its start (a packing date)."""
-    clean = _fold(text)
+    clean = plain(text)
     if found := _ISO.search(clean):
         year, month, day = (int(g) for g in found.groups())
         return _make(year, month, day, last_day)

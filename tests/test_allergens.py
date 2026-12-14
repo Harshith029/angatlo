@@ -1,11 +1,13 @@
 import os
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 import angatlo
+from angatlo.rules import allergens
 from angatlo.rules.allergens import GLUTEN, NUTS, SOY, declared_groups, detect_allergen_groups
 
 SOURCE_ROOT = Path(angatlo.__file__).resolve().parents[1]  # src, for a separate Python
@@ -179,3 +181,33 @@ def test_everyday_ingredients_in_an_indian_script_are_not_flagged(ingredient):
 ])
 def test_a_nut_butter_is_the_nut_and_not_milk(ingredient, groups):
     assert detect_allergen_groups((ingredient,)) == frozenset(groups)
+
+
+# ---------- CodeRabbit on #14, 14 Dec ----------
+
+@pytest.mark.parametrize("ingredients", ["नमक।दूध", "नमक॥दूध", "লবণ।দুধ", "ਲੂਣ।ਦੁੱਧ", "नमक। दूध", "नमक,दूध"])
+def test_a_word_right_after_a_danda_is_found(ingredients):
+    """The danda (।) is the full stop of several Indian scripts, not a letter: it ends the word before it."""
+    assert detect_allergen_groups((ingredients,)) == frozenset({"milk"})
+
+
+@pytest.mark.parametrize("ingredient", ["सूजीदूध", "कादूध", "ক্ষদুধ"])
+def test_a_word_is_still_not_read_from_the_middle_of_another(ingredient):
+    assert "milk" not in detect_allergen_groups((ingredient,))
+
+
+@pytest.mark.parametrize(("ingredient", "groups"), [
+    ("Peanut buttermilk", {NUTS, "milk"}), ("Almond buttermilk", {NUTS, "milk"}), ("Cashew buttercream", {NUTS}),
+    ("Peanut butter, buttermilk", {NUTS, "milk"}), ("Peanut butter", {NUTS}), ("Groundnut butter", {NUTS}),
+    ("Coconut butter", set()),
+])
+def test_only_the_whole_word_butter_is_taken_out_of_a_nut_butter(ingredient, groups):
+    """"Peanut buttermilk" became "peanutmilk", in which neither the peanut nor the milk was found."""
+    assert detect_allergen_groups((ingredient,)) == frozenset(groups)
+
+
+def test_every_indian_word_is_written_in_the_form_the_ingredients_are_read_in():
+    """Ingredients are brought to one Unicode form before the words are looked for, so a word kept in another form
+    would never be found."""
+    words = [word for group in allergens.INDIC_WORDS.values() for word in group] + list(allergens.NOT_ALLERGENS)
+    assert [word for word in words if unicodedata.normalize("NFC", word) != word] == []

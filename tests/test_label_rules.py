@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from conftest import GOOD_LABEL, PICKLE
@@ -6,6 +7,8 @@ from conftest import GOOD_LABEL, PICKLE
 from angatlo.models import Additive, FixKind, Product, Status
 from angatlo.rules.items import ITEM_KEYS
 from angatlo.rules.label_rules import check_label
+from angatlo.rules.nutrition_values import read_values
+from angatlo.rules.printed_dates import printed_date
 
 
 def finding(reading, key, product=PICKLE):
@@ -531,3 +534,129 @@ def test_there_are_still_fifteen_label_checks():
 def test_energy_named_in_kilojoules_in_its_row_name_is_not_read_as_kcal():
     text = "Per 100 g: Energy (kJ) 1046, Protein 2 g, Carbohydrate 10 g, Total sugars 1 g, Total fat 22 g"
     assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT
+
+
+# ---------- code review of #14, 14 Dec ----------
+
+def nutrition(text):
+    return finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition")
+
+
+@pytest.mark.parametrize("text", [
+    "Per 100 g: Energy 1,046 kJ; Protein 2 g; Carbohydrate 10 g; Total sugars 1 g; Total fat 22 g",
+    "Per 100 g: Energy=1,046 kJ; Protein=2,000 mg; Carbohydrate=10,000 mg; Total sugars=1,000 mg; Total fat=22,000 mg",
+    "Per 100 g: Energy १,०४६ kJ, Protein २ g, Carbohydrate १० g, Total sugars १ g, Total fat २२ g",
+])
+def test_a_value_with_thousands_commas_is_read_whole(text):
+    """"Energy 1,046 kJ" was read as 1, which does not fit the rest of the table."""
+    f = nutrition(text)
+    assert f.status == Status.PRESENT, f.note
+    values = read_values(text)
+    assert [round(values[name]) for name in ("energy", "protein", "carbohydrate", "sugars", "fat")] == [250, 2, 10, 1, 22]
+
+
+def test_a_value_whose_comma_is_no_thousands_comma_is_never_read_in_part():
+    assert "energy" not in read_values("Per 100 g: Energy 2,50 kcal")
+    assert nutrition(GOOD_VALUES.replace("250 kcal", "2,50 kcal")).status == Status.PRESENT  # not checked, not wrong
+
+
+@pytest.mark.parametrize("text", [
+    "Per 100 g: Energy kcal; Protein g; Carbohydrate g; Sugars g; Fat g; Serving size 30 g",
+    "Per 100 g: Energy, Protein, Carbohydrate, Total sugars, Total fat. Net weight 200 g",
+    GOOD_VALUES.replace("Protein 2 g", "Protein g"), GOOD_VALUES.replace("Total fat 22 g", "Total fat"),
+    "Per 100 g: Energy kcal, Protein g, Carbohydrate 10 g, Total sugars 1 g, Total fat 22 g",
+    GOOD_VALUES.replace("Total fat 22 g", "Total fat g, Dietary fibre 3 g"),
+    GOOD_VALUES.replace("Protein 2 g", "Protein 4%"),
+])
+def test_a_nutrient_named_without_its_amount_is_not_clear(text):
+    """Any number used to count as a value, even the size of a serving."""
+    f = nutrition(text)
+    assert f.status == Status.UNCLEAR and "value" in f.note and f.fix_kind == FixKind.LAB
+
+
+@pytest.mark.parametrize("text", [
+    "Per 100 g: Energy 250 kcal; Protein 2 g; Carbohydrate 10 g; Total sugars nil; Trans fat <0.1 g; Total fat 22 g",
+    "Per 100 g: Energy 250 kcal; Protein trace; Carbohydrate 62 g; Total sugars: 0; Total fat < 0.5 g",
+    "Per 100 g, per serve (30 g) Energy (kcal) 250 75 Protein (g) 2 0.6 Carbohydrate (g) 10 3 Total Sugars (g) 1 0.3 "
+    "Total Fat (g) 22 6.6",
+    "Per 100 g Energy (kcal) Protein (g) Carbohydrate (g) Total Sugars (g) Total Fat (g) 250 2 10 1 22",
+    "Energy, protein, carbohydrate, sugars and fat per 100 g: Energy 250 kcal, Protein 2 g, Carbohydrate 10 g, "
+    "Sugars 1 g, Fat 22 g",
+    "Per 100 g\nEnergy\n250 kcal\nProtein (N x 6.25)\n2 g\nCarbohydrate (by difference)\n10 g\nTotal Sugars\n1 g\n"
+    "Total Fat\n22 g",
+    "Per 100 g: ऊर्जा 250 kcal, प्रोटीन 2 g",
+    "Per 100 g: 250 kcal energy, 2 g protein, 10 g carbohydrate, 1 g sugars, 22 g fat",
+    "Per 100 g: Energy 250 kcal 12%, Protein* 2 g 4%, Carbohydrate 10 g, Total Sugars 1 g, Added sugars, Fat, Total 22 g",
+], ids=["nil", "trace", "two-columns", "values-after-the-names", "names-first-as-a-heading", "one-per-line",
+        "names-in-hindi", "values-before-the-names", "percent-of-the-daily-need"])
+def test_a_table_whose_nutrients_all_have_an_amount_counts_however_it_is_laid_out(text):
+    f = nutrition(text)
+    assert f.status == Status.PRESENT, f.note
+
+
+def test_a_table_copied_as_cells_is_still_only_checked_for_numbers():
+    assert nutrition("Nutrition | Per 100 g | Energy (kcal) | 250 Protein (g) | 2").status == Status.PRESENT
+    assert nutrition("Nutrition | Per 100 g | Energy (kcal) | Protein (g) |").status == Status.UNCLEAR
+
+
+@pytest.mark.parametrize("energy", ["Energy (kcal/kJ) 250/1046", "Energy (kJ/kcal) 1046/250", "Energy kcal (kJ) 250 (1046)",
+                                    "Energy 250 kcal / 1046 kJ", "Energy (kJ/kcal) 250 kcal",
+                                    "Energy (kcal/kJ) 250", "Energy 1046/250 (kJ/kcal)"])
+def test_energy_given_in_both_units_takes_the_unit_of_its_first_value_or_is_not_checked(energy):
+    f = nutrition(GOOD_VALUES.replace("Energy 250 kcal", energy))
+    assert f.status == Status.PRESENT, f.note
+
+
+def test_energy_given_in_both_units_is_still_checked():
+    f = nutrition(GOOD_VALUES.replace("Energy 250 kcal", "Energy (kcal/kJ) 900/3766"))
+    assert f.status == Status.UNCLEAR and "Energy (900 kcal)" in f.note
+
+
+@pytest.mark.parametrize("protein", ["Protein (mg) 2000", "Protein, mg 2000", "Protein 2000 mg", "Protein (mg) 2 g",
+                                     "Protein (g/mg) 2000"])
+def test_a_nutrient_given_in_milligrams_is_not_read_as_grams(protein):
+    f = nutrition(GOOD_VALUES.replace("Protein 2 g", protein))
+    assert f.status == Status.PRESENT, f.note
+
+
+def test_a_nutrient_given_in_milligrams_is_still_checked():
+    f = nutrition(GOOD_VALUES.replace("Protein 2 g", "Protein (mg) 120000"))
+    assert f.status == Status.UNCLEAR and "Protein is more than 100 g" in f.note
+
+
+SYRUP = "Per 100 ml: Energy 440 kcal; Protein 0 g; Carbohydrate 110 g; Sugars 100 g; Total fat 0 g"
+
+
+def test_100_ml_may_hold_more_than_100_g():
+    f = nutrition(SYRUP)
+    assert f.status == Status.PRESENT, f.note
+    assert nutrition(SYRUP.replace("100 ml", "100 g")).status == Status.UNCLEAR
+
+
+@pytest.mark.parametrize("text, problem", [
+    (SYRUP.replace("Sugars 100 g", "Sugars 120 g"), "Sugars are more than carbohydrate"),
+    (SYRUP.replace("440 kcal", "40 kcal"), "Energy (40 kcal) does not fit"),
+    (SYRUP.replace("440 kcal", "1500 kcal"), "Energy is over 950 kcal in 100 ml"),
+])
+def test_a_per_100_ml_table_keeps_the_checks_that_do_not_need_its_weight(text, problem):
+    f = nutrition(text)
+    assert f.status == Status.UNCLEAR and problem in f.note
+
+
+@pytest.mark.parametrize("packed, use_by", [
+    ("Packed 5-Dec-2026", "Expiry 4-Dec-2026"), ("05/Dec/2026", "04/Dec/2026"), ("5.Dec.2026", "4.Dec.2026"),
+    ("5th Dec 2026", "4th December, 2026"), ("Pkd 05–Dec–2026", "Exp 04–Dec–2026"),
+])
+def test_a_day_joined_to_its_month_name_is_not_lost(packed, use_by):
+    """"5-Dec-2026" was read as December, so a use-by date a day too early looked fine."""
+    f = finding(replace(GOOD_LABEL, mfg_or_pack_date=packed, use_by_or_expiry=use_by), "dates")
+    assert f.status == Status.UNCLEAR and "before" in f.note
+
+
+@pytest.mark.parametrize("text, first, last", [
+    ("5-Dec-2026", date(2026, 12, 5), date(2026, 12, 5)), ("5 Dec 2026", date(2026, 12, 5), date(2026, 12, 5)),
+    ("Pkd. Dec-2026", date(2026, 12, 1), date(2026, 12, 31)), ("DEC 2026", date(2026, 12, 1), date(2026, 12, 31)),
+    ("Dec/2026", date(2026, 12, 1), date(2026, 12, 31)), ("31-Feb-2026", None, None),
+])
+def test_a_month_with_a_day_is_that_day_and_one_without_stays_the_whole_month(text, first, last):
+    assert (printed_date(text), printed_date(text, last_day=True)) == (first, last)

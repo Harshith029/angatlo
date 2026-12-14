@@ -17,6 +17,8 @@ import unicodedata
 from collections.abc import Iterable
 from types import MappingProxyType
 
+from angatlo.rules.plain_numbers import INDIAN_LETTERS
+
 GLUTEN = "cereals containing gluten"
 NUTS = "peanuts and tree nuts"
 SOY = "soybeans"
@@ -89,9 +91,9 @@ NOT_ALLERGENS = ("coconut milk", "coconut cream", "cocoa butter", "shea butter",
                  "ज्वार का आटा", "मक्के का आटा", "चने का आटा", "सिंघाड़े का आटा", "कुट्टू का आटा", "राजगिरा आटा",
                  "घीया", "जवस", "కొబ్బరి పాలు", "కొబ్బరిపాలు", "ತೆಂಗಿನ ಹಾಲು", "ತೆಂಗಿನಹಾಲು", "தேங்காய் பால்",
                  "தேங்காய்ப் பால்", "தேங்காய்ப்பால்", "തേങ്ങാപ്പാൽ", "തേങ്ങാ പാൽ", "തേങ്ങാപാൽ")
-# A nut butter is the nut, not milk: the word "butter" is taken out and the nut is kept.
-NUT_BUTTERS = MappingProxyType({"peanut butter": "peanut", "almond butter": "almond", "cashew butter": "cashew",
-                                "walnut butter": "walnut", "hazelnut butter": "hazelnut", "nut butter": "nut"})
+# A nut butter is the nut, not milk: the whole word "butter" is taken out and the nut is kept. "Peanut buttermilk" is
+# peanuts and buttermilk, so it stays as it is.
+NUT_BUTTER = re.compile(r"(almond|cashew|nut) butter\b")  # "peanut", "walnut" and "hazelnut" end in "nut"
 # An oil made from peanuts, tree nuts or soy is exempt, and only the oil, so these are the singular names an oil
 # takes them by: "groundnut oil", "soya bean oil". The food never is: "peanuts and groundnut oil" contains peanuts.
 EXEMPT_OIL_SOURCES = ("peanut", "groundnut", "ground nut", "almond", "badam", "cashew", "kaju", "walnut", "akhrot",
@@ -106,7 +108,7 @@ OTHER_OIL_SOURCES = ("palm", "palmolein", "palm olein", "palm kernel", "sunflowe
 # that ingredient holds: the groundnut in "chilli oil (groundnut, sesame)" is pieces of it.
 PLAIN_OIL_WORDS = ("edible", "refined", "cooking", "blended", "vegetable", "pressed", "filtered")
 # INS / E numbers 220 to 228 are sulphites.
-SULPHITE_CODE = re.compile(r"\b(?:ins|e)\s*-?\s*(22[0-8])\b")
+SULPHITE_CODE = re.compile(r"\b(?:ins|e)\s*+(?:-\s*+)?22[0-8]\b")
 CONTAINS = re.compile(r"\bcontains\b")
 
 _PATTERNS = MappingProxyType({
@@ -122,8 +124,9 @@ def _any_of(words: Iterable[str]) -> str:
 # One name an oil is made from, read one way only (an atomic group): "soybean" could also be read as "soy" then "bean",
 # so a long list of such names with no "oil" after it took 2^n tries to give up on (CodeRabbit on #9).
 _SOURCE = rf"(?>(?:{_any_of(EXEMPT_OIL_SOURCES + OTHER_OIL_SOURCES)})(?:[\s-]*(?:bean|nut|seed|kernel))?)"
-# "groundnut oil", "cold-pressed groundnut-oil", "palmolein & soyabean oils": the oil and the names it is made from.
-OIL_NAMED = re.compile(rf"\b{_SOURCE}(?:\s*(?:&|/|\band\b)\s*{_SOURCE})*+[\s-]*oils?\b")
+# "groundnut oil", "cold-pressed groundnut-oil", "palmolein & soyabean oils": the oil and the names it is made from. Such
+# names with no "oil" after them are found too, and stay: a long list of them is then read once, not from each name on.
+OIL_NAMED = re.compile(rf"\b{_SOURCE}(?:\s*(?:&|/|\band\b)\s*{_SOURCE})*+(?P<oil>[\s-]*oils?\b)?")
 # "vegetable oil (soyabean, palmolein)": an oil, the word just before it, and the brackets just after it.
 OIL_MADE_FROM = re.compile(r"(?:\b([a-z]+)[\s-]*)?\boils?\s*\(([^()]*)\)")
 _ONE_SOURCE = re.compile(rf"{_SOURCE}(?:[\s-]*oils?)?")  # "soyabean", "palmolein oil"
@@ -131,16 +134,15 @@ _LIST_BREAK = re.compile(r"[,;&/+]|\band\b")
 
 
 # An Indian-script word counts from its start, with anything after it (endings, joined words), but never from the
-# middle of another word: no letter or vowel sign of these scripts may come just before it.
-_INDIC_START = "(?<![ऀ-෿])"
+# middle of another word: no letter or vowel sign of these scripts may come just before it. A danda may ("नमक।दूध").
+_INDIC_START = f"(?<![{INDIAN_LETTERS}])"
 _INDIC_PATTERNS = MappingProxyType({
     group: re.compile(_INDIC_START + "(?:" + _any_of(words) + ")") for group, words in INDIC_WORDS.items()})
 
 
 def _groups_in(text: str) -> frozenset[str]:
     lowered = unicodedata.normalize("NFC", text).lower()
-    for butter, nut in NUT_BUTTERS.items():
-        lowered = lowered.replace(butter, nut)
+    lowered = NUT_BUTTER.sub(r"\1", lowered)
     for phrase in NOT_ALLERGENS:
         lowered = lowered.replace(phrase, " ")
     found = {group for group, patterns in _PATTERNS.items() if any(p.search(lowered) for p in patterns)}
@@ -161,7 +163,8 @@ def _plain_oil(found: re.Match[str]) -> str:
 
 def _without_exempt_oils(ingredient: str) -> str:
     """The ingredient with its oils made from peanuts, tree nuts or soy taken out, and nothing else."""
-    return OIL_NAMED.sub(" ", OIL_MADE_FROM.sub(_plain_oil, ingredient.lower()))
+    return OIL_NAMED.sub(lambda found: " " if found["oil"] else found.group(),
+                         OIL_MADE_FROM.sub(_plain_oil, ingredient.lower()))
 
 
 def detect_allergen_groups(ingredients: Iterable[str]) -> frozenset[str]:

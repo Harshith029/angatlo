@@ -286,6 +286,13 @@ def test_tasks_done_outside_the_bot_only_need_marking_done(kind):
     assert read_form(form, {}, TODAY) == ({}, [])
 
 
+def test_the_task_for_a_label_that_was_not_sent_says_that_the_bot_sends_it():
+    """Code review of #14, 14 Dec: the helper was told to send the label, but closing the task makes it again and
+    sends it (tests/test_runtime.py), so she would get it twice."""
+    task = form_for("label_delivery", {}).task
+    assert "Mark this done" in task and "makes her label again and sends it" in task and "Send it to her" not in task
+
+
 @pytest.mark.parametrize("typed", ["", "   ", "x" * 301, "bad\x00byte"])
 def test_empty_overlong_or_odd_text_is_refused_with_a_plain_message(typed):
     facts, problems = changed({**LINES, "food_name": typed})

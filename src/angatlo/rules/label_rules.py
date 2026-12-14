@@ -11,7 +11,7 @@ from types import MappingProxyType
 from angatlo.models import Finding, FixKind, LabelReading, Product, Status
 from angatlo.rules.allergens import SULPHITE, declared_groups, detect_allergen_groups
 from angatlo.rules.items import ITEMS, ItemSpec
-from angatlo.rules.nutrition_values import has_values, nutrition_problems
+from angatlo.rules.nutrition_values import PER_100, has_values, nutrition_problems
 from angatlo.rules.printed_dates import printed_date
 from angatlo.rules.quantity import UnclearQuantity, parse_quantity
 
@@ -36,7 +36,6 @@ NOT_THE_TOTAL = MappingProxyType({
 })
 # The table's values must be per 100 g or 100 ml (Reg 5(3)), not only per serving: "per 100 g",
 # "Per (100g)" or "kcal/100 g". A pack size of 100 g says nothing about what the values are for.
-PER_100 = re.compile(r"(?:\bper|/)\s*[(\[]?\s*100\s*(?:g|gm|gms|grams?|ml)\b", re.IGNORECASE)
 ALLOWED_LANGUAGES = frozenset({"english", "hindi"})
 VEG_MARKS = frozenset({"veg", "non-veg", "nonveg", "non veg"})
 
