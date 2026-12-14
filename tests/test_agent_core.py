@@ -631,6 +631,21 @@ def test_the_final_approval_shows_her_the_whole_listing():
     assert review.params["fssai"] == "20123456789012" and review.params["where"] == "your own state"
 
 
+@pytest.mark.parametrize("other_states, expected", [("no", "state"), ("yes", "india")])
+def test_gst_registration_never_widens_the_area_she_chose(other_states, expected):
+    """BUG-12: "no other states" plus "I have GST" gave a listing for all of India."""
+    case, _ = _approved_label()
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, "85")
+    case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
+    case, _ = confirmed(case, "300000")
+    case, _ = run(case, ButtonIn(f"A:q_other_states:{other_states}"))
+    case, commands = run(case, ButtonIn("A:q_gst_registered:yes"))
+    assert case.fact("radius") == expected
+    listing = next(c for c in commands if isinstance(c, ValidateListing)).listing
+    assert listing["radius"] == expected
+
+
 def test_full_spice_journey_ends_submitted_in_test_mode():
     case, commands = run(_listing_being_saved(), Submitted("SANDBOX-1"))
     assert case.stage == Stage.SUBMITTED

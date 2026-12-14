@@ -320,10 +320,14 @@ def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
         return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (Say("fssai_licence_needed"),))
     gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
                     gst_registered=case.fact("gst_registered") == "yes")
-    radius = "india" if gst.route == GstRoute.REGISTERED else "state"
+    wants_other_states = case.fact("sells_other_states") == "yes"
+    # Registration only allows the wider area; it never widens what she chose (BUG-12).
+    radius = "india" if gst.route == GstRoute.REGISTERED and wants_other_states else "state"
     if case.fact("radius") == radius:
         return case, ()
-    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(f"radius_{gst.code.value}"),)
+    said = "radius_registered_state" if gst.route == GstRoute.REGISTERED and not wants_other_states \
+        else f"radius_{gst.code.value}"
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(said),)
 
 
 def _listing_summary(case: Case) -> Mapping[str, str]:
