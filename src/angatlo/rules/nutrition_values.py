@@ -21,6 +21,8 @@ from angatlo.rules.plain_numbers import plain
 PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|rams?)?)\b", re.IGNORECASE)
 # A column for one serving or one pack, printed before the per-100 column: "Per serving (30 g), per 100 g".
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
+# The same on a line above that one. "Servings per pack: 8" only counts them, so there a pack's line must begin with it.
+_SERVING_ABOVE = re.compile(r"\bper\s++(?:serving|serve|portion)\b|^[^\w\n]*+per\s++pack\b", re.IGNORECASE | re.MULTILINE)
 # One nutrient's name; "saturated fat" is one name, not two.
 _NAME = re.compile(r"\b(?:(?P<saturated>saturate[ds])(?: fats?)?|(?P<trans>trans)(?: fats?)?|(?P<energy>energy|calories?)"
                    r"|(?P<protein>proteins?)|(?P<carbohydrate>carb(?:ohydrate)?s?)|(?P<sugars>sugars?)|(?P<fat>fats?))\b")
@@ -182,28 +184,29 @@ def _another_row(words: str) -> bool:
 
 
 def _per_100_column(text: str) -> int:
-    """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it on the
-    heading's line (CodeRabbit on #16), else the first."""
+    """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, on the
+    heading's line or a line above (CodeRabbit on #16), else the first."""
     heading = PER_100.search(text)
     if heading is None:
         return 0
     line = text.rfind("\n", 0, heading.start()) + 1
-    return 1 if _SERVING_COLUMN.search(text, line, heading.start()) else 0
+    serving_first = _SERVING_COLUMN.search(text, line, heading.start()) or _SERVING_ABOVE.search(text, 0, line)
+    return 1 if serving_first else 0
 
 
 def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: int = 0) -> _Amount | None:
     """The amount in this column that can be one of this nutrient, in kcal or g; None when there is none. Its unit
     stands right after it, or after the name: "Protein (mg) 2000". With both energy units there, the first value has
-    the first unit: "Energy (kcal/kJ) 250/1046". A unit that is not certain leaves the value out, and so does a row
-    in the second column whose values do not fill both columns."""
+    the first unit: "Energy (kcal/kJ) 250/1046". A unit that is not certain leaves the value out. So does a row of a
+    two-column table whose values may not be one for each column: too few, too many, or one for each energy unit."""
     units, others = (_KCAL, _GRAMS) if kind == "energy" else (_GRAMS, _KCAL)
     own = [amount for amount in amounts if amount.unit not in others]
     if not own:
         return None
-    if column and len(own) != column + 1:
+    beside_name = list(dict.fromkeys(word for word in after if word in units))
+    if column and (len(own) != column + 1 or len(beside_name) > 1):
         return _Amount(None)
     first = own[column]
-    beside_name = list(dict.fromkeys(word for word in after if word in units))
     if first.unit:
         unit = first.unit
     elif len(beside_name) == 1 or (beside_name and kind == "energy" and len(own) > 1):

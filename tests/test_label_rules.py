@@ -722,6 +722,32 @@ def test_a_table_that_prints_its_serving_column_first_is_read_from_its_per_100_c
     assert nutrition(SERVING_FIRST).status == Status.PRESENT
 
 
+@pytest.mark.parametrize("headings", [
+    "Per serving (200 g)\nPer 100 g",  # CodeRabbit's example
+    "Nutrition facts\nPer Serve 200 g\nPer 100 g",
+    "Amount per portion:\n- per 100 g",
+    "(Per pack 200 g)\n(Per 100 g)",
+])
+def test_a_serving_column_headed_on_a_line_above_is_not_read_as_the_per_100_one(headings):
+    """CodeRabbit's re-check of #16: only the line that says "per 100 g" was searched for a serving column."""
+    text = headings + SERVING_FIRST.partition("per 100 g")[2]
+    values = read_values(text)
+    assert (values["energy"], values["carbohydrate"], values["fat"]) == (500, 60, 20)
+    assert nutrition_problems(text) == []
+
+
+def test_how_many_servings_a_pack_holds_is_no_column():
+    values = read_values("Servings per pack: 8\nPer 100 g\nEnergy (kcal) 500\nCarbohydrate (g) 120")
+    assert (values["energy"], values["carbohydrate"]) == (500, 120)
+
+
+@pytest.mark.parametrize("heading", ["Per serving (30 g), per 100 g", "Per serving (30 g)\nPer 100 g"])
+def test_two_energy_units_are_not_taken_for_the_two_columns(heading):
+    """250 kcal and 1046 kJ for one column, or 250 for a serving and 1046 for 100 g? Not certain, so not checked."""
+    text = heading + "\nEnergy (kcal/kJ) 250/1046\nCarbohydrate (g) 18 60"
+    assert "energy" not in read_values(text) and nutrition_problems(text) == []
+
+
 def test_a_table_that_prints_its_per_100_column_first_is_read_as_before():
     values = read_values("Per 100 g, per serving (30 g)\nEnergy (kcal) 500 150\nCarbohydrate (g) 60 18")
     assert (values["energy"], values["carbohydrate"]) == (500, 60)
