@@ -118,12 +118,20 @@ class DemoHelper:
             ready = [task for task in waiting if self._due[task.id] <= now and task.id not in self._queued]
             self._queued.update(task.id for task in ready)
         for task in ready:
-            case = self._cases.find(task.case_id)
-            if case is None:  # nobody to tell: a person looks at it
-                self._release(task.id, 0.0, keep_due=True)
-                continue
-            if not self._queue.submit(case.maker_id, partial(self._close, task, case.maker_id)):
+            try:
+                self._hand_over(task)
+            except Exception as error:  # this task is tried again later; the others go on
+                LOG.error("demo helper could not queue a task", extra={"kind": task.kind, "error": type(error).__name__})
                 self._release(task.id, self._retry)
+
+    def _hand_over(self, task: Handoff) -> None:
+        """Puts one ready task in her queue, or releases it: it is never left marked as queued."""
+        case = self._cases.find(task.case_id)
+        if case is None:  # nobody to tell: a person looks at it
+            self._release(task.id, 0.0, keep_due=True)
+            return
+        if not self._queue.submit(case.maker_id, partial(self._close, task, case.maker_id)):
+            self._release(task.id, self._retry)
 
     def _release(self, task_id: int, wait: float, keep_due: bool = False) -> None:
         with self._lock:

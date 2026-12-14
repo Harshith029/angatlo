@@ -51,6 +51,19 @@ class FakeRuntime:
         self.resolved.append((maker_id, kind, dict(facts)))
 
 
+class FlakyCases:
+    """Her case store, whose next reads fail: a database that is busy for a moment."""
+
+    def __init__(self, cases, fail):
+        self.cases, self.fail = cases, fail
+
+    def find(self, case_id):
+        if self.fail:
+            self.fail -= 1
+            raise TemporaryError("the database is busy")
+        return self.cases.find(case_id)
+
+
 class Clock:
     def __init__(self):
         self.now = 100.0
@@ -71,13 +84,13 @@ def world(tmp_path):
     shops = SqliteShops(database, lambda: NOW)
     audit = SqliteAudit(database, lambda: NOW)
 
-    def make(delay=5.0, retry=30.0, every=2.0, queue=None):
-        return DemoHelper(handoffs=handoffs, cases=cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
+    def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None):
+        return DemoHelper(handoffs=handoffs, cases=store or cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
                           audit=audit, note=lambda case: told.append(case.maker_id), clock=clock, now=lambda: NOW,
                           delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
-                                 make=staticmethod(make), audit=audit, database=database))
+                                 make=staticmethod(make), audit=audit, database=database, cases=cases))
     database.close()
 
 
@@ -224,6 +237,23 @@ def test_a_full_queue_means_trying_again_later(world):
     world.clock.now += 31
     helper.run_once()
     assert len(world.runtime.resolved) == 1
+
+
+def test_a_failed_read_of_her_case_leaves_her_task_to_be_tried_again_and_the_others_go_on(world):
+    """The database is busy for a moment while her case is read: her task is tried again later, and the task queued
+    with it is closed now. Neither waits for ever (CodeRabbit on #16)."""
+    world.cases.save(Case("case-2", "web:fedcba9876543210fedcba98"), 0)
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    world.handoffs.open("case-2", "verify_fssai", {"number": "22345678901234"})
+    helper = world.make(store=FlakyCases(world.cases, fail=1))
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()  # her case cannot be read this time
+    assert [maker for maker, _, _ in world.runtime.resolved] == ["web:fedcba9876543210fedcba98"]
+    world.clock.now += 31
+    helper.run_once()
+    assert [maker for maker, _, _ in world.runtime.resolved] == ["web:fedcba9876543210fedcba98", MAKER]
+    assert world.handoffs.waiting() == []
 
 
 def test_a_note_that_cannot_be_sent_never_holds_her_back(world, caplog):
