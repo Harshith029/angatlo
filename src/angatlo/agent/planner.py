@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
-from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, product_of
+from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, mrp_of, product_of
 from angatlo.agent.events import Button, Command, OpenHandoff, RecordBatch, RenderLabel, Say, ValidateListing
 from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
@@ -294,6 +294,10 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
     if sheet is None or sheet.below_cost:
         floor = money(sheet.floor_price) if sheet else "?"
         warn = Say("price_below_floor", MappingProxyType({"price": money(price), "floor": floor}))
+        return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
+    mrp = to_decimal(mrp_of(case))
+    if mrp is not None and price > mrp:  # a seller app refuses it, and she may not sell above her MRP (BUG-17)
+        warn = Say("price_above_mrp", MappingProxyType({"price": money(price), "mrp": money(mrp)}))
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
     if f"G2:{price_key(case)}" in case.approvals:
         return None

@@ -223,6 +223,11 @@ def _amount(text: str) -> str:
     return found.group(1) if found else ""
 
 
+def mrp_of(case: Case) -> str:
+    """Her MRP in rupees as digits: the one she gave, else the one her label prints; "" when there is none."""
+    return case.fact("mrp") or _amount(merge(case).mrp_text)
+
+
 def _month_year(case: Case) -> str:
     packed = _date(case.fact("packing_date"))
     return packed.strftime("%m/%Y") if packed else ""

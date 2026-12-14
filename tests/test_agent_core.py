@@ -583,6 +583,18 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     assert case.pending == "q_selling_price"
 
 
+def test_a_selling_price_above_the_mrp_on_her_label_is_flagged_at_once():
+    """BUG-17: the price went on to a listing that a seller app would refuse, or sold above the printed MRP."""
+    case, _ = _approved_label()
+    mrp = Decimal(re.search(r"\d+(?:\.\d+)?", merge(case).mrp_text).group(0))
+    case, _ = confirmed(case, "40")
+    case, commands = confirmed(case, str(mrp + 10))
+    assert "price_above_mrp" in said(commands) and case.pending == "q_selling_price"
+    assert case.fact("selling_price") is None
+    case, commands = confirmed(case, str(mrp))  # the MRP itself is allowed
+    assert case.stage == Stage.PRICE_REVIEW
+
+
 def _listing_being_saved():
     """The spice journey from her approved label to her test listing being saved."""
     case, _ = _approved_label()

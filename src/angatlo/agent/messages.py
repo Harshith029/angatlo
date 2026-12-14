@@ -85,6 +85,8 @@ MESSAGES = MappingProxyType({
     "price_review_courier": ("One pack costs you Rs {unit_cost}. After the app's {commission}% commission and "
                              "Rs {courier} for the courier, the lowest safe price is Rs {floor}. You chose "
                              "Rs {price}. Shall I use Rs {price}?"),
+    "price_above_mrp": "Rs {price} is more than the MRP on your label, Rs {mrp}. You cannot sell above the MRP. "
+                       "Please give a price of Rs {mrp} or less.",
     "price_below_floor": ("Careful: at Rs {price} you lose money on each pack. The lowest safe price is "
                           "Rs {floor}. Please choose a higher price."),
     # where she may sell, one message for each GST reason (registration.GstReason)
