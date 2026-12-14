@@ -34,6 +34,8 @@ Render's Blueprint spec (field names, `autoDeployTrigger` replacing `autoDeploy`
 - Whether the free plan's 750 hours cover a month with keep-warm on: one service awake all month is 744 hours, so it fits only when nothing else in the workspace runs.
 - That `angatlo.onrender.com` is free; Render adds a suffix when it is not.
 
+- **A known limit (security review).** Anyone can send requests from a Cloudflare address, such as a Cloudflare Worker, and a forged left-hand entry could then be taken as her address, so a determined script could rotate addresses past the per-address limits. The backstop is the day's Sarvam cap (₹100) and the per-maker limits. The demo helper refuses to start with WhatsApp. The image and its Python packages are not pinned by digest or lockfile.
+
 ## Consequences
 
 - The judges' copy needs no laptop. Its cost is the Sarvam spend, capped at ₹100 a day.

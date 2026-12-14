@@ -113,6 +113,8 @@ class Settings:
         never runs without Meta's app secret, which proves each webhook call came from Meta."""
         if self.channel not in CHANNELS:
             raise ConfigError("settings in the wrong form: ANGATLO_CHANNEL (see .env.example)")
+        if self.demo_helper and self.channel != "web":  # it records made-up facts: never beside real makers
+            raise ConfigError("ANGATLO_DEMO_HELPER works with ANGATLO_CHANNEL=web only (see .env.example)")
         _check_needed(self.channel, lambda name: getattr(self, name))
 
     @classmethod

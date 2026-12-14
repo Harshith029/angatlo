@@ -180,9 +180,10 @@ class DemoHelper:
 
     def _tell(self, task_id: int, case: Case) -> None:
         """The note, once per task; a failure to say it is logged and never holds her back."""
-        if task_id in self._noted:
-            return
-        self._noted.add(task_id)
+        with self._lock:
+            if task_id in self._noted:
+                return
+            self._noted.add(task_id)
         try:
             self._note(case)
         except (ServiceError, OSError) as error:

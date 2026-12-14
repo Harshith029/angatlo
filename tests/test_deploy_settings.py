@@ -49,3 +49,10 @@ def test_render_s_own_host_name_is_the_public_host_unless_one_is_set():
     assert load(RENDER_EXTERNAL_HOSTNAME="angatlo.onrender.com").public_host == "angatlo.onrender.com"
     both = load(RENDER_EXTERNAL_HOSTNAME="angatlo-x1.onrender.com", ANGATLO_PUBLIC_HOST="chat.example.org")
     assert both.public_host == "chat.example.org"
+
+
+def test_the_demo_helper_never_runs_on_whatsapp():
+    env = {"ANGATLO_CHANNEL": "whatsapp", "WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "1",
+           "WHATSAPP_APP_SECRET": "s", "WHATSAPP_VERIFY_TOKEN": "v"}
+    with pytest.raises(ConfigError, match="ANGATLO_DEMO_HELPER"):
+        load(**env, ANGATLO_DEMO_HELPER="on")
