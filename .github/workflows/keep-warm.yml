@@ -16,7 +16,7 @@ jobs:
   ping:
     if: ${{ vars.ANGATLO_URL != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6 # three tries of 90 s and two waits of 5 s fit, with room to spare
     steps:
       - name: Ask for /health (until 31 Dec 2026)
         continue-on-error: true # a failed ping must never send anyone an error mail

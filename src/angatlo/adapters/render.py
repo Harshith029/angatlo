@@ -184,17 +184,22 @@ class EdgeLabelDrawer:
     def _launch(self, playwright: Any, playwright_error: type[Exception]) -> Any:
         from playwright.sync_api import TimeoutError as PlaywrightTimeout  # there for sure: _work imported Playwright
 
+        name = self._browser_name()
         try:
             browser = playwright.chromium.launch(**self._launch_options())
-        except PlaywrightTimeout as error:  # Edge is there but was slow, as on a busy laptop: worth trying again
-            LOG.warning("Edge was slow to start for labels", extra={"error": type(error).__name__})
-            raise TemporaryError("render: Edge was slow to start") from error
+        except PlaywrightTimeout as error:  # it is there but was slow, as on a busy laptop: worth trying again
+            LOG.warning("label browser was slow to start", extra={"browser": name, "error": type(error).__name__})
+            raise TemporaryError(f"render: {name} was slow to start") from error
         except playwright_error as error:
-            LOG.warning("Edge could not start for labels", extra={"error": type(error).__name__})
-            raise PermanentError(f"render: Edge could not start ({type(error).__name__}); "
-                                 "is Microsoft Edge installed?") from error
-        LOG.info("Edge started for labels")
+            LOG.warning("label browser could not start", extra={"browser": name, "error": type(error).__name__})
+            raise PermanentError(f"render: {name} could not start ({type(error).__name__}); "
+                                 f"is {name} installed?") from error
+        LOG.info("label browser started", extra={"browser": name})
         return browser
+
+    def _browser_name(self) -> str:
+        """The browser in the messages: Edge on a laptop, Playwright's Chromium in the container (CodeRabbit on #16)."""
+        return "Playwright's Chromium" if self._channel == CONTAINER_CHANNEL else "Microsoft Edge"
 
     def _draw(self, browser: Any, job: _Job) -> tuple[bytes, bytes]:
         context = browser.new_context(viewport={"width": css_px(LABEL_MM[0]), "height": css_px(LABEL_MM[1])},

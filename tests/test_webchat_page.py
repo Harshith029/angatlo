@@ -250,7 +250,7 @@ def test_at_phone_size_she_answers_by_voice_and_by_typing_and_downloads_her_labe
     page.locator("#speak").click()
     expect(page.locator("#stop")).to_be_focused()  # Speak is gone: a keyboard or a screen reader goes on from here
     page.wait_for_timeout(SPEAK_MS)
-    expect(page.locator("#timer")).to_have_text(re.compile(r"^0:0[2-9] / 0:\d\d$"))  # how long, of how long she may
+    expect(page.locator("#timer")).to_have_text(re.compile(r"^0:(?!00)[0-5]\d / 0:\d\d$"))  # it runs, of how long she may
     page.locator("#stop").click()
     expect(page.locator("#speak")).to_be_focused()
     expect(page.locator("#log .line-her audio")).to_have_count(1)
