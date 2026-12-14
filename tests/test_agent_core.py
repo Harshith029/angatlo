@@ -36,7 +36,7 @@ from angatlo.agent.events import (
     ValidatorDown,
 )
 from angatlo.agent.messages import HANDOFF_TOPICS, ITEM_TOPICS, MAX_BUTTONS, MAX_TITLE, MESSAGES, topic
-from angatlo.agent.planner import batch_of, readback_tag
+from angatlo.agent.planner import batch_of, readback_tag, submit_key
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.models import LabelReading
@@ -662,6 +662,21 @@ def test_gst_registration_never_widens_the_area_she_chose(other_states, expected
     assert case.fact("radius") == expected
     listing = next(c for c in commands if isinstance(c, ValidateListing)).listing
     assert listing["radius"] == expected
+
+
+def test_a_failed_submission_is_tried_again_with_the_same_key_once_the_helper_is_done():
+    """BUG-05: after the helper closed the task she was told "submitting" and nothing was ever sent."""
+    case = _listing_being_saved()
+    first_key = submit_key(case)
+    case, commands = run(case, SubmitFailed("503"))
+    assert case.stage == Stage.WAITING
+    case, commands = run(case, HelperResolved("listing_error", {}))
+    again = [c for c in commands if isinstance(c, SubmitListing)]
+    assert len(again) == 1 and again[0].idempotency_key == first_key and case.stage == Stage.SUBMITTING
+    case, commands = run(case, TextIn(text="/start", intent=Intent.START))  # a stuck case sends it again
+    assert any(isinstance(c, SubmitListing) for c in commands)
+    case, commands = run(case, Submitted("SANDBOX-1"))
+    assert case.stage == Stage.SUBMITTED
 
 
 def test_full_spice_journey_ends_submitted_in_test_mode():

@@ -14,7 +14,16 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, day_month_year, listing_facts, merge, mrp_of, product_of
-from angatlo.agent.events import Button, Command, OpenHandoff, RecordBatch, RenderLabel, Say, ValidateListing
+from angatlo.agent.events import (
+    Button,
+    Command,
+    OpenHandoff,
+    RecordBatch,
+    RenderLabel,
+    Say,
+    SubmitListing,
+    ValidateListing,
+)
 from angatlo.agent.hashing import content_hash, short
 from angatlo.agent.messages import topic
 from angatlo.agent.policy import Policy
@@ -360,7 +369,9 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
         return StepResult(replace(case, stage=Stage.SUBMIT_REVIEW, pending=None),
                           (*said, Say("listing_passes", _listing_summary(case), buttons)))
     if case.submission_ref is None:
-        return StepResult(replace(case, stage=Stage.SUBMITTING), (Say("submitting"),))
+        # Approved but not yet confirmed: send it (again) under the same key, so a retry never lists it twice (BUG-05).
+        return StepResult(replace(case, stage=Stage.SUBMITTING),
+                          (SubmitListing(key, MappingProxyType(listing_facts(case))), Say("submitting")))
     return StepResult(replace(case, stage=Stage.SUBMITTED),
                       (Say("submitted", MappingProxyType({"reference": case.submission_ref})),))
 

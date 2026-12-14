@@ -121,10 +121,10 @@ def resend(case: Case, policy: Policy) -> StepResult:
         return StepResult(case, (question_say(case, QUESTIONS[case.pending], policy),))
     if case.stage == Stage.LABEL_REVIEW:
         return label_review(case)
-    if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW):
+    if case.stage in (Stage.PRICE_REVIEW, Stage.SUBMIT_REVIEW, Stage.SUBMITTING):  # submitting: sent again, same key
         return advance(case, policy)
     fixed = {Stage.PHOTOS: "ask_photos", Stage.READING: "reading", Stage.RENDERING: "rendering",
-             Stage.VALIDATING: "checking_listing", Stage.SUBMITTING: "submitting"}
+             Stage.VALIDATING: "checking_listing"}
     if case.stage in fixed:
         return StepResult(case, (_say(fixed[case.stage]),))
     if case.stage == Stage.SUBMITTED:
