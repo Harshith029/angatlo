@@ -2,7 +2,7 @@
 import pytest
 
 from angatlo.adapters.sarvam import SUPPORTED_LANGUAGES
-from angatlo.languages import SCRIPTS, script_language
+from angatlo.languages import SCRIPTS, asked_language, script_language
 
 
 @pytest.mark.parametrize("text, language", [
@@ -73,3 +73,15 @@ def test_the_short_a_says_marathi_while_nothing_else_tells():
 
 def test_every_script_names_a_language_sarvam_reads_and_speaks():
     assert {language for _, _, language in SCRIPTS} <= SUPPORTED_LANGUAGES
+
+
+@pytest.mark.parametrize("code", sorted(SUPPORTED_LANGUAGES))
+def test_her_choice_on_the_page_names_the_language_to_go_on_in(code):
+    assert asked_language(f"/language {code}") == code
+    assert asked_language(f"  /Language {code.lower()} ") == code
+
+
+@pytest.mark.parametrize("text", ["/language", "/language xx-IN", "/language fr-FR", "language kn-IN",
+                                  "/language kn-IN please", "change the language", "", "/start"])
+def test_other_words_choose_no_language(text):
+    assert asked_language(text) == ""

@@ -32,6 +32,7 @@ from angatlo.agent.events import (
     Intent,
     LabelNotSent,
     LabelRead,
+    NewChat,
     OpenHandoff,
     PhotoIn,
     Purge,
@@ -57,7 +58,8 @@ from angatlo.agent.india_time import india_date
 from angatlo.agent.policy import DEFAULT_POLICY, Policy
 from angatlo.agent.questions import QUESTIONS
 from angatlo.agent.state import Case, Stage
-from angatlo.languages import script_language
+from angatlo.languages import asked_language, script_language
+from angatlo.runtime.answers import NEW_CHAT_COMMAND, START_COMMAND
 from angatlo.runtime.compose import ENGLISH, compose, is_english
 from angatlo.runtime.ports import (
     AnswerParser,
@@ -236,10 +238,15 @@ class Runtime:
             return case, self._text_event(case, transcript.english or transcript.text)
         return self._typed(case, inbound.text)
 
-    def _typed(self, case: Case, text: str) -> tuple[Case, TextIn]:
+    def _typed(self, case: Case, text: str) -> tuple[Case, Event]:
         """Her typed words. Her language follows the script she writes in (languages.py). Once she has agreed
         to start, words in an Indian script are read in English through Sarvam, as her voice notes are;
         before that, none of her words leave this laptop."""
+        if text.strip() == NEW_CHAT_COMMAND and case.maker_id.startswith(WEB_MAKER):
+            return case, NewChat()  # her page has asked her; WhatsApp has none to ask with, so it stays plain words there
+        chosen = asked_language(text)
+        if chosen:  # the same step again, in the language she picked
+            return replace(case, language=chosen), self._text_event(case, START_COMMAND)
         written = script_language(text, now=case.language)
         if not written:
             return case, self._text_event(case, text)

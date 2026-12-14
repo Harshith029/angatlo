@@ -410,6 +410,24 @@ def test_the_delete_and_helper_commands_work_as_the_words_do(command, reply, han
     assert [opened[1] for opened in world.handoffs.opened] == handoffs
 
 
+def test_the_new_chat_command_deletes_nothing_on_whatsapp_where_no_page_has_asked_her_first():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    before = world.case(MAKER).case_id
+    phone.text("/new")
+    assert (world.case(MAKER).case_id, world.case(MAKER).stage) == (before, Stage.PHOTOS)
+
+
+def test_the_language_command_works_on_whatsapp_too():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.text("/language en-IN")
+    assert world.case(MAKER).language == "en-IN"
+
+
 def test_replies_after_a_voice_note_are_spoken_in_her_language():
     world = make_world()
     run_demo(world)

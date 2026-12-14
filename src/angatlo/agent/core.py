@@ -23,6 +23,7 @@ from angatlo.agent.events import (
     Intent,
     LabelNotSent,
     LabelRead,
+    NewChat,
     PhotoIn,
     Purge,
     ReadFailed,
@@ -146,9 +147,12 @@ def _reprompt(case: Case, now: datetime, policy: Policy) -> StepResult:
 
 # ---------- requests that work in any stage ----------
 
+def _closed(case: Case) -> Case:
+    return Case(case_id=case.case_id, maker_id=case.maker_id, stage=Stage.CLOSED, language=case.language)
+
+
 def _purge(case: Case) -> StepResult:
-    closed = Case(case_id=case.case_id, maker_id=case.maker_id, stage=Stage.CLOSED, language=case.language)
-    return StepResult(closed, (Purge(), _say("deleted")))  # the goodbye still goes out in her language
+    return StepResult(_closed(case), (Purge(), _say("deleted")))  # the goodbye still goes out in her language
 
 
 def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepResult:
@@ -181,6 +185,8 @@ def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
         return _batch_not_saved(case)
     if isinstance(event, HelperResolved):
         return _helper_resolved(case, event, policy)
+    if isinstance(event, NewChat):
+        return StepResult(_closed(case), (Purge(),))
     if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
         return StepResult(case, ())  # set in an earlier stage and she has moved on: nothing to say
     if isinstance(event, TextIn) and event.intent == Intent.HELP:

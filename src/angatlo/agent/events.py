@@ -111,7 +111,12 @@ class BatchNotSaved:
     reason: str
 
 
-Event = (TextIn | ButtonIn | PhotoIn | TimerFired | LabelRead | ReadFailed | Rendered | RenderFailed
+@dataclass(frozen=True)
+class NewChat:
+    """She starts over on her chat page, which has asked her first: all of this case goes, with no goodbye."""
+
+
+Event = (TextIn | ButtonIn | PhotoIn | NewChat | TimerFired | LabelRead | ReadFailed | Rendered | RenderFailed
          | Validated | ValidatorDown | Submitted | SubmitFailed | HelperResolved | LabelNotSent | BatchNotSaved)
 
 
