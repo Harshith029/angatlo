@@ -526,3 +526,8 @@ def test_ordinary_values_stay_present(text):
 
 def test_there_are_still_fifteen_label_checks():
     assert len(check_label(GOOD_LABEL, PICKLE)) == 15
+
+
+def test_energy_named_in_kilojoules_in_its_row_name_is_not_read_as_kcal():
+    text = "Per 100 g: Energy (kJ) 1046, Protein 2 g, Carbohydrate 10 g, Total sugars 1 g, Total fat 22 g"
+    assert finding(replace(GOOD_LABEL, nutrition_text=text), "nutrition").status == Status.PRESENT

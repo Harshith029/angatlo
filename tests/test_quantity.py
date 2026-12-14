@@ -77,3 +77,7 @@ def _verdict(text):
                                           ("1/2 kg", Status.PRESENT)])
 def test_the_label_check_does_not_call_an_unclear_quantity_fine(text, status):
     assert _verdict(text) == status
+
+
+def test_an_equivalent_in_another_unit_is_not_a_second_quantity():
+    assert parse_quantity("200 g / 7.05 oz") == Quantity(Decimal(200), "g")

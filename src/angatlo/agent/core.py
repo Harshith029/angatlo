@@ -169,7 +169,9 @@ def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepR
 def _batch_not_saved(case: Case) -> StepResult:
     """Her approval was not kept, because her batch could not be saved (BUG-03): the label waits for her yes again,
     and she is told, so the case never goes on without the record."""
-    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None)
+    # No helper task can be open at her approval, and any the skipped commands would have opened never went out.
+    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None,
+                       open_handoffs=frozenset())
     review = label_review(reopened)
     return StepResult(review.case, (_say("batch_not_saved"), *review.commands))
 

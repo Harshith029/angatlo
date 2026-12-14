@@ -20,7 +20,7 @@ QUANTITY = re.compile(rf"(?P<amount>{_AMOUNT})\s*(?P<unit>{_UNIT_WORDS})(?![^\W\
 _FRACTION = re.compile(r"(?:(\d+)\s+)?(\d+)\s*/\s*(\d+)")
 _THOUSANDS =re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _STRAY_BEFORE = re.compile(r"(?:\d|,|\d\s*(?:[-–+&/×*]|x|to|and))$")
-_STRAY_AFTER = re.compile(r"^(?:[-–+&/×*x]|to\s|and\s)\s*\d")
+_STRAY_AFTER = re.compile(r"^(?:[-–+&×*x]|to\s|and\s)\s*\d")  # "/" is left out: "200 g / 7.05 oz" is one amount
 _KILO, _MILLI, _LITRE = {"kg", "kgs", "किलो", "किलोग्राम"}, {"ml"}, {"l", "ltr", "ltrs", "लीटर"}
 _MAX_DECIMAL_PLACES = 3
 

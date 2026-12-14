@@ -156,6 +156,7 @@ def test_a_label_that_could_not_be_sent_cannot_be_approved_and_goes_to_a_helper(
     stale_approval = phone.last_buttons()[0]
     case = world.case(MAKER)
     assert case.stage == Stage.WAITING and "label_delivery" in case.open_handoffs
+    assert "label_ready" not in world.audit.said(case.case_id)  # no approve button for a label she never got
     phone.tap(stale_approval)
     assert world.case(MAKER).stage == Stage.WAITING and world.batches.kept == []
     world.messenger.fail_media_with = None

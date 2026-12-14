@@ -52,7 +52,8 @@ def read_values(text: str) -> dict[str, Decimal]:
             continue
         amount, unit = Decimal(found["value"]), found["unit"] or ""
         if kind == "energy":
-            values[kind] = amount / KJ_PER_KCAL if unit == "kj" else amount
+            in_kj = unit == "kj" or (not unit and "kj" in _WORDS.findall(found["name"].lower()))
+            values[kind] = amount / KJ_PER_KCAL if in_kj else amount
         elif unit in ("", "g"):  # a nutrient in mg or mcg is a different part of the table
             values[kind] = amount
     return values

@@ -198,8 +198,8 @@ class Runtime:
                 follow_up = self._execute(case, command, audit=not purged)
                 if follow_up is not None:
                     events.append(follow_up)
-                if isinstance(follow_up, BatchNotSaved):
-                    break  # her approval is undone next: nothing after it (the next question) is said
+                if isinstance(follow_up, BatchNotSaved | LabelNotSent):
+                    break  # the core answers this next: nothing after it (the next question, the approve button) is said
         if purged:
             LOG.info("case deleted", extra={"event": type(first).__name__})
             return
