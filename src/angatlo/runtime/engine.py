@@ -24,11 +24,13 @@ from types import MappingProxyType
 
 from angatlo.agent.core import FIRST_CONTACT, step
 from angatlo.agent.events import (
+    BatchNotSaved,
     ButtonIn,
     Command,
     Event,
     HelperResolved,
     Intent,
+    LabelNotSent,
     LabelRead,
     OpenHandoff,
     PhotoIn,
@@ -196,6 +198,8 @@ class Runtime:
                 follow_up = self._execute(case, command, audit=not purged)
                 if follow_up is not None:
                     events.append(follow_up)
+                if isinstance(follow_up, BatchNotSaved):
+                    break  # her approval is undone next: nothing after it (the next question) is said
         if purged:
             LOG.info("case deleted", extra={"event": type(first).__name__})
             return
@@ -277,7 +281,7 @@ class Runtime:
         if isinstance(command, Say):
             self._say(case, command, audit)
         elif isinstance(command, SendLabel):
-            self._send_label(case, command)
+            return self._send_label(case, command)
         elif isinstance(command, ReadLabel):
             return self._read(case, command)
         elif isinstance(command, RenderLabel):
@@ -290,10 +294,8 @@ class Runtime:
             self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, command.kind, command.detail))
         elif isinstance(command, StartTimer):
             self._quietly("timer", lambda: self._s.timers.schedule(case.maker_id, command.name, command.seconds))
-        elif isinstance(command, RecordBatch):  # her batch log is a record: losing it never costs her the turn
-            self._quietly("batch", lambda: self._s.batches.record(case.maker_id, case.case_id, command.batch,
-                                                                  command.packed_on, command.shelf_life_days,
-                                                                  command.label_hash))
+        elif isinstance(command, RecordBatch):
+            return self._record_batch(case, command)
         else:
             raise TypeError(f"no runtime handler for {type(command).__name__}")
         return None
@@ -337,15 +339,23 @@ class Runtime:
         self._s.meter.record(case.case_id, "sarvam_tts", "characters", len(text))
         self._s.messenger.send_media(case.maker_id, voice)
 
-    def _send_label(self, case: Case, command: SendLabel) -> None:
+    def _send_label(self, case: Case, command: SendLabel) -> Event | None:
         """The picture, then the sheet to print: each loaded from where her label was kept and uploaded. A maker
-        this channel cannot reach gets neither; both stay kept with her label."""
+        this channel cannot reach gets neither; both stay kept with her label. A file that fails to reach her is
+        LabelNotSent: she cannot approve a label she has not seen (BUG-02)."""
         if not self._s.messenger.reaches(case.maker_id):
             LOG.info("label not sent: this channel does not reach her")
-            return
-        for media_id in (command.png_id, command.pdf_id):
-            self._quietly("send_label", lambda m=media_id: self._s.messenger.send_media(
-                case.maker_id, self._s.renderer.load(case.maker_id, m)))
+            return None
+        failed = [not self._quietly("send_label", lambda m=media_id: self._s.messenger.send_media(
+            case.maker_id, self._s.renderer.load(case.maker_id, m))) for media_id in (command.png_id, command.pdf_id)]
+        return LabelNotSent("send_failed") if any(failed) else None
+
+    def _record_batch(self, case: Case, command: RecordBatch) -> Event | None:
+        """Her batch log is a record she relies on: her approval is not final until it is kept (BUG-03)."""
+        kept = self._quietly("batch", lambda: self._s.batches.record(
+            case.maker_id, case.case_id, command.batch, command.packed_on, command.shelf_life_days,
+            command.label_hash))
+        return None if kept else BatchNotSaved("record_failed")
 
     def _read(self, case: Case, command: ReadLabel) -> Event:
         """Her label, read from her photos; on a failure the core reads again once, then hands it to a helper.

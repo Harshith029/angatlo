@@ -147,6 +147,41 @@ def test_demo_journey_goes_from_hi_to_a_submitted_listing():
     assert case.language == "te-IN"
 
 
+def test_a_label_that_could_not_be_sent_cannot_be_approved_and_goes_to_a_helper():
+    """BUG-02: with both files undelivered she could still approve, and the case reached a submission."""
+    world = make_world()
+    phone = run_demo(world)
+    world.messenger.fail_media_with = TemporaryError("whatsapp 503")
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    stale_approval = phone.last_buttons()[0]
+    case = world.case(MAKER)
+    assert case.stage == Stage.WAITING and "label_delivery" in case.open_handoffs
+    phone.tap(stale_approval)
+    assert world.case(MAKER).stage == Stage.WAITING and world.batches.kept == []
+    world.messenger.fail_media_with = None
+    world.runtime.resolve_handoff(MAKER, "label_delivery", {})
+    assert world.case(MAKER).stage == Stage.LABEL_REVIEW
+    assert [k for k in world.messenger.media_kinds(MAKER) if k != "audio/ogg"] == ["image/png", "application/pdf"]
+    phone.tap(phone.last_buttons()[0])
+    assert len(world.batches.kept) == 1
+
+
+def test_a_batch_record_that_could_not_be_saved_keeps_the_label_waiting_for_approval():
+    """BUG-03: the failed write was only logged, and the case went on to a submission with no batch kept."""
+    world = make_world()
+    phone = run_demo(world)
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    world.batches.fail_with = TemporaryError("disk busy")
+    phone.tap(phone.last_buttons()[0])
+    case = world.case(MAKER)
+    said = world.audit.said(case.case_id)
+    assert case.stage == Stage.LABEL_REVIEW and world.batches.kept == []
+    assert said[-2:] == ["batch_not_saved", "label_ready"] and "ask_unit_cost" not in said
+    world.batches.fail_with = None
+    phone.tap(phone.last_buttons()[0])
+    assert world.case(MAKER).stage == Stage.ASKING and len(world.batches.kept) == 1
+
+
 def test_she_can_answer_a_read_back_by_voice():
     """Live run, 4 Dec: a spoken "Yes, that is correct." to the read-back of her FSSAI number was not understood,
     and she was asked for the number again."""

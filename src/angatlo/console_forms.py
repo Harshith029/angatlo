@@ -43,6 +43,7 @@ DONE_TASKS = MappingProxyType({
     "message_lost": "One of her messages could not be handled. Call or message her, then mark this done.",
     "fssai_licence": "Her yearly sales need an FSSAI licence, not a registration. Help her apply, then mark this done.",
     "render_failed": "Her new label could not be made. Mark this done to try again.",
+    "label_delivery": "Her label was made but could not be sent to her. Send it to her, then mark this done.",
     "listing_error": "Her online listing failed its check (see the details). Fix it, then mark this done to check again.",
 })
 # A web chat maker has no number to call: a helper reaches her through her task page's box (live run, 4 Dec).

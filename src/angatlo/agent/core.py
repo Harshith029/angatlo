@@ -15,11 +15,13 @@ from types import MappingProxyType
 
 from angatlo.agent.draft import contains_line, listing_facts
 from angatlo.agent.events import (
+    BatchNotSaved,
     Button,
     ButtonIn,
     Event,
     HelperResolved,
     Intent,
+    LabelNotSent,
     LabelRead,
     PhotoIn,
     Purge,
@@ -161,7 +163,17 @@ def _helper_resolved(case: Case, event: HelperResolved, policy: Policy) -> StepR
     return StepResult(updated, ())
 
 
+def _batch_not_saved(case: Case) -> StepResult:
+    """Her approval was not kept, because her batch could not be saved (BUG-03): the label waits for her yes again,
+    and she is told, so the case never goes on without the record."""
+    reopened = replace(case, approvals=case.approvals - {f"G1:{short(case.label_hash or '')}"}, proposed=None)
+    review = label_review(reopened)
+    return StepResult(review.case, (_say("batch_not_saved"), *review.commands))
+
+
 def _global(case: Case, event: Event, policy: Policy) -> StepResult | None:
+    if isinstance(event, BatchNotSaved):
+        return _batch_not_saved(case)
     if isinstance(event, HelperResolved):
         return _helper_resolved(case, event, policy)
     if isinstance(event, TimerFired) and TIMER_STAGES.get(event.name) != case.stage:
@@ -349,6 +361,8 @@ def _rendering(case: Case, event: Event, now: datetime, policy: Policy) -> StepR
 
 def _label_review(case: Case, event: Event, now: datetime, policy: Policy) -> StepResult:
     expected = f"G1:{short(case.label_hash or '')}"
+    if isinstance(event, LabelNotSent):  # she has not seen her label: a helper sends it, then she can approve
+        return handoff(replace(case, label_png=None, label_pdf=None), "label_delivery", {"reason": event.reason})
     if isinstance(event, ButtonIn) and event.button_id == expected:
         planned = advance(replace(case, approvals=case.approvals | {expected}), policy)
         batch = batch_of(case)  # the label she approved is the one this batch is packed under: keep it in her log
