@@ -36,8 +36,13 @@ _OTHER_ROWS = frozenset({"serving", "servings", "serve", "serves", "portion", "p
 # Numbers that belong to a name, not to a value: "Protein (N x 6.25)", "Omega-3".
 _NAME_NUMBER = re.compile(r"\bn\s?[x×*]\s?\d+(?:\.\d+)?|(?<=\bomega)[\s-]?\d+")
 # An amount given only as under a bound ("<0.1 g", "less than 0.5 g") is there, but its number is not its value.
+# A part of an amount: ".5 g" or "1/2 g" is read as no value, never as 5 g or 1 g (CodeRabbit on #16). A fraction
+# counts only before a unit of mass: "Energy 1046/250" is two values.
+_MASS = r"g(?:ms?|rams?)?|mg|mcg|[uµμ]g"
 _TOKEN = re.compile(
-    r"(?P<below>(?:[<≤]|\bless than|\bbelow)\s?)?"
+    rf"(?P<part>(?<![\d.])\.\d++|\d++\s?/\s?\d++(?=\s?(?:{_MASS})(?![^\W\d_])))"
+    r"(?:\s?(?P<part_unit>kcal|kj|cals?|g(?:ms?|rams?)?|mg|mcg|[uµμ]g)(?![^\W\d_]))?"
+    r"|(?P<below>(?:[<≤]|\bless than|\bbelow)\s?)?"
     r"(?P<number>\d+(?:[.,]\d+)*)(?:\s?(?:(?P<share>%)|(?P<unit>kcal|kj|cals?|g(?:ms?|rams?)?|mg|mcg|[uµμ]g)(?![^\W\d_])))?"
     r"|(?P<nothing>\b(?:nil|none|zero|traces?|absent|negligible|detected|nd|bdl)\b)|(?P<open>[(\[])|(?P<word>[^\W\d_]+)"
     r"|(?P<stop>[,;:|.)\]\n])")
@@ -97,7 +102,9 @@ def _rows(text: str) -> list[_Row]:
     for token in _TOKEN.finditer(_NAME_NUMBER.sub(" ", PER_100.sub(f" {_STOP} ", plain(text)))):
         if token["share"]:  # "12%" of the daily need is no amount
             continue
-        if token["number"]:
+        if token["part"]:
+            amounts.append(_Amount(None, token["part_unit"] or ""))
+        elif token["number"]:
             amounts.append(_Amount(None if token["below"] else _decimal(token["number"]), token["unit"] or ""))
         elif token["nothing"]:
             amounts.append(_Amount(Decimal(0)))

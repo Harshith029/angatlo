@@ -732,3 +732,21 @@ def test_a_row_with_one_value_in_a_serving_first_table_keeps_the_nutrient_but_no
     text = SERVING_FIRST + "\nSaturated fat (g) 30"
     assert "saturated" not in read_values(text)
     assert nutrition(text).status == Status.PRESENT
+
+
+@pytest.mark.parametrize("printed", ["5 Dec 20260", "Use by: Dec 20260", "05-DEC-202612"])
+def test_a_year_with_more_than_four_digits_is_no_date(printed):
+    """CodeRabbit on #16: "5 Dec 20260" was read as 5 December 2026."""
+    assert printed_date(printed) is None and printed_date(printed, last_day=True) is None
+
+
+def test_a_four_digit_year_after_a_month_name_is_still_read():
+    assert printed_date("5 Dec 2026") == date(2026, 12, 5) and printed_date("Dec 2026", last_day=True) == date(2026, 12, 31)
+
+
+@pytest.mark.parametrize("protein", [".5 g", "1/2 g"])
+def test_a_half_gram_written_short_is_not_checked_as_a_whole_number(protein):
+    """CodeRabbit on #16: ".5 g" was read as 5 g and "1/2 g" as 1 g, so 99.5 g in 100 g was "more than 100 g"."""
+    text = f"Per 100 g: Energy 500 kcal; Protein {protein}; Carbohydrate 80 g; Total sugars 1 g; Total fat 19 g"
+    assert "protein" not in read_values(text) and nutrition_problems(text) == []
+    assert nutrition(text).status == Status.PRESENT

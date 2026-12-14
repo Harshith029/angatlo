@@ -49,6 +49,7 @@ ALLERGEN_LABEL_WORDS = MappingProxyType({
 })
 
 AMOUNT = re.compile(r"(\d+(?:\.\d{1,2})?)")
+_WHOLE_NUMBER = re.compile(r"\d++(?:[.,]\d++)*+")
 
 
 def _date(iso: str | None) -> date | None:
@@ -230,8 +231,11 @@ def contains_line(groups: frozenset[str]) -> str:
 
 
 def _amount(text: str) -> str:
-    found = AMOUNT.search(plain(text))
-    return found.group(1) if found else ""
+    """The first amount in the words, read whole: "" when it is printed in part, as "2,50" or "95.5.0" (CodeRabbit on
+    #16), so she is asked instead of a smaller price being checked."""
+    found = _WHOLE_NUMBER.search(plain(text))
+    whole = AMOUNT.fullmatch(found.group()) if found else None
+    return whole.group(1) if whole else ""
 
 
 def mrp_of(case: Case) -> str:

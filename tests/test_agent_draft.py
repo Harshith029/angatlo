@@ -217,6 +217,12 @@ def test_an_mrp_printed_with_commas_is_read_whole(printed, mrp):
     assert mrp_of(Case(maker_id="m1", case_id="c1", reading=replace(PARTIAL, mrp_text=printed))) == mrp
 
 
+@pytest.mark.parametrize("printed", ["MRP Rs 2,50", "MRP ₹95.5.0"])
+def test_an_mrp_printed_in_part_is_not_read_as_a_smaller_price(printed):
+    """CodeRabbit on #16: "Rs 2,50" was read as Rs 2, and every price she gave was then "above the MRP"."""
+    assert mrp_of(Case(maker_id="m1", case_id="c1", reading=replace(PARTIAL, mrp_text=printed))) == ""
+
+
 @pytest.mark.parametrize("printed, batch", [
     ("Batch No. B-14", "B-14"), ("B.No. 12", "12"), ("BATCH NO.: SP-1", "SP-1"), ("Lot number 7", "7"),
     ("Batch: 7A", "7A"), ("Batch Code - X1", "X1"), ("B-14", "B-14"), ("Lot 5", "Lot 5"), ("BN22", "BN22"),
