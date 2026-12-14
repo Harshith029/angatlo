@@ -81,3 +81,91 @@ def test_the_label_check_does_not_call_an_unclear_quantity_fine(text, status):
 
 def test_an_equivalent_in_another_unit_is_not_a_second_quantity():
     assert parse_quantity("200 g / 7.05 oz") == Quantity(Decimal(200), "g")
+
+
+# ---------- code review of #14, 14 Dec ----------
+
+@pytest.mark.parametrize("text, amount", [
+    ("1,00,000 g", "100000"), ("12,34,567 g", "1234567"), ("10,000 g", "10000"), ("1,000,000 g", "1000000"),
+    ("Net Wt. 1,500.5 g", "1500.5"), ("१,००,००० ग्राम", "100000"),
+])
+def test_commas_in_thousands_or_in_lakhs_are_part_of_the_number(text, amount):
+    assert parse_quantity(text) == Quantity(Decimal(amount), "g")
+
+
+@pytest.mark.parametrize("text", ["1,5 kg", "0,500 kg", "1,00 g", "10,00,00 g", "1,0000 g", "1,,000 g", "1.2.5 kg"])
+def test_a_number_that_is_not_written_in_thousands_or_lakhs_is_never_read_in_part(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text", [".5 kg", "Net Wt .5 kg", "Net Wt .500 g"])
+def test_a_loose_dot_before_the_amount_is_asked_again(text):
+    """It may be half a kilo, or the full stop of "Wt." after a space: ".5 kg" was read as 5 kg."""
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+def test_the_full_stop_of_the_heading_is_no_decimal_point():
+    assert parse_quantity("Net Wt.500 g") == Quantity(Decimal(500), "g")
+
+
+@pytest.mark.parametrize("text", ["-½ kg", "-200 g", "−200 g", "–1/2 kg", " - 200 g"])
+def test_a_minus_before_the_amount_is_refused_not_dropped(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text, amount, unit", [
+    ("Net Wt - 500 g", "500", "g"), ("Net Wt -200 g", "200", "g"), ("Net Wt:- 200 g", "200", "g"),
+    ("Net Wt. – 200 g", "200", "g"), ("Net Wt—½ kg", "0.5", "kg"), ("Net weight, 200 g", "200", "g"),
+])
+def test_a_dash_after_the_heading_is_not_a_minus(text, amount, unit):
+    assert parse_quantity(text) == Quantity(Decimal(amount), unit)
+
+
+@pytest.mark.parametrize("text", [
+    "2 packs of ½ kg", "2 packs of 500 g", "two packets of 500 g", "3 big jars of 200 g", "2 pouches 200 g",
+    "2 N x 250 g", "2 nos. x 250 g", "500 g x 2 N", "500 g, pack of 2", "Pack of 4 - 200 g", "500 g (2 bottles)",
+    "20 pieces of 10 g", "one dozen packets of 50 g", "half dozen jars of 200 g", "2-pack 500 g", "twin pack 100 g",
+    "500 ग्राम के 2 पैकेट", "2 पैकेट 500 ग्राम", "2 ప్యాకెట్లు 500 g",
+])
+def test_a_count_of_packs_is_asked_again_not_read_as_one_pack(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text, amount, unit", [
+    ("1 pack of 500 g", "500", "g"), ("pack of 500 g", "500", "g"), ("one jar of 200 g", "200", "g"),
+    ("200 g pack", "200", "g"), ("500 ml bottle", "500", "ml"), ("200 g (20 pieces)", "200", "g"),
+    ("1 N x 200 g", "200", "g"), ("Family pack 1 kg", "1", "kg"),
+])
+def test_one_pack_with_its_amount_stays_clear(text, amount, unit):
+    assert parse_quantity(text) == Quantity(Decimal(amount), unit)
+
+
+@pytest.mark.parametrize("text, amount, unit", [
+    ("Net Wt. 200 g / नेट वजन 200 ग्राम", "200", "g"), ("नेट वजन २०० ग्राम / Net Wt. 200 g", "200", "g"),
+    ("1 kg (1000 g)", "1", "kg"), ("0.5 l (500 ml)", "0.5", "l"), ("500 g / ½ kg", "500", "g"),
+    ("200 g / 0.2 kg / 7.05 oz", "200", "g"), ("Net Wt. 200 g - नेट वजन 200 ग्राम", "200", "g"),
+    ("Net Wt. 200 g / ನಿವ್ವಳ ತೂಕ 200 ಗ್ರಾಂ", "200", "g"), ("200 గ్రాములు / 200 g", "200", "g"),
+    ("1 kg / 1000 ಗ್ರಾಂ", "1", "kg"), ("200 g-200 ಗ್ರಾಂ", "200", "g"), ("500 ml / 500 मिलीलीटर", "500", "ml"),
+])
+def test_the_same_amount_printed_twice_is_one_amount(text, amount, unit):
+    """Bilingual packs are common in India: the second number is the first again, in another language or unit."""
+    assert parse_quantity(text) == Quantity(Decimal(amount), unit)
+
+
+@pytest.mark.parametrize("text", [
+    "200 g / 250 g", "1 kg (100 g)", "500 g (500 ml)", "200 g + 200 g", "200 g and 200 g", "200 g & 200 g",
+    "Net Wt. 200 g / ನಿವ್ವಳ ತೂಕ 250 ಗ್ರಾಂ", "Net Wt. 200 g / नेट वजन 250 ग्राम", "200 g + 200 ಗ್ರಾಂ", "1 ಕೆಜಿ 500 g",
+])
+def test_amounts_that_differ_or_add_up_stay_unclear(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
+
+
+@pytest.mark.parametrize("text", ["200 or 250 g", "200 g or 250", "200 ± 5 g", "200/250 g", "200—250 g", "200 ~ 250 g"])
+def test_a_choice_or_a_range_is_asked_again_however_it_is_written(text):
+    with pytest.raises(UnclearQuantity):
+        parse_quantity(text)
