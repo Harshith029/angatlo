@@ -64,6 +64,7 @@ MESSAGES = MappingProxyType({
     "ask_gst_registered": "Do you have GST registration?",
     "readback": "I understood: {value}. Is that correct?",  # fits a typed answer and a voice note alike
     "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
+    "demo_helper_note": "In this demo, the café helper's step is simulated.",  # demo_helper.py, demo only
     "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",
     # helpers and waiting
     "helper_takes_over": "A helper at your nearby JanAI Café will help with {topic}. I will message you when it is done.",
