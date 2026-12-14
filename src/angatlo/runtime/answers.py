@@ -58,7 +58,9 @@ MAX_FUTURE_DAYS = 0  # a batch not packed yet is a plan, not a batch (BUG-07)
 MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "crore": 10_000_000,
                                 "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})
 AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(lakhs?|lac|crores?|thousand|hazaa?r|k\b)?")
-DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
+SPOKEN_JOIN = re.compile(r"[\s,]*(?:and\s+)?")
+RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to|or)\s*(\d+(?:\.\d+)?)")
+DIGIT_COMMA =re.compile(r"(?<=\d),(?=\d)")
 DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
 YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -131,12 +133,28 @@ def _says(clean: str, phrase: str) -> bool:
     return any(not _negated(_tokens(clean[:start]) + [""], len(_tokens(clean[:start]))) for start in starts)
 
 
+def _spoken_in_parts(text: str, parts: list[re.Match[str]]) -> bool:
+    """Parts of one spoken amount: each but the last has a bigger word than the next ("2 lakh 50 thousand"), the last
+    may have none ("... 500"), and only spaces, "and" or a comma stand between them."""
+    sizes = [MULTIPLIERS.get(part.group(2) or "", 1) for part in parts]
+    if any(size <= nxt for size, nxt in zip(sizes, sizes[1:])) or 1 in sizes[:-1]:
+        return False
+    return all(SPOKEN_JOIN.fullmatch(text[a.end():b.start()]) for a, b in zip(parts, parts[1:]))
+
+
 def _amount(clean: str) -> str | None:
-    found = AMOUNT.search(DIGIT_COMMA.sub("", clean))
-    if not found:
+    """One amount, or the parts of a spoken one added up ("2 lakh 50 thousand" is 250000). A sign, a range, a sum
+    or two unrelated numbers is asked again: reading only the first would change her amount (BUG-09)."""
+    text = DIGIT_COMMA.sub("", clean)
+    parts = list(AMOUNT.finditer(text))
+    if not parts:
+        return None
+    if len(parts) > 1 and not _spoken_in_parts(text, parts):
+        return None
+    if text[:parts[0].start()].rstrip().endswith(("-", "–", "+")):
         return None
     try:
-        value = Decimal(found.group(1)) * MULTIPLIERS.get(found.group(2) or "", 1)
+        value = sum(Decimal(part.group(1)) * MULTIPLIERS.get(part.group(2) or "", 1) for part in parts)
     except InvalidOperation:
         return None
     if value <= 0:
@@ -150,10 +168,13 @@ def _days(clean: str) -> str | None:
     spaced = GLUED_UNIT.sub(r"\1 ", DIGIT_COMMA.sub("", clean))
     words = set(_tokens(spaced))
     units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
-    found = NUMBER.search(spaced)
-    if len(units) > 1 or found is None:
+    numbers = NUMBER.findall(spaced)
+    ranged = RANGE.search(spaced)
+    if len(units) > 1 or not numbers or len(numbers) > 2 or (len(numbers) == 2 and not ranged):
         return None
-    days = int(Decimal(found.group(0)) * (units[0] if units else 1))
+    # A range ("3 to 4 months") keeps its shorter end: a label may never promise more life than she said.
+    shortest = min(Decimal(ranged.group(1)), Decimal(ranged.group(2))) if ranged else Decimal(numbers[0])
+    days = int(shortest * (units[0] if units else 1))
     return str(days) if 1 <= days <= MAX_SHELF_DAYS else None
 
 
