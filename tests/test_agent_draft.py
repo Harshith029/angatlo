@@ -180,3 +180,29 @@ def test_the_contains_line_names_the_group_found_and_never_a_food_that_was_not_t
     assert "wheat" not in line and "prawn" not in line
     assert "cereals containing gluten" in line and "crustaceans" in line
     assert declared_groups(line) == frozenset({GLUTEN, "crustaceans"})
+
+
+# ---------- BUG-06: dates already printed on her pack count for her batch and her listing ----------
+
+PRINTED = replace(PARTIAL, batch="B-14", mfg_or_pack_date="Pkd: 01/12/2026", use_by_or_expiry="Use by: 31/03/2027")
+
+
+def test_a_full_printed_packing_date_gives_the_listing_its_month_and_the_batch_its_dates():
+    from angatlo.agent.planner import batch_of
+    case = case_with({"category": "pickle"}, PRINTED)
+    assert listing_facts(case)["month_year_of_packing"] == "12/2026"
+    kept = batch_of(case)
+    assert (kept.batch, kept.packed_on, kept.shelf_life_days) == ("B-14", "2026-12-01", 120)
+
+
+def test_a_month_only_printed_date_gives_the_listing_its_month_and_never_an_invented_day():
+    from angatlo.agent.planner import batch_of
+    case = case_with({"category": "pickle"}, replace(PRINTED, mfg_or_pack_date="Pkd 10/2026",
+                                                     use_by_or_expiry="Use by 04/2027"))
+    assert listing_facts(case)["month_year_of_packing"] == "10/2026"
+    assert batch_of(case) is None
+
+
+def test_the_date_she_gave_wins_over_the_printed_one():
+    case = case_with({"category": "pickle", "packing_date": "2026-11-05", "shelf_life_days": "60"}, PRINTED)
+    assert listing_facts(case)["month_year_of_packing"] == "11/2026"

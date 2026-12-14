@@ -31,6 +31,7 @@ from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
 from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
 from angatlo.rules.allergens import detect_allergen_groups
+from angatlo.rules.printed_dates import exact_printed_date
 from angatlo.rules.items import ITEM_KEYS, READING_FIELD_ITEMS
 from angatlo.rules.label_rules import check_label
 
@@ -355,12 +356,16 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
 def batch_of(case: Case) -> RecordBatch | None:
     """Her batch as her label prints it, with the packing date and shelf life she gave; None until all three are
     known. Dates printed on her own pack are kept as printed and never parsed, so they give none."""
-    batch = merge(case).batch.strip()
+    merged = merge(case)
+    batch = merged.batch.strip()
     days = case.fact("shelf_life_days") or ""
     try:
         packed = date.fromisoformat(case.fact("packing_date") or "")
     except ValueError:
-        return None
+        printed, use_by = exact_printed_date(merged.mfg_or_pack_date), exact_printed_date(merged.use_by_or_expiry)
+        if printed is None or use_by is None:  # only a month is printed: no day is invented (BUG-06)
+            return None
+        packed, days = printed, str((use_by - printed).days)
     if not batch or not days.isdecimal() or int(days) < 1:
         return None
     return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
