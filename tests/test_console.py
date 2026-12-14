@@ -15,7 +15,7 @@ from test_server import SETTINGS
 from test_sqlite_store import T0, raw_sql, sqlite_runtime, ticking
 
 from angatlo.agent.state import Case, Fact, Source, Stage
-from angatlo.console import MAX_FORM_BYTES, Console, ConsoleServer, create_console
+from angatlo.console import CHANGED, MAX_FORM_BYTES, Console, ConsoleServer, create_console
 from angatlo.runtime.costs import priced
 from angatlo.runtime.listing import InHouseListingChecker
 from angatlo.runtime.ports import TemporaryError
@@ -589,6 +589,19 @@ def test_a_form_for_a_task_that_changed_is_refused(waiting):
     hidden = waiting.form(task_id) | {"case": "another-case"}
     page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
     assert page.status_code == 409 and len(waiting.handoffs.waiting()) == 1
+
+
+def test_a_form_for_a_number_that_changed_after_the_page_opened_is_refused(waiting):
+    """The helper checked one number, but her task now asks about another under the same task number. The answer
+    must not be saved as the new number checked (CodeRabbit on #16); a fresh page closes it."""
+    task_id = waiting.open_task()
+    hidden = waiting.form(task_id)
+    waiting.handoffs.open(waiting.cases.load(MAKER).case_id, "verify_fssai", {"number": "22345678901234"})
+    assert [task.id for task in waiting.handoffs.waiting()] == [task_id]  # the same task, with new details
+    page = waiting.close(task_id, {"fssai_verified": "yes"}, hidden=hidden)
+    assert page.status_code == 409 and CHANGED in page.text and len(waiting.handoffs.waiting()) == 1
+    assert waiting.close(task_id, {"fssai_verified": "yes"}).status_code == 303
+    assert task_id not in [task.id for task in waiting.handoffs.waiting()]  # her own number gets a check of its own
 
 
 class Bunching:

@@ -17,7 +17,9 @@ that is off (WhatsApp's, while the web chat runs) is marked: nothing reaches her
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
+import json
 import logging
 import re
 import secrets
@@ -306,7 +308,7 @@ def create_console(console: Console, port: int) -> FastAPI:
             return PlainTextResponse("No such task.", status_code=404)
         if found.resolved_at:
             return RedirectResponse(f"/?closed={handoff_id}&already=1", status_code=303)
-        if not _same_task(found, submitted):
+        if not _same_task(found, submitted) or submitted.get("detail") != _fingerprint(found.detail):
             return page(request, "task.html", 409, **_task_context(
                 console, found, [f"{CHANGED} Check it again, then save."]))
         form = form_for(found.kind, found.detail)
@@ -570,6 +572,13 @@ def _same_task(task: Handoff, submitted: Mapping[str, str]) -> bool:
     return (submitted.get("case"), submitted.get("kind")) == (task.case_id, task.kind)
 
 
+def _fingerprint(detail: Mapping[str, str]) -> str:
+    """A short mark of the details a task's page showed. Her task keeps its number when its details change (a new
+    FSSAI number to check), so a form for the old details is refused, not saved against the new ones."""
+    shown = json.dumps(dict(detail), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(shown).hexdigest()[:16]
+
+
 def _maker_of(console: Console, task: Handoff) -> str:
     case = console.cases.find(task.case_id)
     return case.maker_id if case else task.detail.get("maker_id", "")
@@ -605,6 +614,7 @@ def _task_context(console: Console, task: Handoff, problems: list[str] | tuple[s
     form = form_for(task.kind, task.detail, web=maker.startswith(WEB_MAKER))
     return {
         "task": task, "topic": _heading(task.kind), "form": form, "problems": problems,
+        "fingerprint": _fingerprint(task.detail),
         "submitted": dict(submitted) if submitted is not None else current_answers(form, case),
         "maker": maker, "contact": _contact(maker), "out_of_reach": _out_of_reach(console, maker),
         "can_write": console.chat is not None and console.chat.reaches(maker), "draft": draft,
