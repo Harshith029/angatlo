@@ -1,5 +1,6 @@
 """The demo helper: on a public demo it closes the two café-helper tasks a judge would wait on, the way a person
 would, and says plainly that the step is simulated. Real stores, a fake runtime and a fake voice."""
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -7,7 +8,8 @@ import pytest
 from angatlo.agent.planner import CHECKED_NUMBER
 from angatlo.agent.state import Case
 from angatlo.console_forms import SHOP_FIELDS, read_shop
-from angatlo.demo_helper import DEMO_SHOP, DemoHelper
+from angatlo.demo_helper import DEMO_SHOP, NOTE, DemoHelper, DemoNote
+from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteShops
 
 NOW = datetime(2026, 12, 14, 6, 30, tzinfo=UTC)
@@ -53,10 +55,10 @@ def world(tmp_path):
     shops = SqliteShops(database, lambda: NOW)
     audit = SqliteAudit(database, lambda: NOW)
 
-    def make(delay=5.0, retry=30.0):
+    def make(delay=5.0, retry=30.0, every=2.0):
         return DemoHelper(handoffs=handoffs, cases=cases, shops=shops, runtime=runtime, queue=RunNow(),
                           audit=audit, note=lambda case: told.append(case.maker_id), clock=clock, now=lambda: NOW,
-                          delay=delay, retry=retry)
+                          delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
                                  make=staticmethod(make), audit=audit, database=database))
@@ -158,7 +160,103 @@ def test_a_task_whose_case_is_gone_is_left_for_a_person(world):
     assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 1
 
 
-def test_start_and_stop_run_the_loop_on_a_thread(world):
-    helper = world.make()
+def test_the_loop_on_its_thread_closes_a_task_and_survives_a_failed_look(world, monkeypatch, caplog):
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    helper = world.make(delay=0, every=0.01)
+    calls = {"n": 0}
+    real = helper.run_once
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("database busy")
+        real()
+
+    monkeypatch.setattr(helper, "run_once", flaky)
     helper.start()
+    for _ in range(300):
+        if world.runtime.resolved:
+            break
+        time.sleep(0.01)
     helper.stop()
+    assert len(world.runtime.resolved) == 1
+    assert "demo helper could not look at the tasks" in caplog.text
+
+
+def test_a_full_queue_means_trying_again_later(world):
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    helper = world.make(retry=30)
+    helper._queue = type("Full", (), {"submit": staticmethod(lambda key, task: False)})
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert world.runtime.resolved == []
+    helper._queue = RunNow()
+    world.clock.now += 31
+    helper.run_once()
+    assert len(world.runtime.resolved) == 1
+
+
+def test_a_note_that_cannot_be_sent_never_holds_her_back(world, caplog):
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    helper = world.make()
+
+    def broken(case):
+        raise TemporaryError("chat busy")
+
+    helper._note = broken
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert len(world.runtime.resolved) == 1 and "note not sent" in caplog.text
+
+
+def test_a_deleted_case_leaves_no_shop_and_no_answer(world):
+    world.handoffs.open(CASE, "listing_error", {})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper._shops = type("Gone", (), {"save": staticmethod(lambda *a: False)})
+    helper.run_once()
+    assert world.runtime.resolved == [] and world.told == [] and len(world.handoffs.waiting()) == 1
+
+
+class Chat:
+    def __init__(self, reaches=True):
+        self.sent, self._reaches = [], reaches
+
+    def reaches(self, maker):
+        return self._reaches
+
+    def send_text(self, to, text):
+        self.sent.append((to, text))
+
+
+class Translator:
+    def translate(self, text, source, target):
+        return f"[{target}] {text}"
+
+
+class Meter:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, *row):
+        self.rows.append(row)
+
+
+def test_the_note_is_said_in_her_language_and_plain_in_english():
+    chat, meter = Chat(), Meter()
+    say = DemoNote(chat, Translator(), meter)
+    say(Case("c1", MAKER, language="kn"))
+    say(Case("c2", MAKER, language="en"))
+    assert chat.sent[0][1].startswith("[kn] In this demo, the") and "simulated" in chat.sent[0][1]
+    assert chat.sent[1][1] == "In this demo, the café helper's step is simulated."
+    assert [row[:3] for row in meter.rows] == [("c1", "sarvam_translate", "characters")]
+    assert NOTE == "demo_helper_note"
+
+
+def test_a_maker_the_chat_cannot_reach_is_told_nothing():
+    chat = Chat(reaches=False)
+    DemoNote(chat, Translator(), Meter())(Case("c1", MAKER, language="kn"))
+    assert chat.sent == []

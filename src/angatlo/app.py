@@ -2,7 +2,7 @@
 
 Start it from the project folder with `py -3.11 -m angatlo.app`, then open the tunnel (TEAM-SETUP.md).
 
-- Settings come from .env (settings.Settings). The server listens on 127.0.0.1 only: the Cloudflare
+- Settings come from .env (settings.Settings). The server listens on 127.0.0.1 only (0.0.0.0 in the container, ADR 0005): the Cloudflare
   tunnel is the one way in.
 - Cases, messages, timers and the spend ledger live in one SQLite file outside OneDrive, so after a
   restart the bot carries on where it was (runtime/sqlite_store.py).
@@ -39,6 +39,7 @@ from angatlo.adapters.sarvam import SarvamClient
 from angatlo.adapters.webchat import WebChat
 from angatlo.adapters.whatsapp import WhatsAppClient
 from angatlo.console import Console, ConsoleServer, create_console
+from angatlo.demo_helper import DemoHelper, DemoNote
 from angatlo.intake import KeyedWorker
 from angatlo.label_template import logo_bundled
 from angatlo.runtime.answers import RuleAnswerParser
@@ -46,7 +47,7 @@ from angatlo.runtime.engine import Runtime, Services
 from angatlo.runtime.idle_chats import IdleChatCleanup
 from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.listing import InHouseListingChecker
-from angatlo.runtime.ports import Messenger, ServiceError
+from angatlo.runtime.ports import Messenger, ServiceError, Translator
 from angatlo.runtime.sandbox import SandboxSubmitter
 from angatlo.runtime.shops import TEST_SEARCH
 from angatlo.runtime.phrases import KeptPhrases
@@ -104,6 +105,7 @@ class Bot:
     drawer: EdgeLabelDrawer
     renderer: LabelMaker
     closers: tuple[Callable[[], None], ...]
+    translator: Translator | None = None  # her messages' translation, kept per language (the demo helper's note)
 
     def close(self) -> None:
         for close in self.closers:
@@ -130,7 +132,7 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     shops = SqliteShops(database, clock)
     checker = InHouseListingChecker(shops.get, TEST_SEARCH, clock)  # her shop as a café helper saved it
     submitter = SandboxSubmitter(shops.get, SqliteSubmissions(database, clock), TEST_SEARCH, clock)
-    drawer = EdgeLabelDrawer()  # Edge starts with the first label, or when the server starts it early
+    drawer = EdgeLabelDrawer(channel=settings.browser_channel)  # Edge starts with the first label, or when the server starts it early
     renderer = LabelMaker(drawer, SqliteLabels(database, clock))
     services = Services(
         messenger=messenger, stt=voice, tts=phrases, translator=phrases, photo_quality=PhotoCheck(),
@@ -144,7 +146,7 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
                guard=guard, handoffs=handoffs, cases=cases, audit=audit, meter=meter, batches=batches, shops=shops,
                checker=checker,
                submitter=submitter, drawer=drawer, renderer=renderer,
-               closers=(*channel_closers, sarvam.close, reader.close, drawer.close))
+               closers=(*channel_closers, sarvam.close, reader.close, drawer.close), translator=phrases)
 
 
 def _messenger(settings: Settings, database: Database, http: httpx.Client | None,
@@ -181,7 +183,15 @@ def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
         return None
     hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
     return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave,
-                        step=partial(progress_of, bot.cases), hosts=hosts)
+                        step=partial(progress_of, bot.cases), hosts=hosts, trust_forwarded=settings.trust_forwarded)
+
+
+def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHelper | None:
+    """The demo helper, on a public demo only (ANGATLO_DEMO_HELPER=on, web mode); None otherwise."""
+    if not settings.demo_helper or not isinstance(bot.messenger, WebChat) or bot.translator is None:
+        return None
+    return DemoHelper(handoffs=bot.handoffs, cases=bot.cases, shops=bot.shops, runtime=bot.runtime, queue=queue,
+                      audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter), now=utc_now)
 
 
 class JsonLines(logging.Formatter):
@@ -299,16 +309,18 @@ def _serve(settings: Settings, path: Path) -> int:
     worker = KeyedWorker()
     scheduler = TimerScheduler(bot.timers, worker, fire=bot.runtime.fire_timer, reaches=bot.messenger.reaches)
     cleanup = IdleChatCleanup(bot.cases, worker)  # web chats idle for 30 days: at start, then daily
+    demo = demo_helper_for(bot, settings, worker)
     app = create_app(settings, bot.runtime, worker=worker, journal=bot.journal, reaches=bot.messenger.reaches,
-                     background=(scheduler, console_for(bot, settings, worker), cleanup),
+                     background=(scheduler, console_for(bot, settings, worker), cleanup, *([demo] if demo else [])),
                      web=web_chat_for(bot, settings))
     bot.drawer.start()  # Edge starts in the background; the log says whether it did
-    LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{HOST}:{settings.port}",
-                                           "helper_console": f"http://{HOST}:{settings.console_port}",
+    LOG.info("Angatlo is starting", extra={"channel": settings.channel, "address": f"http://{settings.host}:{settings.port}",
+                                           "demo_helper": "on" if demo else "off",
+                                           "helper_console": f"http://{HOST}:{settings.console_port}",  # always local
                                            "database": str(path), "log": str(log_file),
                                            "labels": "final" if logo_bundled() else "drafts: no FSSAI logo yet"})
     try:
-        uvicorn.run(app, host=HOST, port=settings.port, access_log=False, log_config=None, server_header=False,
+        uvicorn.run(app, host=settings.host, port=settings.port, access_log=False, log_config=None, server_header=False,
                     limit_concurrency=MAX_CONNECTIONS)
     finally:
         worker.close()  # the scheduler stopped with the server; let queued work finish
