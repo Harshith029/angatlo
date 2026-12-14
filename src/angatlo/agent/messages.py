@@ -94,6 +94,9 @@ MESSAGES = MappingProxyType({
                              "apply for the basic registration on FoSCoS (foscos.fssai.gov.in); above that you need "
                              "a licence. I do not apply for you. A helper at your nearby JanAI Café can help you "
                              "apply."),
+    "gst_state_unknown": ("One more check: in Arunachal Pradesh, Manipur, Meghalaya, Mizoram, Nagaland, Puducherry, "
+                          "Sikkim, Telangana, Tripura and Uttarakhand the GST limit for selling food is Rs 20 lakh a "
+                          "year, not Rs 40 lakh. If your shop is in one of them, tell your café helper."),
     "radius_registered_state": ("You have GST registration, but you chose to sell only inside your own state, so "
                                 "your listing stays in your state."),
     "radius_registered":"You have GST registration, so your listing can reach buyers in every state.",

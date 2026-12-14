@@ -61,3 +61,27 @@ def test_each_gst_answer_names_its_reason_so_she_is_told_it_in_her_own_words(sal
     """Live test, 2 Dec: the reason was sent to her as written for helpers ("listings stay in her state")."""
     result = gst_route(annual_turnover_rupees=sales, sells_to_other_states=other_states, gst_registered=registered)
     assert result.code == reason
+
+
+# ---------- BUG-13: a few states have a lower GST limit for goods ----------
+
+LOWER = ["Arunachal Pradesh", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Puducherry", "Sikkim", "Telangana",
+         "Tripura", "Uttarakhand"]
+
+
+@pytest.mark.parametrize("state", LOWER)
+def test_a_seller_of_goods_in_a_lower_limit_state_needs_registration_above_rs_20_lakh(state):
+    result = gst_route(annual_turnover_rupees=2_500_000, sells_to_other_states=False, gst_registered=False, state=state)
+    assert result.route == GstRoute.NEEDS_REGISTRATION and result.code == GstReason.OVER_THRESHOLD
+
+
+@pytest.mark.parametrize("state", ["Andhra Pradesh", "Karnataka", None])
+def test_other_or_unknown_states_keep_the_rs_40_lakh_limit(state):
+    result = gst_route(annual_turnover_rupees=2_500_000, sells_to_other_states=False, gst_registered=False, state=state)
+    assert result.route == GstRoute.ENROL_WITH_PAN
+
+
+def test_the_lower_limit_does_not_apply_at_or_below_rs_20_lakh():
+    result = gst_route(annual_turnover_rupees=2_000_000, sells_to_other_states=False, gst_registered=False,
+                       state="Telangana")
+    assert result.route == GstRoute.ENROL_WITH_PAN

@@ -932,3 +932,27 @@ def test_a_word_sent_along_with_her_photos_gets_no_reminder():
 def test_a_word_before_any_photo_gets_the_reminder():
     _, commands = run(consented(), TextIn(text="what now"))
     assert said(commands) == ["ask_photos"]
+
+
+def _where(address, sales="2500000"):
+    from angatlo.agent.planner import _where_to_sell
+    case = with_fact(with_fact(with_fact(with_fact(read_and_categorised(), "annual_sales", sales, Source.MAKER),
+                                         "sells_other_states", "no", Source.MAKER),
+                               "gst_registered", "no", Source.MAKER),
+                     "maker_address", address, Source.MAKER)
+    return _where_to_sell(case)
+
+
+def test_her_state_is_read_from_her_address_and_a_lower_limit_state_needs_registration_at_rs_25_lakh():
+    case, said_now = _where("7 Main Road, Hyderabad, Telangana 500001")
+    assert [s.message for s in said_now] == ["radius_over_threshold"]
+
+
+def test_an_address_with_no_state_in_it_gets_a_note_about_the_lower_limit_states():
+    _, said_now = _where("7 Main Road, Hyderabad 500001")
+    assert [s.message for s in said_now] == ["radius_pan_enrolment", "gst_state_unknown"]
+
+
+def test_a_state_with_the_usual_limit_gets_no_note():
+    _, said_now = _where("4-12 Temple Street, Guntur, Andhra Pradesh 522002")
+    assert [s.message for s in said_now] == ["radius_pan_enrolment"]

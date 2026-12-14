@@ -39,7 +39,14 @@ from angatlo.agent.state import Case, Source, Stage, with_fact, without_facts
 from angatlo.channels import freshness
 from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
-from angatlo.registration import FssaiTier, GstRoute, fssai_tier, gst_route
+from angatlo.areas import state_named
+from angatlo.registration import (
+    LOWER_GST_GOODS_THRESHOLD_RUPEES,
+    FssaiTier,
+    GstRoute,
+    fssai_tier,
+    gst_route,
+)
 from angatlo.rules.allergens import detect_allergen_groups
 from angatlo.rules.printed_dates import exact_printed_date
 from angatlo.rules.items import ITEM_KEYS, READING_FIELD_ITEMS
@@ -322,13 +329,23 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
     return StepResult(review, (Say(message, MappingProxyType(params), buttons),))
 
 
+def _state_in(address: str) -> str | None:
+    """The State her address names, as India Post spells it; None when no part of it is one (never guessed)."""
+    for part in re.split(r"[,\n]", address):
+        found = state_named(re.sub(r"[\d\-]+", " ", part).strip())
+        if found:
+            return found
+    return None
+
+
 def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
     sales = int(to_decimal(case.fact("annual_sales")) or 0)
     tier = fssai_tier(annual_turnover_rupees=sales)
     if tier.tier == FssaiTier.LICENCE and "fssai_licence" not in case.done_handoffs:
         return handoff(case, "fssai_licence", {"annual_sales": str(sales)}, (Say("fssai_licence_needed"),))
+    state = _state_in(merge(case).address_text)
     gst = gst_route(annual_turnover_rupees=sales, sells_to_other_states=case.fact("sells_other_states") == "yes",
-                    gst_registered=case.fact("gst_registered") == "yes")
+                    gst_registered=case.fact("gst_registered") == "yes", state=state)
     wants_other_states = case.fact("sells_other_states") == "yes"
     # Registration only allows the wider area; it never widens what she chose (BUG-12).
     radius = "india" if gst.route == GstRoute.REGISTERED and wants_other_states else "state"
@@ -336,7 +353,9 @@ def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
         return case, ()
     said = "radius_registered_state" if gst.route == GstRoute.REGISTERED and not wants_other_states \
         else f"radius_{gst.code.value}"
-    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(said),)
+    # Her State is not on her address, and her sales are in the band where a lower State limit could matter (BUG-13).
+    unsure = (Say("gst_state_unknown"),) if state is None and sales > LOWER_GST_GOODS_THRESHOLD_RUPEES else ()
+    return with_fact(case, "radius", radius, Source.ANGATLO), (Say(said), *unsure)
 
 
 def _listing_summary(case: Case) -> Mapping[str, str]:
