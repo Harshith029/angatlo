@@ -237,7 +237,7 @@ def test_a_task_that_never_went_out_because_her_batch_was_not_saved_is_not_left_
     phone = run_demo(world)
     world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
     case = world.case(MAKER)
-    for name, value in (("unit_cost", "50"), ("selling_price", "150"), ("annual_sales", "30000000"),
+    for name, value in (("unit_cost", "50"), ("selling_price", "85"), ("annual_sales", "30000000"),
                         ("sells_other_states", "no"), ("gst_registered", "yes")):
         case = with_fact(case, name, value, Source.MAKER)
     world.store.save(replace(case, approvals=case.approvals | {f"G2:{price_key(case)}"}), case.version)
