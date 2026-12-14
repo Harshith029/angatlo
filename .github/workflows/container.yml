@@ -68,7 +68,7 @@ jobs:
 
       - name: The helper console cannot be reached from outside
         run: |
-          address=$(docker inspect angatlo --format '{{.NetworkSettings.IPAddress}}')
+          address=$(docker inspect angatlo --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
           curl --silent --fail --max-time 5 "http://$address:10000/health" > /dev/null || { echo "the chat is not on the container's address"; exit 1; }
           if curl --silent --max-time 5 --output /dev/null "http://$address:8001/health"; then
             echo "the helper console answered from outside the container"; exit 1
