@@ -186,6 +186,7 @@ class Runtime:
             if handled > MAX_EVENTS_PER_TURN:
                 raise RuntimeError("event loop guard tripped; the core and runtime disagree")
             event = events.popleft()
+            before = case
             result = step(case, event, self._clock(), self._policy)
             case = result.case
             if not purged:
@@ -198,6 +199,8 @@ class Runtime:
                 follow_up = self._execute(case, command, audit=not purged)
                 if follow_up is not None:
                     events.append(follow_up)
+                if isinstance(follow_up, BatchNotSaved):  # the first command of her approval: nothing else has gone out
+                    case = before  # so neither her approval nor a helper task of the step after it counts
                 if isinstance(follow_up, BatchNotSaved | LabelNotSent):
                     break  # the core answers this next: nothing after it (the next question, the approve button) is said
         if purged:
