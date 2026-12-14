@@ -22,7 +22,7 @@ from test_webchat_flow import CARE, KANNADA, MARK, PDF, Web, no_hidden_data
 
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.webchat import COOKIE, WebChatSetup, WebLimits, maker_for
-from angatlo.webchat_words import ENGLISH_NAMES, NAMES, ORDER, OTHER_FIRST_MESSAGES, WORDS
+from angatlo.webchat_words import ENGLISH_NAMES, NAMES, ORDER, OTHER_FIRST_MESSAGES, OTHER_LANGUAGES, WORDS
 
 pytestmark = pytest.mark.render
 
@@ -581,7 +581,7 @@ def test_on_a_phone_the_top_keeps_its_height_as_its_line_changes(served, edge, w
     for language, words in WORDS.items():
         page.locator("#menu-open").click()
         page.locator(f'[data-page-language="{language}"]').click()
-        page.locator("#menu-close").click()
+        expect(page.locator("#menu")).not_to_be_visible()  # her step comes again behind it, in that language
         expect(page.locator("#status")).to_have_text(words["step_now"].format(step=2, name=words["step_questions"]))
         heights.append(height())
     phone.context.set_offline(True)
@@ -737,6 +737,9 @@ def test_the_photo_opens_in_place_and_can_be_enlarged_by_keyboard(served, edge):
     page.locator("#zoom").press("Space")
     expect(page.locator("#zoom")).to_have_attribute("aria-pressed", "true")
     assert page.locator("#zoom-frame").evaluate("(frame) => frame.scrollWidth > frame.clientWidth")
+    page.locator("#rotate").press("Enter")
+    page.keyboard.press("Enter")  # the button keeps the focus, so it turns again
+    expect(page.locator("#zoom-frame")).to_have_attribute("data-turn", "3")
     page.keyboard.press("Escape")
     expect(page.locator("#viewer")).to_be_hidden()
     expect(photo).to_be_focused()
@@ -786,3 +789,196 @@ def test_a_browser_blocking_the_cookie_gets_one_reload_then_a_way_back(served, e
         page.locator("#cookie-retry").click()
         expect(page.locator("#welcome")).to_be_visible()
         expect(page.locator("#cookie-error")).to_be_hidden()
+
+
+def test_at_phone_size_a_wrong_language_is_put_right_from_the_top_of_her_chat(served, edge):
+    """The user, 15 Dec: there was no way back once she had picked the wrong language and started."""
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    expect(page.locator("#language-open")).to_be_hidden()  # her first screen shows the languages themselves
+    page.locator('.language[data-language="te-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    expect(page.locator("#menu-open")).to_contain_text(WORDS["te-IN"]["menu"])
+    page.locator("#language-open").click()
+    rows = page.locator("#more .row:visible")
+    expect(rows).to_have_count(len(NAMES) + len(OTHER_LANGUAGES))
+    for name in ("English", "Kannada", "Telugu", "Hindi", "Tamil"):  # readable to someone who cannot read Telugu
+        expect(rows.filter(has_text=name)).to_have_count(1)
+    rows.filter(has_text="English").click()
+    expect(page.locator("#more")).not_to_be_visible()
+    expect(page.locator("#log .line-her .words").last).to_have_text("English")  # not the command behind it
+    newest = page.locator("#log .line-angatlo .words").last
+    expect(newest).to_contain_text(re.compile("^I keep your label photos"))
+    expect(page.locator("#menu-open")).to_contain_text("Menu")
+    assert web.bot.cases.load(phone.maker()).language == "en-IN"
+    assert phone.close() == []
+
+
+def test_at_phone_size_the_menus_language_changes_her_chat_as_well_as_the_page(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)  # in Kannada
+    page.locator("#menu-open").click()
+    page.locator('#menu [data-page-language="hi-IN"]').click()
+    expect(page.locator("#menu")).not_to_be_visible()
+    expect(page.locator("#log .line-her .words").last).to_have_text(NAMES["hi-IN"])
+    expect(page.locator("#log .line-her .words").last).to_have_attribute("lang", "hi")
+    expect(page.locator("#speak")).to_contain_text(WORDS["hi-IN"]["speak"])
+    expect(page.locator("#log .line").last).to_have_attribute("data-side", "angatlo")
+    assert web.bot.cases.load(phone.maker()).language == "hi-IN"
+    page.locator("#menu-open").click()
+    page.locator("#menu-more").click()
+    page.locator("#more .row:visible", has_text="Tamil").click()
+    expect(page.locator("#log .line-her .words").last).to_have_text(OTHER_LANGUAGES["ta-IN"])
+    expect(page.locator("#menu-open")).to_contain_text("Menu")  # the page has no Tamil words, so it turns to English
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_new_chat_asks_first_and_then_brings_her_first_screen_back(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator("#menu-open").click()
+    expect(page.locator("#new-chat-open")).to_be_hidden()  # there is no chat to leave yet
+    page.locator("#menu-close").click()
+    agree_and_send_her_label(phone, web)
+    maker, shown = phone.maker(), page.locator("#log .line").count()
+    page.locator("#menu-open").click()
+    page.locator("#new-chat-open").click()
+    expect(page.locator("#menu")).not_to_be_visible()
+    expect(page.locator("#new-chat")).to_be_visible()
+    page.locator("#new-chat-close").click()  # keep this chat
+    expect(page.locator("#log .line")).to_have_count(shown)
+    assert web.bot.cases.load(maker) is not None
+    page.locator("#text").fill("/new")  # typed by hand, it asks her first as well
+    page.locator("#send").click()
+    page.locator("#new-chat-yes").click()
+    expect(page.locator("#welcome")).to_be_visible()
+    expect(page.locator("#log .line, #outbox .line")).to_have_count(0)
+    expect(page.locator("#steps")).to_be_hidden()
+    assert web.bot.cases.load(maker) is None
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    expect(page.locator("#log .line-angatlo .words").first).not_to_contain_text(MARK)
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_message_that_never_went_does_not_keep_her_in_the_old_chat(served, edge):
+    web, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    page.route("**/chat/text", lambda route: route.abort(), times=1)
+    page.locator("#text").fill("200 g")
+    page.locator("#send").click()
+    expect(page.locator("#outbox .line.failed")).to_have_count(1)
+    page.locator("#menu-open").click()
+    page.locator("#new-chat-open").click()
+    page.locator("#new-chat-yes").click()
+    expect(page.locator("#welcome")).to_be_visible()
+    assert web.bot.cases.load(phone.maker()) is None
+    phone.close()  # the stopped request is an error on purpose
+
+
+# ---------- the small points of CodeRabbit's review of PR #16 ----------
+
+def test_at_phone_size_only_the_button_she_tapped_is_ticked_and_not_the_same_word_typed(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    type_and_send(page, "Yes")
+    questions = page.locator("#log .line-angatlo").filter(has=page.locator(".chip"))
+    expect(questions).to_have_count(2)  # only a tap agrees to start, so she is asked again
+    expect(questions.first.locator(".chip:not([disabled])")).to_have_count(0)
+    expect(page.locator("#log .chip.chosen")).to_have_count(0)  # she tapped nothing
+    tap(page, "Yes")
+    expect(page.locator("#tools")).to_be_visible()
+    expect(page.locator("#log .chip.chosen")).to_have_count(1)
+    expect(questions.last.locator(".chip.chosen")).to_have_text("Yes")
+    assert phone.close() == []
+
+
+def test_at_phone_size_a_first_read_that_fails_still_offers_her_the_languages(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.route("**/chat/lines*", lambda route: route.abort())
+    page.reload()
+    expect(page.locator("#status.offline")).to_be_visible()
+    expect(page.locator("#welcome")).to_be_visible()
+    page.unroute("**/chat/lines*")
+    page.locator('.language[data-language="en-IN"]').click()
+    angatlo_says(page, "Namaste! I am Angatlo")
+    phone.close()  # the stopped reads are errors on purpose
+
+
+def test_at_phone_size_she_can_write_while_her_chat_is_still_opening(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    held = []
+    page.route("**/chat/lines*", lambda route: held.append(route))  # the server has not answered yet
+    page.reload()
+    expect(page.locator("#loading")).to_be_visible()
+    expect(page.locator("#loading")).to_contain_text(WORDS[KANNADA]["loading"])
+    page.locator("#text").fill("my batch is 12")
+    page.locator("#send").click()
+    expect(page.locator("#outbox .line")).to_have_count(1)
+    held[-1].continue_()  # the one from before the reload was dropped with the page it came from
+    page.unroute("**/chat/lines*")
+    expect(page.locator("#log .line-her .words", has_text="my batch is 12")).to_be_visible()
+    assert phone.close() == []
+
+
+def test_at_phone_size_nothing_covers_the_button_that_brings_a_lost_chat_back(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.evaluate("() => sessionStorage.setItem('angatlo-reloaded', '1')")  # it has tried a reload already
+    page.locator("#help-open").click()
+    page.route("**/chat/lines*", lambda route: route.fulfill(status=401, json={"error": "no_cookie"}))
+    page.evaluate("() => window.dispatchEvent(new Event('online'))")  # the page reads her chat again
+    expect(page.locator("#cookie-retry")).to_be_focused()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    phone.close()
+
+
+def test_at_phone_size_the_photo_tips_come_back_when_her_first_photo_cannot_be_opened(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    agree(page)
+    expect(page.locator("#photo-tips")).to_be_visible()
+    page.locator("#gallery-input").set_input_files(files=[{"name": "label.jpg", "mimeType": "image/jpeg", "buffer": b"not a photo"}])
+    expect(page.locator("#log .line-her.dropped")).to_have_count(1)
+    expect(page.locator("#photo-tips")).to_be_visible()
+    phone.close()
+
+
+def test_at_phone_size_a_marathi_chat_is_marked_as_marathi_for_a_screen_reader(served, edge):
+    _, address = served
+    phone = Watched(edge, address, PHONE)
+    page = phone.page
+    page.locator("#more-open").click()
+    page.locator("#more [data-first]", has_text="Marathi").click()
+    expect(page.locator("#log .line-her .words")).to_have_text(OTHER_FIRST_MESSAGES["mr-IN"])
+    expect(page.locator("#log .line-her .words")).to_have_attribute("lang", "mr")  # Hindi has the same letters
+    expect(page.locator("#language-now")).to_have_text(OTHER_LANGUAGES["mr-IN"])
+    assert phone.close() == []
+
+
+@pytest.mark.parametrize("width, height", [(390, 480), (1280, 800)])
+def test_the_top_names_her_step_where_the_bar_below_cannot_and_the_name_stays_on_one_line(served, edge, width, height):
+    web, address = served
+    phone = Watched(edge, address, {"viewport": {"width": width, "height": height}})
+    page = phone.page
+    agree_and_send_her_label(phone, web)
+    expect(page.locator("#status .status-name")).to_be_in_viewport()
+    assert page.locator("#status .status-name").bounding_box()["width"] > 20  # shown, not only read aloud
+    assert page.locator(".bar-name strong").bounding_box()["height"] < 32  # on one line
+    assert phone.close() == []

@@ -115,7 +115,7 @@ button {
   transition: background-color .16s, border-color .16s, transform .16s var(--ease);
 }
 
-button:lang(kn), button:lang(te), button:lang(hi) { line-height: 1.45; }
+button:lang(kn), button:lang(te), button:lang(hi), button:lang(mr) { line-height: 1.45; }
 button:disabled { cursor: default; }
 button:active:not(:disabled) { transform: scale(.97); }
 button svg { flex: none; }
@@ -138,6 +138,7 @@ button svg { flex: none; }
 
 .bar {
   grid-area: bar;
+  container: bar / inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -157,6 +158,7 @@ button svg { flex: none; }
 .nav-link, .icon-only { min-width: var(--tap); padding: 6px 11px; color: var(--green); }
 .bar-button { padding: 6px 13px; border-color: var(--line); font-size: .94rem; }
 .bar-button svg { color: var(--green); }
+body:not([data-view="chat"]) :is(#language-open, #new-chat-open) { display: none; } /* there is no chat to change yet */
 
 .progress { grid-area: progress; background: var(--card); }
 
@@ -435,7 +437,6 @@ button svg { flex: none; }
 /* ---------- her message box ---------- */
 
 .dock { grid-area: dock; position: relative; border-top: 1px solid var(--line); background: var(--card); }
-[data-view="loading"] .dock { visibility: hidden; }
 .composer { width: min(100% - 2 * var(--inset), var(--thread)); margin: 0 auto; padding: 10px 0 max(12px, env(safe-area-inset-bottom)); }
 .surface { display: grid; gap: 8px; }
 .write { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
@@ -515,18 +516,30 @@ button svg { flex: none; }
 /* The top keeps its height: the step's name is on the bar below it, and a lost connection takes the place of the
    name. */
 @media (max-width: 560px) {
-  .nav-link span, .status-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .nav-link span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .bar-name:has(.offline) strong { display: none; }
+  [data-view="chat"] #help-open { display: none; } /* it is in the menu too, and her language takes its place */
+}
+
+/* beside the picture on a laptop her chat is as narrow as on a phone */
+@container bar (max-width: 640px) {
+  [data-view="chat"] #help-open { display: none; }
+}
+
+/* a short screen hides the names on the bar below, so there the name of her step stays up here */
+@media (max-width: 560px) and (min-height: 521px) {
+  .status-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 @media (max-width: 340px) {
-  #help-open { display: none; } /* it is in the menu too */
+  #help-open { display: none; }
 }
 
 @media (max-width: 374px) {
   :root { --inset: 10px; }
   .bar-logo { width: 36px; height: 36px; }
   .bar-name strong { font-size: 1.2rem; }
+  #status:not(.offline) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar-button { gap: 5px; padding-inline: 9px; }
   .step { font-size: .74rem; }
   .tool { flex-direction: column; gap: 2px; font-size: .84rem; }

@@ -73,7 +73,7 @@ from angatlo.runtime.sqlite_store import (
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
-from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, progress_of
+from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, language_of, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
@@ -177,13 +177,14 @@ def console_app(bot: Bot, settings: Settings, queue: KeyedWorker) -> FastAPI:
 
 def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
     """What the chat's routes need, in web mode: her chat, whether she has agreed to start, the photo re-save,
-    the step her case is on, and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None
+    the step her case is on and its language, and the names the chat may be reached at (ANGATLO_PUBLIC_HOST too, when set). None
     in WhatsApp mode."""
     if not isinstance(bot.messenger, WebChat):
         return None
     hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
     return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave,
-                        step=partial(progress_of, bot.cases), hosts=hosts, trust_forwarded=settings.trust_forwarded)
+                        step=partial(progress_of, bot.cases), language=partial(language_of, bot.cases), hosts=hosts,
+                        trust_forwarded=settings.trust_forwarded)
 
 
 def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHelper | None:

@@ -1,5 +1,5 @@
-/* What opens over the chat page (chat.js uses it): the menu, the guide, more languages, the example, the code for her
-   phone and a photo seen large; and the picture of her voice while it is recorded. All of it is on the page already:
+/* What opens over the chat page (chat.js uses it): the menu, the guide, the languages, a new chat, the example, the code
+   for her phone and a photo seen large; and the picture of her voice while it is recorded. All of it is on the page already:
    nothing here asks the server for anything or writes a line of her chat. */
 window.AngatloSheets = (word, wordInto) => {
   "use strict";
@@ -13,15 +13,28 @@ window.AngatloSheets = (word, wordInto) => {
 
   function connectSheet(prefix, sheet, prepare) {
     if (!sheet) return; // the QR code exists at a public address only
-    $(prefix + "-open").addEventListener("click", () => {
+    document.querySelectorAll(`button[aria-controls="${sheet.id}"]`).forEach((opener) => opener.addEventListener("click", () => {
+      const under = opener.closest("dialog");
+      if (under) under.close(); // one sheet at a time, so closing this one brings her back to her chat
       if (prepare) prepare();
       sheet.showModal();
       sheet.scrollTop = 0;
-    });
+    }));
     $(prefix + "-close").addEventListener("click", () => sheet.close());
     sheet.addEventListener("click", (event) => {
       if (event.target === sheet && outside(event, sheet)) sheet.close();
     });
+  }
+
+  // ---------- the languages ----------
+
+  function listLanguages() {
+    // in her chat she may change to any of them; her first screen has four itself, so there it lists the others
+    const chatting = document.body.dataset.view === "chat";
+    wordInto($("more-title"), chatting ? "change_language" : "more_title");
+    wordInto($("more-lead"), chatting ? "change_language_lead" : "more_languages_lead");
+    $("more").querySelectorAll(".row:not([data-first])").forEach((row) => { row.hidden = !chatting; });
+    $("more-new-chat").hidden = !chatting;
   }
 
   // ---------- the example: three pictures ----------
@@ -64,9 +77,14 @@ window.AngatloSheets = (word, wordInto) => {
     const frame = $("zoom-frame");
     frame.classList.toggle("enlarged", enlarge);
     $("zoom").setAttribute("aria-pressed", String(enlarge));
+    centrePicture();
+    if (enlarge) frame.focus({ preventScroll: true }); // arrow keys pan the enlarged photo
+  }
+
+  function centrePicture() {
+    const frame = $("zoom-frame");
     frame.scrollLeft = (frame.scrollWidth - frame.clientWidth) / 2;
     frame.scrollTop = (frame.scrollHeight - frame.clientHeight) / 2;
-    if (enlarge) frame.focus({ preventScroll: true }); // arrow keys pan the enlarged photo
   }
 
   function clearPicture() {
@@ -132,7 +150,8 @@ window.AngatloSheets = (word, wordInto) => {
     }
   }
 
-  connectSheet("more", $("more"));
+  connectSheet("more", $("more"), listLanguages);
+  connectSheet("new-chat", $("new-chat"));
   connectSheet("menu", $("menu"));
   connectSheet("help", $("guide"));
   connectSheet("scan", $("qr"));
@@ -143,7 +162,7 @@ window.AngatloSheets = (word, wordInto) => {
   $("rotate").addEventListener("click", () => {
     const frame = $("zoom-frame");
     frame.dataset.turn = String((Number(frame.dataset.turn) + 1) % 4);
-    zoomPicture(frame.classList.contains("enlarged"));
+    centrePicture(); // the focus stays on this button, so Enter turns it again
   });
   $("viewer-close").addEventListener("click", () => $("viewer").close());
   $("viewer").addEventListener("close", clearPicture);

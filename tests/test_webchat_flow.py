@@ -427,7 +427,10 @@ def test_a_wrong_language_is_changed_in_the_middle_of_her_chat_and_nothing_she_g
     start(phone)  # she tapped Kannada
     send_her_label(phone)
     phone.tap("A:q_category:pickle")
+    assert phone.lines()[-2]["tapped"] == ""  # Angatlo's
+    assert [line["tapped"] for line in phone.lines() if line["side"] == "her"][-1] == "A:q_category:pickle"
     before, asked_in_kannada = phone.case(), phone.angatlo_said()[-1]
+    assert phone.chat()["language"] == KANNADA
     phone.say("/language en-IN")
     after = phone.case()
     assert after.language == "en-IN"
@@ -436,6 +439,7 @@ def test_a_wrong_language_is_changed_in_the_middle_of_her_chat_and_nothing_she_g
     assert asked_in_kannada == MARK + phone.angatlo_said()[-1]  # the same question again, now in English
     phone.say("/language te-IN")
     assert (phone.case().language, phone.angatlo_said()[-1]) == ("te-IN", asked_in_kannada)
+    assert phone.chat()["language"] == "te-IN"
     assert json.loads(web.sarvam.asked("translate")[-1].content)["target_language_code"] == "te-IN"
 
 
@@ -458,6 +462,7 @@ def test_a_new_chat_removes_the_old_one_with_no_goodbye_and_the_next_message_sta
     [photo, _] = [line["file"] for line in phone.lines() if line["type"] == "image/jpeg"]
     phone.say("/new")
     assert (phone.chat()["first"], phone.lines(), phone.case()) == (None, [], None)
+    assert phone.chat()["language"] == ""
     assert phone.client.get(photo).status_code == 404
     assert SqliteAudit(web.database).rows(old.case_id) == []
     phone.say(FIRST_MESSAGES["en-IN"])

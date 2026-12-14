@@ -16,6 +16,12 @@ window.AngatloWords = (() => {
   const COUNTS = new RegExp("([^.,;:\u0964?!\n]{1,60})(:\\s{0,3})(\\d{1,4})([.,;\u0964]?\\s{0,3})".repeat(3));
   const COUNT_KINDS = ["fine", "missing", "unclear"];
 
+  let devanagari = "hi"; // Hindi and Marathi share their letters: her chat's language says which of them she reads
+
+  function chatIn(code) {
+    devanagari = code === "mr-IN" ? "mr" : "hi";
+  }
+
   function make(tag, className = "", text = null) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -31,7 +37,7 @@ window.AngatloWords = (() => {
       const count = (text.match(letters) || []).length;
       if (count > most) [found, most] = [language, count];
     }
-    return found;
+    return found === "hi" ? devanagari : found;
   }
 
   function write(words, text, counted) {
@@ -102,5 +108,5 @@ window.AngatloWords = (() => {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
-  return Object.freeze({ make, languageOf, write, minutes, openingGuide });
+  return Object.freeze({ make, chatIn, languageOf, write, minutes, openingGuide });
 })();

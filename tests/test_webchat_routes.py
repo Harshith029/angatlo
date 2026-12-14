@@ -182,6 +182,7 @@ def test_her_first_visit_gives_her_the_page_and_a_cookie_only_this_site_can_read
 def test_her_first_screen_asks_in_one_language_and_names_each_language_once_beside_its_english_name(chat):
     """The user, 14 Dec: a first screen that says the same thing in four scripts is noise to a reader of one."""
     page = Site(chat).client.get("/").text.split('<dialog id="menu"')[0]  # the menu changes the page's language later
+    page = re.sub(r'<button [^>]* hidden>.*?</button>', "", page, flags=re.DOTALL)  # the list she changes it from in her chat
     for language in ORDER:
         assert page.count(WORDS[language]["pick"]) == (1 if language == "en-IN" else 0)
     for language, name in {**NAMES, **OTHER_LANGUAGES}.items():

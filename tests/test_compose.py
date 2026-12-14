@@ -161,3 +161,15 @@ def test_a_changed_mark_inside_an_amount_is_a_changed_amount(english, translated
     """CodeRabbit on #16: digit runs alone let "1,000" become "1.000"."""
     assert not keeps_fixed(english, translated, strict=True)
     assert keeps_fixed(english, english, strict=True)
+
+
+def test_the_counts_of_a_label_check_keep_their_order_so_each_gets_its_own_colour():
+    """CodeRabbit on #16: the page colours the three counts by their order (chat-words.js), so a translation that
+    puts "Missing" first would show it with the green tick."""
+    say = Say("summary", {"total": "11", "fine": "8", "missing": "2", "unclear": "1"})
+
+    class PutsMissingFirst:
+        def translate(self, text: str, source: str, target: str) -> str:
+            return "11. Missing: 2. Fine: 8. Not clear: 1."
+
+    assert compose(say, "hi-IN", PutsMissingFirst()).body == compose(say, "en-IN", IdentityTranslator()).body

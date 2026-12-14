@@ -16,10 +16,11 @@ from angatlo.runtime.ports import OutgoingButton, ServiceError, Translator
 ENGLISH = "en-IN"
 DIGIT_RUN = re.compile(r"\d+")
 WHOLE_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")  # "1,000" and "1.000" differ: the marks are kept (CodeRabbit on #16)
-# Messages that carry her money, dates or FSSAI number: a translation of these must keep their numbers in order.
+# Messages that carry her money, dates or FSSAI number, and the counts of her label's check, which the chat page
+# colours by their order: a translation of these must keep their numbers in order.
 STRICT_MESSAGES = frozenset({"price_review", "price_review_courier", "price_below_floor", "price_above_mrp",
                              "listing_passes", "readback", "fssai_on_label", "dates_expired", "dates_in_future",
-                             "freshness", "submitted", "mrp_below_floor"})
+                             "freshness", "submitted", "mrp_below_floor", "summary"})
 COMMAND = re.compile(r"(?<![\w/])/[a-z]+")  # "/help", which she types as it is written
 
 

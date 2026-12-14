@@ -80,6 +80,7 @@ from angatlo.client_address import forwarded_client
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.intake import Admission, Admit, Budget, RateLimit, SlowBody, Taken, read_capped
 from angatlo.qr import qr_svg
+from angatlo.runtime.compose import ENGLISH
 from angatlo.runtime.engine import BEFORE_CONSENT
 from angatlo.runtime.ports import WEB_MAKER, CaseStore, Inbound, InboundKind, Media, OutgoingButton, ServiceError
 from angatlo.runtime.spend import (
@@ -173,6 +174,10 @@ def _not_started(maker_id: str) -> int:
     return progress.NOT_STARTED
 
 
+def _no_chat_yet(maker_id: str) -> str:
+    return ""
+
+
 @dataclass(frozen=True)
 class WebChatSetup:
     """What the routes need from the bot (app.web_chat_for builds it)."""
@@ -180,6 +185,7 @@ class WebChatSetup:
     agreed: Callable[[str], bool]  # whether she has agreed to start (has_agreed); called in a thread
     clean_photo: Callable[[bytes], bytes | None]  # photo_check.resave; called in a thread
     step: Callable[[str], int] = _not_started  # the step her case is on (progress_of); called in a thread
+    language: Callable[[str], str] = _no_chat_yet  # the language she is answered in (language_of); called in a thread
     hosts: tuple[str, ...] = DEFAULT_HOSTS  # the names the chat may be reached at; "*.name" for any under it
     limits: WebLimits = field(default_factory=WebLimits)
     clock: Callable[[], float] = time.monotonic
@@ -205,6 +211,12 @@ def has_agreed(cases: CaseStore, maker_id: str) -> bool:
 def progress_of(cases: CaseStore, maker_id: str) -> int:
     """The step her case is on, for the bar above her chat (agent/progress.py)."""
     return progress.step(cases.load(maker_id))
+
+
+def language_of(cases: CaseStore, maker_id: str) -> str:
+    """The language she is answered in, by Sarvam's code, for the top of her page; "" before her chat has begun."""
+    case = cases.load(maker_id)
+    return (case.language or ENGLISH) if case is not None else ""
 
 
 def photo_type(data: bytes) -> str:
@@ -372,8 +384,8 @@ class _Routes:
 
     async def lines(self, request: Request) -> Response:
         """Her lines after line `after`, her chat's first line (a new one means it was deleted), whether she has
-        agreed to start, which shows her the mic and the camera, and the step her case is on, for the bar above
-        her chat."""
+        agreed to start, which shows her the mic and the camera, and the step her case is on and the language she is
+        answered in, for the top of her page."""
         _not_from_another_site(request, opened_by_her=False)
         self._read(request)
         maker = _maker(request)
@@ -381,8 +393,9 @@ class _Routes:
         chat = await self._stored(self._chat.lines, maker, after)
         agreed = await self._stored(self._setup.agreed, maker)
         step = await self._stored(self._setup.step, maker)
+        language = await self._stored(self._setup.language, maker)
         return JSONResponse({"first": chat.first, "more": chat.more, "agreed": agreed, "step": step,
-                             "lines": [_shown(line) for line in chat.lines]})
+                             "language": language, "lines": [_shown(line) for line in chat.lines]})
 
     async def media(self, request: Request, media_id: str) -> Response:
         """One of her files, whole or in the byte range asked for; a 404 for any file not hers."""
@@ -772,10 +785,11 @@ def _after(value: str) -> int:
 # ---------- answering ----------
 
 def _shown(line: Line) -> dict[str, Any]:
-    """A line as her page reads it. Only Angatlo's choices are buttons there: the one her tap's line keeps is for the
-    bot, and on her page she could tap it again."""
+    """A line as her page reads it. Only Angatlo's choices are buttons there. Her tap's line has the id of the one she
+    tapped, so that her page ticks it: as a button she could tap it again."""
     choices = line.buttons if line.kind == BUTTONS else ()
-    return {"id": line.id, "side": line.side, "kind": line.kind, "text": line.text,
+    tapped = line.buttons[0].id if line.kind == TAP and line.buttons else ""
+    return {"id": line.id, "side": line.side, "kind": line.kind, "text": line.text, "tapped": tapped,
             "buttons": [{"id": button.id, "title": button.title} for button in choices],
             "file": f"/chat/media/{line.media_id}" if line.media_id else "", "type": line.mime_type,
             "at": line.written_at}
