@@ -309,3 +309,7 @@ def test_no_fssai_number_is_a_clear_answer_to_the_fssai_question(text):
 
 def test_digits_win_over_a_no_word_in_the_fssai_answer():
     assert parse("q_fssai", "no problem, it is 20123456789012") == "20123456789012"
+
+
+def test_a_mistyped_fssai_number_is_asked_again_not_taken_as_having_none():
+    assert parse("q_fssai", "FSSAI no 1234567890123") is None

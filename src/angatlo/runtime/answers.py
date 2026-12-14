@@ -235,6 +235,8 @@ def _quantity(clean: str) -> str | None:
 
 def _has_no_fssai(clean: str) -> bool:
     """She says she has no FSSAI number: a no word, or "do not have one", with no digits of a number in it."""
+    if re.search(r"\d", clean):  # a mistyped number ("FSSAI no 1234567890123") is asked again, not taken as "none"
+        return False
     if any(token in NO_WORDS for token in _tokens(clean)):
         return True
     return any(phrase in clean for phrase in NO_FSSAI_PHRASES)
