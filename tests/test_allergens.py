@@ -131,3 +131,51 @@ def test_names_that_only_look_like_an_allergen_are_not_flagged(ingredient):
 
 def test_a_contains_line_naming_nuts_declares_them():
     assert declared_groups("Contains: Milk, Nuts") == frozenset({"milk", NUTS})
+
+
+# ---------- BUG-10: allergens written in Indian scripts, and wording that claimed more than was found ----------
+
+# One everyday word per group in each script: (script, milk, egg, fish, crustaceans, nuts, gluten, soy). No native
+# speaker has checked them; the point is that a missing match is never read as "no allergen".
+INDIC_WORDS = [
+    ("hindi", "दूध", "अंडे", "मछली", "झींगा", "मूंगफली", "गेहूं", "सोया"),
+    ("marathi", "तूप", "अंडी", "मासे", "कोळंबी", "शेंगदाणे", "गहू", "सोयाबीन"),
+    ("bengali", "দুধ", "ডিম", "মাছ", "চিংড়ি", "চিনাবাদাম", "ময়দা", "সয়া"),
+    ("punjabi", "ਦੁੱਧ", "ਆਂਡਾ", "ਮੱਛੀ", "ਝੀਂਗਾ", "ਮੂੰਗਫਲੀ", "ਕਣਕ", "ਸੋਇਆ"),
+    ("gujarati", "દૂધ", "ઈંડું", "માછલી", "ઝીંગા", "મગફળી", "ઘઉં", "સોયા"),
+    ("odia", "ଦୁଧ", "ଅଣ୍ଡା", "ମାଛ", "ଚିଂଡ଼ି", "ଚିନାବାଦାମ", "ଗହମ", "ସୋୟା"),
+    ("tamil", "நெய்", "முட்டை", "மீன்", "இறால்", "வேர்க்கடலை", "கோதுமை", "சோயா"),
+    ("telugu", "పాలు", "గుడ్డు", "చేప", "రొయ్యలు", "వేరుశెనగ", "మైదా", "సోయా"),
+    ("kannada", "ಹಾಲು", "ಮೊಟ್ಟೆ", "ಮೀನು", "ಸೀಗಡಿ", "ಕಡಲೆಕಾಯಿ", "ಮೈದಾ", "ಸೋಯಾ"),
+    ("malayalam", "നെയ്യ്", "മുട്ട", "മീൻ", "ചെമ്മീൻ", "നിലക്കടല", "ഗോതമ്പ്", "സോയ"),
+]
+GROUP_ORDER = ("milk", "egg", "fish", "crustaceans", NUTS, GLUTEN, SOY)
+
+
+@pytest.mark.parametrize("row", INDIC_WORDS, ids=[row[0] for row in INDIC_WORDS])
+def test_an_allergen_written_in_an_indian_script_is_found_whatever_follows_it(row):
+    for group, word in zip(GROUP_ORDER, row[1:], strict=True):
+        assert detect_allergen_groups((word,)) == frozenset({group}), (row[0], word)
+        assert detect_allergen_groups((f"{word}లు, salt",)) >= frozenset({group})  # an ending after the word
+
+
+@pytest.mark.parametrize("ingredient", [
+    "चावल", "हल्दी", "नमक", "धनिया", "लाल मिर्च", "जीरा", "नारियल का दूध", "दूधी",  # Hindi
+    "পেঁয়াজ", "হলুদ", "লবণ", "নারকেল",  # Bengali
+    "పసుపు", "ఉప్పు", "కారం", "పాలకూర", "కొబ్బరి పాలు", "ధనియాలు",  # Telugu
+    "ಅರಿಶಿನ", "ಉಪ್ಪು", "ಅಕ್ಕಿ", "ತೆಂಗಿನ ಹಾಲು", "ಜೀರಿಗೆ",  # Kannada
+    "மஞ்சள்", "உப்பு", "அரிசி", "தேங்காய் பால்", "புளி",  # Tamil
+    "മഞ്ഞൾ", "ഉപ്പ്", "അരി", "തേങ്ങാപ്പാൽ",  # Malayalam
+    "હળદર", "મીઠું", "ચોખા", "ਹਲਦੀ", "ਲੂਣ", "ହଳଦୀ", "ଲୁଣ",  # Gujarati, Punjabi, Odia
+])
+def test_everyday_ingredients_in_an_indian_script_are_not_flagged(ingredient):
+    assert detect_allergen_groups((ingredient,)) == frozenset()
+
+
+@pytest.mark.parametrize(("ingredient", "groups"), [
+    ("Peanut butter", {NUTS}), ("Almond butter", {NUTS}), ("Cashew butter", {NUTS}),
+    ("Shea butter", set()), ("Oats", {GLUTEN}), ("Barley", {GLUTEN}), ("Crab", {"crustaceans"}),
+    ("Almond", {NUTS}),
+])
+def test_a_nut_butter_is_the_nut_and_not_milk(ingredient, groups):
+    assert detect_allergen_groups((ingredient,)) == frozenset(groups)

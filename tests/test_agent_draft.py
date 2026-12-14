@@ -6,7 +6,7 @@ import pytest
 from angatlo.agent.draft import contains_line, listing_facts, merge, product_of, quantity_only
 from angatlo.agent.state import Case, Fact, Source
 from angatlo.models import Additive, LabelReading, Product, Status
-from angatlo.rules.allergens import ALLERGEN_WORDS, declared_groups
+from angatlo.rules.allergens import ALLERGEN_WORDS, GLUTEN, declared_groups
 from angatlo.rules.label_rules import check_label
 
 PARTIAL = LabelReading(food_name_front="Sambar Podi", ingredients=("Coriander", "Red chilli", "Toor dal"),
@@ -172,3 +172,11 @@ def test_listing_facts_use_the_ondc_category_and_month_year():
     assert facts["mrp"] == "90"
     assert facts["price"] == "85"
     assert facts["additives"] == "NA"
+
+
+def test_the_contains_line_names_the_group_found_and_never_a_food_that_was_not_there():
+    """BUG-10: oats printed as "wheat (gluten)" and crab as "crustaceans (prawn)", claims no one had made."""
+    line = contains_line(frozenset({GLUTEN, "crustaceans"}))
+    assert "wheat" not in line and "prawn" not in line
+    assert "cereals containing gluten" in line and "crustaceans" in line
+    assert declared_groups(line) == frozenset({GLUTEN, "crustaceans"})
