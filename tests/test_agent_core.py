@@ -600,6 +600,16 @@ def test_a_label_whose_packing_date_she_did_not_give_keeps_no_batch():
     assert not any(isinstance(c, RecordBatch) for c in commands)
 
 
+def test_her_packing_date_beside_a_use_by_date_printed_on_her_pack_keeps_her_batch():
+    """Review, 14 Dec: with only the use-by date printed she gives the packing date, and her batch was not recorded."""
+    case, _ = _rendered()
+    case = replace(without_facts(case, ("shelf_life_days",)),
+                   reading=replace(case.reading, use_by_or_expiry="Use by: 31/03/2027"))
+    assert batch_of(case) == RecordBatch("SP-261203-1530", "2026-12-01", 120, case.label_hash or "")
+    month_only = replace(case, reading=replace(case.reading, use_by_or_expiry="Use by: 03/2027"))
+    assert batch_of(month_only) is None  # no day is invented
+
+
 @pytest.mark.parametrize("days", ["²", "3²"])
 def test_a_shelf_life_that_is_not_plain_digits_keeps_no_batch_instead_of_crashing(days):
     """Code review, 6 Dec: "²" passes str.isdigit(), but int() refuses it."""
@@ -613,6 +623,19 @@ def test_price_below_the_lowest_safe_price_warns_and_asks_again():
     case, commands = confirmed(case, "70")
     assert "price_below_floor" in said(commands)
     assert case.pending == "q_selling_price"
+
+
+@pytest.mark.parametrize("price", ["85", "150"])
+def test_an_mrp_below_the_lowest_safe_price_is_asked_again_instead_of_going_round_in_circles(price):
+    """14 Dec: at a cost of Rs 100 and an MRP of Rs 90, "choose a higher price" and "give Rs 90 or less" took turns,
+    and no price she could give was accepted."""
+    case, _ = _approved_label()
+    approved = case.label_hash
+    case, _ = confirmed(case, "100")
+    case, commands = confirmed(case, price)
+    assert said(commands)[-2:] == ["mrp_below_floor", "ask_mrp"] and case.pending == "q_mrp"
+    case, commands = confirmed(case, "150")
+    assert case.label_hash != approved and any(isinstance(c, RenderLabel) for c in commands)  # a new label to approve
 
 
 def test_a_selling_price_above_the_mrp_on_her_label_is_flagged_at_once():
@@ -651,16 +674,17 @@ def test_the_final_approval_shows_her_the_whole_listing():
     """BUG-14: she was asked to submit a listing she had not seen."""
     case, _ = _approved_label()
     case, _ = confirmed(case, "40")
-    case, commands = confirmed(case, "85")
+    case, commands = confirmed(case, "85.5")
     case, _ = run(case, ButtonIn(last_buttons(commands)[0]))
     case, _ = confirmed(case, "300000")
     case, _ = run(case, ButtonIn("A:q_other_states:no"))
     case, commands = run(case, ButtonIn("A:q_gst_registered:no"))
     case, commands = run(case, Validated())
     review = next(c for c in commands if c.__class__ is Say and c.message == "listing_passes")
-    assert {"name", "price", "mrp", "quantity", "fssai", "batch", "where"} <= set(review.params)
-    assert review.params["price"] == "85" and review.params["quantity"] == "200 g"
-    assert review.params["fssai"] == "20123456789012" and review.params["where"] == "your own state"
+    assert MESSAGES["listing_passes"].format(**review.params) == (  # read as she reads it
+        "Your listing passes ONDC's checks. Please read it once more: Sambar Podi, 200 g. MRP Rs 90.00, your price "
+        "Rs 85.50. FSSAI number 20123456789012. Batch number SP-261203-1530. It can reach buyers in your own state. "
+        "Shall I submit it as a test listing? It will not go live on ONDC yet.")
 
 
 @pytest.mark.parametrize("other_states, expected", [("no", "state"), ("yes", "india")])
@@ -948,11 +972,11 @@ def test_a_word_before_any_photo_gets_the_reminder():
     assert said(commands) == ["ask_photos"]
 
 
-def _where(address, sales="2500000"):
+def _where(address, sales="2500000", registered="no"):
     from angatlo.agent.planner import _where_to_sell
     case = with_fact(with_fact(with_fact(with_fact(read_and_categorised(), "annual_sales", sales, Source.MAKER),
                                          "sells_other_states", "no", Source.MAKER),
-                               "gst_registered", "no", Source.MAKER),
+                               "gst_registered", registered, Source.MAKER),
                      "maker_address", address, Source.MAKER)
     return _where_to_sell(case)
 
@@ -962,9 +986,26 @@ def test_her_state_is_read_from_her_address_and_a_lower_limit_state_needs_regist
     assert [s.message for s in said_now] == ["radius_over_threshold"]
 
 
-def test_an_address_with_no_state_in_it_gets_a_note_about_the_lower_limit_states():
-    _, said_now = _where("7 Main Road, Hyderabad 500001")
-    assert [s.message for s in said_now] == ["radius_pan_enrolment", "gst_state_unknown"]
+@pytest.mark.parametrize("sales, message", [("1000000", "radius_pan_enrolment"), ("1200000", "radius_over_threshold")])
+def test_a_state_with_the_rs_10_lakh_limit_is_held_to_it(sales, message):
+    _, said_now = _where("12 Circular Road, Dimapur, Nagaland 797112", sales)
+    assert [s.message for s in said_now] == [message]
+
+
+@pytest.mark.parametrize("sales, unsure", [("1000000", []), ("1200000", ["gst_state_unknown"]),
+                                           ("2500000", ["gst_state_unknown"]), ("4000000", ["gst_state_unknown"])])
+def test_an_address_with_no_state_in_it_gets_a_note_about_the_lower_limit_states(sales, unsure):
+    """The note starts at the lowest limit, Rs 10 lakh, not at Rs 20 lakh."""
+    _, said_now = _where("7 Main Road, Hyderabad 500001", sales)
+    assert [s.message for s in said_now] == ["radius_pan_enrolment", *unsure]
+
+
+@pytest.mark.parametrize("sales, registered, message", [
+    ("2500000", "yes", "radius_registered_state"), ("5000000", "no", "radius_over_threshold")])
+def test_a_maker_whose_answer_a_lower_limit_cannot_change_gets_no_note_about_it(sales, registered, message):
+    """She has GST registration, or needs it in every State."""
+    _, said_now = _where("7 Main Road, Hyderabad 500001", sales, registered)
+    assert [s.message for s in said_now] == [message]
 
 
 def test_a_state_with_the_usual_limit_gets_no_note():

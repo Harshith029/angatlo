@@ -41,7 +41,7 @@ from angatlo.costing import CostInputs, CostSheet, cost_sheet
 from angatlo.models import Finding, LabelReading, Product, Status
 from angatlo.areas import state_named
 from angatlo.registration import (
-    LOWER_GST_GOODS_THRESHOLD_RUPEES,
+    LOWEST_GST_GOODS_THRESHOLD_RUPEES,
     FssaiTier,
     GstRoute,
     fssai_tier,
@@ -309,11 +309,14 @@ def _price_step(case: Case, policy: Policy) -> StepResult | None:
             return ask(without_facts(case, (QUESTIONS[question_id].field,)), question_id, policy)
     sheet = _sheet(case, policy)
     price = to_decimal(case.fact("selling_price")) or Decimal("0")
+    mrp = to_decimal(mrp_of(case))
+    if sheet is not None and mrp is not None and sheet.floor_price > mrp:  # no price is both safe and allowed
+        warn = Say("mrp_below_floor", MappingProxyType({"floor": money(sheet.floor_price), "mrp": money(mrp)}))
+        return ask(without_facts(case, ("selling_price", "mrp")), "q_mrp", policy, (warn,))
     if sheet is None or sheet.below_cost:
         floor = money(sheet.floor_price) if sheet else "?"
         warn = Say("price_below_floor", MappingProxyType({"price": money(price), "floor": floor}))
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
-    mrp = to_decimal(mrp_of(case))
     if mrp is not None and price > mrp:  # a seller app refuses it, and she may not sell above her MRP (BUG-17)
         warn = Say("price_above_mrp", MappingProxyType({"price": money(price), "mrp": money(mrp)}))
         return ask(without_facts(case, ("selling_price",)), "q_selling_price", policy, (warn,))
@@ -353,16 +356,18 @@ def _where_to_sell(case: Case) -> tuple[Case, tuple[Command, ...]] | StepResult:
         return case, ()
     said = "radius_registered_state" if gst.route == GstRoute.REGISTERED and not wants_other_states \
         else f"radius_{gst.code.value}"
-    # Her State is not on her address, and her sales are in the band where a lower State limit could matter (BUG-13).
-    unsure = (Say("gst_state_unknown"),) if state is None and sales > LOWER_GST_GOODS_THRESHOLD_RUPEES else ()
+    # Her State is not on her address, and the lower limit of some States could change what she was just told (BUG-13).
+    unsure = (Say("gst_state_unknown"),) if (state is None and gst.route == GstRoute.ENROL_WITH_PAN
+                                             and sales > LOWEST_GST_GOODS_THRESHOLD_RUPEES) else ()
     return with_fact(case, "radius", radius, Source.ANGATLO), (Say(said), *unsure)
 
 
 def _listing_summary(case: Case) -> Mapping[str, str]:
     """What she approves at the last step, in her words: the listing she is about to submit (BUG-14)."""
     facts = listing_facts(case)
+    mrp, price = (money(to_decimal(facts[name]) or Decimal("0")) for name in ("mrp", "price"))  # as in her price review
     return MappingProxyType({
-        "name": facts["common_name"], "quantity": facts["net_quantity"], "mrp": facts["mrp"], "price": facts["price"],
+        "name": facts["common_name"], "quantity": facts["net_quantity"], "mrp": mrp, "price": price,
         "fssai": facts["fssai_number"], "batch": facts["batch"] or "not given",
         "where": "all of India" if facts["radius"] == "india" else "your own state"})
 
@@ -398,21 +403,15 @@ def _after_label(case: Case, policy: Policy) -> StepResult:
 # ---------- her batch ----------
 
 def batch_of(case: Case) -> RecordBatch | None:
-    """Her batch as her label prints it, with the packing date and shelf life she gave; None until all three are
-    known. Dates printed on her own pack are kept as printed and never parsed, so they give none."""
+    """Her batch as her label prints it: its number, its packing date and the days until its use-by date, each from her
+    answers or from her own pack. None until all are there: of a date that names only a month, no day is invented
+    (BUG-06)."""
     merged = merge(case)
-    batch = merged.batch.strip()
-    days = case.fact("shelf_life_days") or ""
-    try:
-        packed = date.fromisoformat(case.fact("packing_date") or "")
-    except ValueError:
-        printed, use_by = exact_printed_date(merged.mfg_or_pack_date), exact_printed_date(merged.use_by_or_expiry)
-        if printed is None or use_by is None:  # only a month is printed: no day is invented (BUG-06)
-            return None
-        packed, days = printed, str((use_by - printed).days)
-    if not batch or not days.isdecimal() or int(days) < 1:
+    batch, packed = merged.batch.strip(), exact_printed_date(merged.mfg_or_pack_date)
+    use_by = exact_printed_date(merged.use_by_or_expiry)
+    if not batch or packed is None or use_by is None or use_by <= packed:
         return None
-    return RecordBatch(batch, packed.isoformat(), int(days), case.label_hash or "")
+    return RecordBatch(batch, packed.isoformat(), (use_by - packed).days, case.label_hash or "")
 
 
 def dates_problem(case: Case, today: date) -> Say | None:

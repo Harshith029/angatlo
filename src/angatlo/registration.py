@@ -10,6 +10,7 @@ inside one state after enrolling with a PAN (Notification 34/2023-Central Tax).
 """
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 
 from angatlo.areas import state_key
 
@@ -18,20 +19,24 @@ DAILY_OUTPUT_CHECK_KG = 100  # petty-manufacturer limit in the 2011 rules; confi
 # Rs 40 lakh in most states, lower in a few. Her state is not known when this is worked out (a helper fills in her
 # shop later) and nothing checks it then, so a maker under Rs 40 lakh but over a lower limit is told the PAN route.
 GST_GOODS_THRESHOLD_RUPEES = 4_000_000
-# Rs 20 lakh for goods in these ten States and Union territories (BUG-13). Read in CBIC's "GST: An Update" of April
-# 2019 (cbic-gst.gov.in/pdf/01042019_GST-Concept-Status.pdf and the May 2019 issue), which gives the list for 1 April
-# 2019. The text of Notification 10/2019-Central Tax itself could not be read (its PDF has no text layer), so the
-# list is not checked against it: a helper confirms her State's limit, and a State not named here keeps Rs 40 lakh.
-LOWER_LIMIT_STATES = ("Arunachal Pradesh", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Puducherry", "Sikkim",
-                      "Telangana", "Tripura", "Uttarakhand")
-LOWER_GST_GOODS_THRESHOLD_RUPEES = 2_000_000
-_LOWER_KEYS = frozenset(state_key(name) for name in LOWER_LIMIT_STATES)
+# Ten States and Union territories are left out of the Rs 40 lakh limit (Notification 10/2019-Central Tax, read in a
+# published copy and in CBIC's "GST: An Update" of April 2019: cbic-gst.gov.in/pdf/01042019_GST-Concept-Status.pdf). They
+# keep the limits of the CGST Act, section 22(1): Rs 10 lakh in the four "special category States" of its Explanation
+# (iii), as changed from 1 February 2019, and Rs 20 lakh in the other six. CBIC's own page of section 22 did not open on
+# 14 Dec, so its text was read in a search result; the GST Council's 31st meeting agenda (gstcouncil.gov.in/node/4678)
+# names the same four. A helper confirms her State's limit.
+RS_10_LAKH_STATES = ("Manipur", "Mizoram", "Nagaland", "Tripura")
+RS_20_LAKH_STATES = ("Arunachal Pradesh", "Meghalaya", "Puducherry", "Sikkim", "Telangana", "Uttarakhand")
+LOWEST_GST_GOODS_THRESHOLD_RUPEES = 1_000_000
+_LOWER_LIMITS = MappingProxyType({
+    **{state_key(name): LOWEST_GST_GOODS_THRESHOLD_RUPEES for name in RS_10_LAKH_STATES},
+    **{state_key(name): 2_000_000 for name in RS_20_LAKH_STATES}})
 
 
 def gst_goods_threshold(state: str | None) -> int:
     """The yearly sales above which a seller of goods in this State needs GST registration. A State not known keeps
     the usual Rs 40 lakh: the caller says so to her."""
-    return LOWER_GST_GOODS_THRESHOLD_RUPEES if state and state_key(state) in _LOWER_KEYS else GST_GOODS_THRESHOLD_RUPEES
+    return _LOWER_LIMITS.get(state_key(state or ""), GST_GOODS_THRESHOLD_RUPEES)
 
 
 class FssaiTier(str, Enum):
