@@ -6,6 +6,7 @@ catalogue a seller app would publish; validate_on_search mirrors the official va
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -61,7 +62,13 @@ def search_for(template: SearchRequest, profile: SellerProfile) -> SearchRequest
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    """The name as an id. Letters this id cannot hold (an Indian script) are lost, so a name with any gets a short
+    hash of the whole name: two products never share an id for losing their words (BUG-15). An English name keeps
+    its plain id."""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if text.isascii():
+        return slug
+    return f"{slug}-{hashlib.sha256(text.strip().encode()).hexdigest()[:6]}".strip("-")
 
 
 def _field(listing: Mapping[str, str], name: str) -> str:
