@@ -2,15 +2,17 @@
 
 Run it in the running image: docker cp this file in, then `python -I container_check.py`. It uses the browser channel
 the container is set to (ANGATLO_BROWSER_CHANNEL), draws her A6 label as a PNG and the A4 sheet as a PDF, and checks
-that both are real files. No Sarvam call, no network. Exit code 0 only when both were drawn.
+that both are real files. It draws twice and prints the seconds of each, because the free plan gives a tenth of a CPU.
+No Sarvam call, no network. Exit code 0 only when both were drawn in the time the bot waits.
 """
 from __future__ import annotations
 
 import os
 import struct
 import sys
+import time
 
-from angatlo.adapters.render import EdgeLabelDrawer
+from angatlo.adapters.render import WAIT_SECONDS, EdgeLabelDrawer
 from angatlo.label_template import label_html, sheet_html
 from angatlo.models import LabelReading, Product
 
@@ -30,9 +32,15 @@ HASH = "0" * 64
 
 def main() -> int:
     channel = os.environ.get("ANGATLO_BROWSER_CHANNEL", "chromium")
-    drawer = EdgeLabelDrawer(channel=channel, wait_seconds=120)
+    drawer = EdgeLabelDrawer(channel=channel, wait_seconds=600)  # longer than the bot waits, to learn the real time
+    slowest = 0.0
     try:
-        png, pdf = drawer.draw(label_html(READING, PRODUCT, HASH, False), sheet_html(READING, PRODUCT, HASH, False))
+        for turn in ("first, with the browser's start", "second"):
+            started = time.monotonic()
+            png, pdf = drawer.draw(label_html(READING, PRODUCT, HASH, False), sheet_html(READING, PRODUCT, HASH, False))
+            took = time.monotonic() - started
+            slowest = max(slowest, took)
+            print(f"label {turn}: {took:.1f} s (the bot waits {WAIT_SECONDS:.0f} s)", flush=True)
     finally:
         drawer.close()
     if png[:8] != b"\x89PNG\r\n\x1a\n" or not pdf.startswith(b"%PDF-"):
@@ -40,7 +48,7 @@ def main() -> int:
         return 1
     width, height = struct.unpack(">II", png[16:24])
     print(f"label drawn with channel {channel}: PNG {width}x{height} ({len(png)} bytes), PDF {len(pdf)} bytes")
-    return 0 if width > 500 and height > 500 and len(pdf) > 5000 else 1
+    return 0 if width > 500 and height > 500 and len(pdf) > 5000 and slowest < WAIT_SECONDS else 1
 
 
 if __name__ == "__main__":

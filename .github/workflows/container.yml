@@ -1,8 +1,9 @@
 name: Container
 
 # Proves the Docker image works as Render's free plan will run it (ADR 0005): built here, never on the laptop; run with
-# 512 MB of memory and no swap, a made-up Sarvam key and no outside call; the chat page loads, one real label is drawn
-# with the headless shell, the helper console cannot be reached from outside, and the memory used is printed.
+# 512 MB of memory, no swap and a tenth of a CPU, a made-up Sarvam key and no outside call; the chat page loads, a real
+# label is drawn with the headless shell while the health check goes on, the helper console cannot be reached from
+# outside, and the seconds and the memory are printed.
 
 on:
   push:
@@ -35,9 +36,9 @@ jobs:
           echo "Image size: $((size / 1024 / 1024)) MB"
           echo "- Image size: $((size / 1024 / 1024)) MB" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run it with 512 MB and no swap
+      - name: Run it with 512 MB, no swap and a tenth of a CPU
         run: |
-          docker run --detach --name angatlo --memory=512m --memory-swap=512m \
+          docker run --detach --name angatlo --memory=512m --memory-swap=512m --cpus=0.1 \
             --env SARVAM_API_KEY=ci-not-a-real-key --env PORT=10000 --env ANGATLO_DEMO_HELPER=on \
             --env ANGATLO_TRUST_FORWARDED=on --env SARVAM_DAILY_RUPEES=100 \
             --env RENDER_EXTERNAL_HOSTNAME=angatlo.onrender.com \
@@ -45,9 +46,11 @@ jobs:
 
       - name: Wait for /health
         run: |
-          for second in $(seq 1 90); do
-            if curl --silent --fail --max-time 3 http://127.0.0.1:10000/health | grep -q '"ok"'; then
-              echo "/health answered after about ${second}s"; exit 0
+          started=$(date +%s)
+          while [ $(($(date +%s) - started)) -lt 300 ]; do
+            if curl --silent --fail --max-time 5 http://127.0.0.1:10000/health | grep -q '"ok"'; then
+              echo "- /health answered $(($(date +%s) - started)) s after the start" | tee --append "$GITHUB_STEP_SUMMARY"
+              exit 0
             fi
             sleep 1
           done
@@ -56,9 +59,10 @@ jobs:
 
       - name: The chat page loads, for Render's name only
         run: |
-          page=$(curl --silent --fail --max-time 10 --dump-header headers.txt --header 'Host: angatlo.onrender.com' \
-            http://127.0.0.1:10000/)
-          echo "$page" | grep -qi 'angatlo' || { echo "the page does not name Angatlo"; exit 1; }
+          took=$(curl --silent --fail --max-time 60 --dump-header headers.txt --header 'Host: angatlo.onrender.com' \
+            --output page.html --write-out '%{time_total}' http://127.0.0.1:10000/)
+          echo "- Chat page: ${took} s" | tee --append "$GITHUB_STEP_SUMMARY"
+          grep -qi 'angatlo' page.html || { echo "the page does not name Angatlo"; exit 1; }
           grep -qi '^content-security-policy:' headers.txt || { echo "no security headers"; exit 1; }
           stranger=$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: rebound.example' http://127.0.0.1:10000/)
           [ "$stranger" = "400" ] || { echo "a stranger's name got $stranger, not 400"; exit 1; }
@@ -75,11 +79,21 @@ jobs:
           fi
           echo "- Helper console (port 8001) refused from outside; the chat answers on the container's address" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Draw one real label (PNG and PDF) with the headless shell
+      - name: Draw one real label (PNG and PDF) with the headless shell, while the health check goes on
         run: |
           docker cp tools/container_check.py angatlo:/tmp/container_check.py
-          docker exec angatlo python -I /tmp/container_check.py | tee label.txt
-          echo "- $(cat label.txt)" >> "$GITHUB_STEP_SUMMARY"
+          # Render's own check wants an answer within 5 seconds, and restarts the service after a minute without one
+          while [ ! -f drawn.txt ]; do
+            curl --silent --max-time 5 --output /dev/null --write-out '%{time_total} %{http_code}\n' http://127.0.0.1:10000/health || true
+            sleep 2
+          done > health.txt &
+          drawn=0
+          docker exec angatlo python -I /tmp/container_check.py > label.txt 2>&1 || drawn=$?
+          touch drawn.txt; wait
+          cat label.txt
+          sed 's/^/- /' label.txt >> "$GITHUB_STEP_SUMMARY"
+          echo "- /health while drawing: $(wc -l < health.txt) asked, $(grep -vc ' 200$' health.txt || true) without an answer in 5 s, slowest $(sort -n health.txt | tail -1 | cut -d' ' -f1) s" | tee --append "$GITHUB_STEP_SUMMARY"
+          exit $drawn
 
       - name: Memory used, and still running
         run: |
