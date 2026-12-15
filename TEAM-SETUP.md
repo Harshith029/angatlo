@@ -84,6 +84,7 @@ Good to know:
 - If the bot stops, start it again: it carries on where each maker was.
 - **The helper console** is at http://127.0.0.1:8001 on this laptop, never through the tunnel. It lists what waits for a person, such as the FSSAI check. Open a task, do what it says, and save it: her case moves on and she gets the next message.
 - Sarvam spending stops at ₹25 a day (`SARVAM_DAILY_RUPEES` in `.env`). Past that, replies are English text only, and label photos go to a café helper.
+- Each case may also spend at most ₹25 in all (`SARVAM_CASE_RUPEES`), however long she chats or however often she changes language. Past that, the same happens for her case only. Messages the bot has already kept still go out in her language. She is told why her photos went to a helper, and a voice note gets "please type it instead".
 - **Her shop profile.** Every task page links to "Her shop profile": her shop as buyers on ONDC will see it. Fill it in once: the shop name, address and PIN code, her city's STD code, her location pin (latitude,longitude from the map), the shop phone and email, the days and hours she takes orders, one https link to a photo of her product, customer care, and the barcode number if her pack has one. Type her state's full name, or its two-letter code such as AP: the console saves it as India Post spells it, and refuses a PIN code that India Post lists only in another state. The console checks it with ONDC's own rules, then shows whether her listing passes the check. Every shop is listed through Angatlo's **test** seller app, so nothing goes live on ONDC.
 - **Where her listing reaches.** Without GST registration she may sell only inside her own state, so her listing covers just her state's PIN codes, taken from India Post's PIN code directory (`src/angatlo/india_post/`). With GST registration it covers all of India. India Post updates the directory monthly: to refresh it, put a data.gov.in API key in `.env` as `DATA_GOV_IN_API_KEY` (data.gov.in > My Account > Generate API key), then run `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.cli.pincodes --api` from the `angatlo` folder, and update the counts in `src/angatlo/india_post/README.md`.
 - **If she presses Change on her label.** A "Correct her label" task opens with her label's name, ingredients, allergen line, and maker name and address, as they are now. Call her, change only what she says is wrong, and save. Empty the allergen line only if her label needs none. The bot draws her label again and asks her to approve it.
@@ -105,7 +106,7 @@ Meta restricted the Angatlo WhatsApp business on 2 December, so makers now chat 
    - hearing a voice note;
    - reading a test label.
 
-   It costs about ₹2.40, counted in the day's cap. Fix anything that fails before makers arrive.
+   It costs about ₹1.41, counted in the day's cap. Fix anything that fails before makers arrive.
 4. Start the bot in PowerShell, from the `angatlo` folder: `$env:PYTHONPATH = "src"; py -3.11 -m angatlo.app`. If another program already uses port 8000 on this laptop (another project's Docker can), first run `$env:ANGATLO_PORT = "8010"`.
 5. In a second PowerShell window, open the tunnel to the same port: `cloudflared tunnel --url http://127.0.0.1:8000` (or 8010). Keep this window open: closing it ends every maker's link.
 6. Send makers the `https://….trycloudflare.com` address it prints. Or open that address on this laptop: the page then shows **Scan to open on your phone** with a QR code on the right, and a maker scans it with her phone's camera. The code needs a wide window: if it does not show, press F11 for full screen. On this laptop the page is also at http://127.0.0.1:8000 (or 8010), but without the QR code, because a phone cannot open that address.
@@ -130,7 +131,7 @@ Good to know:
   - 120 messages and 600 page reads a minute;
   - 20 new chats an hour;
   - 100 MB of uploads an hour, and 300 MB a day;
-  - about ₹100 of Sarvam work an hour, which is about five full cases. Each message is counted at an estimate of what it may cost before the bot takes it.
+  - about ₹100 of Sarvam work an hour, which is about five full cases (`ANGATLO_ADDRESS_RUPEES_PER_HOUR`). Each message is counted at an estimate of what it may cost before the bot takes it.
 
   Past a limit, she sees "Too many messages at once. Please wait a minute." Each maker may upload 200 files and 50 MB in all: photos up to 5 MB each, and voice notes up to 2 MB each. Uploads stop when all web chat files together reach 2 GB; the console's top bar shows the total. The bot also serves at most 100 connections at once, for everyone together. Past that, her page says the message was not sent and offers to send it again. If makers keep seeing that while few are testing, someone may be flooding the link: close the tunnel and start a new one.
 
@@ -152,6 +153,8 @@ The same web chat can run in a container on Render, for the judges (README "Depl
 | `ANGATLO_TRUST_FORWARDED` | `on`: her address for the limits comes from Render's `X-Forwarded-For` | `off` | `on` |
 | `PORT`, `RENDER_EXTERNAL_HOSTNAME` | Render's own; used when `ANGATLO_PORT` and `ANGATLO_PUBLIC_HOST` are empty | not set | set by Render |
 | `SARVAM_DAILY_RUPEES` | the day's Sarvam cap; on Render a restart starts the count again | `25` | `50` |
+| `SARVAM_CASE_RUPEES` | what one case may spend on Sarvam in all; on Render a restart forgets it, with her chat | `25` | `25` |
+| `ANGATLO_ADDRESS_RUPEES_PER_HOUR` | what one address's messages may cost in an hour, at an estimate | `100` | `100` |
 
 The Sarvam key is pasted into Render's page by the user, never into a file.
 

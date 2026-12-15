@@ -8,7 +8,6 @@ import httpx
 import pytest
 from test_label_reader import SAMBAR_REPLY
 
-from angatlo.adapters.label_reader_sarvam import ATTEMPTS
 from angatlo.cli.smoke import FSSAI_NUMBER, TO_SPEAK, TO_TRANSLATE, drawn_label, main, misread
 from angatlo.models import LabelReading
 from angatlo.runtime.spend import (
@@ -102,7 +101,7 @@ def test_each_paid_service_is_called_once_and_charged_to_the_bots_own_ledger(tmp
     assert len(sarvam.asked("extract")) == 1
     paise = (math.ceil(len(TO_TRANSLATE) * TRANSLATE_PAISE_PER_1000_CHARACTERS / 1000)
              + math.ceil(len(TO_SPEAK) * TTS_PAISE_PER_1000_CHARACTERS / 1000)
-             + STT_PAISE_PER_CALL + DOC_AI_PAISE_PER_PAGE * ATTEMPTS)
+             + STT_PAISE_PER_CALL + DOC_AI_PAISE_PER_PAGE)  # one job read it: a second is charged only if sent
     assert spent_today(tmp_path) == paise
     assert f"this test: Rs {paise / 100:.2f}" in out and "All 4 checks passed" in out
     assert "an mp3" in out and "heard as Telugu: 'Check my food label.'" in out

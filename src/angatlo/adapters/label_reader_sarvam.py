@@ -132,8 +132,12 @@ class SarvamLabelReader:
     """The LabelReader port. Safe to share between threads; it holds no state between reads of its own."""
 
     def __init__(self, config: SarvamReaderConfig, http: httpx.Client | None = None, sleep: Sleep = time.sleep,
-                 clock: Callable[[], float] = time.monotonic, retired: RetiredKeys = RETIRED) -> None:
+                 clock: Callable[[], float] = time.monotonic, retired: RetiredKeys = RETIRED,
+                 before_job: Callable[[int], None] = lambda pages: None) -> None:
+        """`before_job` is called with the number of pages just before each job is sent: the spend guard charges
+        the job there (runtime/spend.ReadCharge), or refuses it, and then no job is sent."""
         self._config = config
+        self._before_job = before_job
         self._owns_http = http is None
         self._http = http or httpx.Client()
         self._sleep = sleep
@@ -156,6 +160,7 @@ class SarvamLabelReader:
         pages = zip_pages(photos)
         for attempt in range(1, ATTEMPTS + 1):
             key = self._key(pages, attempt)
+            self._before_job(len(photos))
             found = self._finished_job(self._submit(pages, key), key)
             reply = {"result": found.get("result"), "annotations": found.get("annotations")}
             try:

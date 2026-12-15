@@ -30,6 +30,9 @@ from angatlo.models import LabelReading
 from angatlo.runtime.fakes import FakeWorld
 from angatlo.runtime.listing import InHouseListingChecker, SellerProfile, catalogue_item, on_search_for
 from angatlo.runtime.ports import (
+    CASE_LIMIT,
+    DAY_LIMIT,
+    BudgetReached,
     ConflictError,
     Inbound,
     InboundKind,
@@ -726,3 +729,53 @@ def test_each_turn_logs_where_her_case_moved_by_names_only(caplog):
     [line] = [record for record in caplog.records if record.getMessage() == "case moved"]
     assert (line.event, line.stage) == ("TextIn", "consent")
     assert "98765" not in caplog.text
+
+
+def test_every_paid_call_of_a_turn_is_made_for_her_case(monkeypatch):
+    """The spend guard counts each paid call against her case's own limit (runtime/spend.py), so every way a turn
+    starts (her message, a timer, a helper, a message given up on) opens her case around the calls it makes."""
+    world = make_world()
+    seen: list[tuple[str, str]] = []
+    for service, name in ((world.stt, "transcribe"), (world.tts, "speak"), (world.translator, "translate"),
+                          (world.reader, "read")):
+        def spy(*args, _real=getattr(service, name), _name=name, **kwargs):
+            seen.append((_name, world.spending.current))
+            return _real(*args, **kwargs)
+        monkeypatch.setattr(service, name, spy)
+    phone = run_demo(world)  # her Telugu voice notes: heard, and answered in Telugu, in voice too
+    world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
+    world.runtime.give_up(Inbound(message_id="wamid.lost", maker_id=MAKER, kind=InboundKind.TEXT, text="hi"))
+    case_id = world.case(MAKER).case_id
+    assert {name for name, _ in seen} == {"transcribe", "speak", "translate", "read"}
+    assert {case for _, case in seen} == {case_id}
+    assert world.spending.entered == [case_id] * (phone.sent + 3)  # her messages, the timer, the helper, the lost one
+    assert world.spending.current == ""
+
+
+def test_a_voice_note_a_spending_limit_refused_asks_her_to_type_instead(monkeypatch):
+    def refused(audio: Media) -> Transcript:
+        raise BudgetReached("sarvam_stt", CASE_LIMIT)
+
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    monkeypatch.setattr(world.stt, "transcribe", refused)
+    phone.voice("v1", english="my FSSAI number")
+    assert world.audit.said(world.case(MAKER).case_id)[-1] == "voice_paused"  # not "say it again slowly"
+
+
+@pytest.mark.parametrize("limit", [DAY_LIMIT, CASE_LIMIT])
+def test_a_read_a_spending_limit_refused_goes_to_a_helper_at_once_and_she_hears_why(limit):
+    world = make_world()
+    world.reader.will_return(BudgetReached("sarvam_doc_ai", limit), SAMBAR)
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    phone.photo("p2")
+    world.runtime.fire_timer(MAKER, "photos_settled")
+    case = world.case(MAKER)
+    assert case.stage == Stage.WAITING and world.reader.calls == [("p2",)]  # never read again only to be refused
+    assert [(kind, detail) for _, kind, detail in world.handoffs.opened] == [
+        ("unreadable_label", {"photos": "1", "budget": limit})]
+    assert world.audit.said(case.case_id)[-2:] == ["ai_budget_used", "helper_takes_over"]

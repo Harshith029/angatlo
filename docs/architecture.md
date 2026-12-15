@@ -207,7 +207,7 @@ Ports are synchronous Python `Protocol`s. Worker threads carry them out. Each po
 
 Every AI provider sits behind a port. So another provider, such as Lyzr if its credits arrive, can plug in without touching the core.
 
-Two wrappers sit on the translation and voice ports. `runtime/phrases.py` keeps fixed messages: a message with none of her details in it is translated and spoken once per language, then kept, so later chats in that language get it free. And the spend guard (`runtime/spend.py`) checks Sarvam's own limits, then charges each call to the day's cap before it is made.
+Two wrappers sit on the translation and voice ports. `runtime/phrases.py` keeps fixed messages: a message with none of her details in it is translated and spoken once per language, then kept, so later chats in that language get it free. And the spend guard (`runtime/spend.py`) checks Sarvam's own limits, then charges each call to the day's cap before it is made. Since 15 Dec it also charges each call to her case: the runtime opens her case around each turn (`SpendGuard.for_case`), and a case may spend at most `SARVAM_CASE_RUPEES` (₹25) in all. A call past either limit raises `BudgetReached`; a label read it refuses goes to a helper at once, and she is told why. The label reader charges each Document AI job just before it sends it (`ReadCharge`), so a read is charged for the jobs it sends, not for two at once.
 
 ### 4.4 Adapters
 
@@ -296,7 +296,7 @@ The README's **Commands** table lists every command and what it costs. Three nee
   - hear that voice back;
   - read a test label it draws, with the time on it, so Document AI reads it fresh.
 
-  Its calls go through the bot's own spend guard and ledger, so its cost (about ₹2.40) counts toward the day's cap. It never calls WhatsApp: in WhatsApp mode, only one message from a phone proves that Meta delivers the replies. Its first live run, on 4 Dec, passed all four checks for ₹2.41.
+  Its calls go through the bot's own spend guard and ledger, so its cost (about ₹1.41) counts toward the day's cap. It never calls WhatsApp: in WhatsApp mode, only one message from a phone proves that Meta delivers the replies. Its first live run, on 4 Dec, passed all four checks for ₹2.41.
 - `python -m angatlo.cli.evaluate FOLDER --frozen VERSION`: the 9 Dec accuracy run (`cli/evaluate.py`). Sarvam's reader reads the held-out labels, which are laid out as for the bake-off. Its instructions stay frozen at `VERSION`, the version the bake-off report names. Before any photo is sent, it refuses to run if:
   - the instructions changed since the bake-off;
   - an item has no settled grade;

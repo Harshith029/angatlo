@@ -12,6 +12,7 @@ import json
 import re
 import zipfile
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -20,11 +21,12 @@ from PIL import ExifTags, Image
 from test_label_reader import SAMBAR_REPLY
 from test_photo_check import phone_photo
 
-from angatlo.agent.messages import FIRST_MESSAGES
+from angatlo.agent.messages import FIRST_MESSAGES, MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.agent.state import Case, Stage
 from angatlo.app import Bot, build, console_app, web_chat_for
+from angatlo.demo_helper import DemoHelper, DemoNote
 from angatlo.runtime.sqlite_store import Database, SqliteAudit
 from angatlo.runtime.timers import TimerScheduler
 from angatlo.server import create_app
@@ -118,11 +120,11 @@ class Web:
     """The bot in web mode on its database file, wired as app._serve wires it: the chat's routes, the timers
     and the helper console."""
 
-    def __init__(self, tmp_path, monkeypatch) -> None:
+    def __init__(self, tmp_path, monkeypatch, settings: Settings | None = None) -> None:
         self.clock, self.sarvam, self.drawer = Clock(), Sarvam(), Drawer()
         monkeypatch.setattr("angatlo.app.EdgeLabelDrawer", lambda **_: self.drawer)
         self.database = Database(tmp_path / "angatlo.db")
-        settings = Settings(sarvam_api_key="test-key")  # web mode, the default: no WhatsApp keys at all
+        settings = settings or Settings(sarvam_api_key="test-key")  # web mode, the default: no WhatsApp keys at all
         self.bot: Bot = build(settings, self.database, http=httpx.Client(transport=httpx.MockTransport(self.sarvam)),
                               clock=self.clock)
         self.app = create_app(settings, self.bot.runtime, worker=RunNow(), journal=self.bot.journal,
@@ -469,3 +471,27 @@ def test_a_new_chat_removes_the_old_one_with_no_goodbye_and_the_next_message_sta
     assert (phone.case().language, phone.case().photo_ids) == ("", ())
     assert phone.case().case_id != old.case_id
     assert phone.angatlo_said()[0].startswith("Namaste! I am Angatlo")
+
+
+def test_on_the_demo_her_photos_past_the_days_ai_budget_are_explained_and_asked_for_again(tmp_path, monkeypatch):
+    """A judge whose photos come after the demo's AI budget for the day is used up is told so, and when it starts
+    again, instead of waiting for a café helper the demo does not have (runtime/spend.py, demo_helper.py)."""
+    web = Web(tmp_path, monkeypatch, Settings(sarvam_api_key="test-key", demo_helper=True,
+                                              sarvam_daily_rupees=Decimal("1")))
+    try:
+        phone = Phone(web)
+        phone.say("hi")  # in English: nothing to translate or speak
+        phone.tap(CONSENT)
+        send_her_label(phone)  # two photos: one job of two pages, Rs 2, is past the day's Rs 1
+        assert web.sarvam.asked("extract") == [] and phone.case().stage == Stage.WAITING
+        assert phone.steps()[-2:] == ["ai_budget_used", "helper_takes_over"]
+        helper = DemoHelper(handoffs=web.bot.handoffs, cases=web.bot.cases, shops=web.bot.shops,
+                            runtime=web.bot.runtime, queue=RunNow(), audit=web.bot.audit,
+                            note=DemoNote(web.bot.messenger, web.bot.translator, web.bot.meter), now=web.clock,
+                            clock=lambda: 0.0, delay=0.0)
+        helper.run_once()
+        assert MESSAGES["demo_budget_day"] in phone.angatlo_said()
+        assert phone.case().stage == Stage.PHOTOS and phone.steps()[-1] == "ask_photos"
+        assert web.bot.handoffs.waiting() == []
+    finally:
+        web.close()

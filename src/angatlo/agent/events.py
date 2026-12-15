@@ -59,6 +59,7 @@ class LabelRead:
 @dataclass(frozen=True)
 class ReadFailed:
     reason: str
+    budget: str = ""  # "day" or "case" (runtime/ports.py): a spending limit refused it, so reading again cannot help
 
 
 @dataclass(frozen=True)

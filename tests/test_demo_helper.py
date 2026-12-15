@@ -5,10 +5,11 @@ from datetime import UTC, datetime
 
 import pytest
 
+from angatlo.agent.messages import MESSAGES
 from angatlo.agent.planner import CHECKED_NUMBER
 from angatlo.agent.state import Case
 from angatlo.console_forms import SHOP_FIELDS, read_shop
-from angatlo.demo_helper import DEMO_SHOP, NOTE, DemoHelper, DemoNote
+from angatlo.demo_helper import BUDGET_NOTES, DEMO_SHOP, NOTE, DemoHelper, DemoNote
 from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteShops
 
@@ -86,7 +87,9 @@ def world(tmp_path):
 
     def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None):
         return DemoHelper(handoffs=handoffs, cases=store or cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
-                          audit=audit, note=lambda case: told.append(case.maker_id), clock=clock, now=lambda: NOW,
+                          audit=audit, note=lambda case, message: told.append(
+                              case.maker_id if message == NOTE else (case.maker_id, message)),
+                          clock=clock, now=lambda: NOW,
                           delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
@@ -128,13 +131,44 @@ def test_a_listing_error_gets_a_made_up_shop_in_mysuru_and_closes(world):
 
 
 def test_other_kinds_of_task_wait_for_a_person(world):
-    for kind in ("maker_asked", "register_fssai", "fssai_licence", "message_lost"):
-        world.handoffs.open(CASE, kind, {})
+    for kind in ("maker_asked", "register_fssai", "fssai_licence", "message_lost", "unreadable_label"):
+        world.handoffs.open(CASE, kind, {"photos": "2"} if kind == "unreadable_label" else {})
     helper = world.make()
     helper.run_once()
     world.clock.now += 600
     helper.run_once()
-    assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 4 and world.told == []
+    assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 5 and world.told == []
+
+
+def test_a_label_the_days_ai_budget_left_unread_asks_her_to_send_it_again_after_midnight(world):
+    """No café helper reads labels on the demo: without this, a judge whose photos came after the day's AI budget
+    ran out would wait for good, told only that a helper would help."""
+    world.handoffs.open(CASE, "unreadable_label", {"photos": "2", "budget": "day"})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert world.told == [(MAKER, "demo_budget_day")]
+    assert world.runtime.resolved == [(MAKER, "unreadable_label", {})]  # her chat asks for her photos again
+    assert world.handoffs.waiting() == []
+
+
+def test_a_label_her_chats_ai_limit_left_unread_tells_her_to_start_a_new_chat(world):
+    world.handoffs.open(CASE, "unreadable_label", {"photos": "2", "budget": "case"})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert world.told == [(MAKER, "demo_budget_case")]
+    assert world.runtime.resolved == []  # this chat could not read new photos either: it waits, and she starts anew
+    assert world.handoffs.waiting() == []
+    assert ("helper", "closed:unreadable_label") in [(kind, name) for _, kind, name in world.audit.timeline(CASE)]
+
+
+def test_each_budget_note_is_a_message_in_the_catalogue():
+    assert set(BUDGET_NOTES) == {"day", "case"}
+    assert "midnight India time" in MESSAGES[BUDGET_NOTES["day"]]
+    assert "Start a new chat" in MESSAGES[BUDGET_NOTES["case"]]
 
 
 def test_a_task_a_person_closed_meanwhile_is_left_alone(world):
@@ -260,7 +294,7 @@ def test_a_note_that_cannot_be_sent_never_holds_her_back(world, caplog):
     world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
     helper = world.make()
 
-    def broken(case):
+    def broken(case, message):
         raise TemporaryError("chat busy")
 
     helper._note = broken
@@ -313,6 +347,12 @@ def test_the_note_is_said_in_her_language_and_plain_in_english():
     assert chat.sent[1][1] == "In this demo, the café helper's step is simulated."
     assert [row[:3] for row in meter.rows] == [("c1", "sarvam_translate", "characters")]
     assert NOTE == "demo_helper_note"
+
+
+def test_a_budget_note_is_said_like_the_note():
+    chat = Chat()
+    DemoNote(chat, Translator(), Meter())(Case("c1", MAKER, language="en"), BUDGET_NOTES["day"])
+    assert chat.sent[0][1] == MESSAGES["demo_budget_day"]
 
 
 def test_a_maker_the_chat_cannot_reach_is_told_nothing():

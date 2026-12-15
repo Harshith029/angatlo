@@ -39,6 +39,8 @@ OPTIONAL = {
     "port": "ANGATLO_PORT",
     "console_port": "ANGATLO_CONSOLE_PORT",
     "sarvam_daily_rupees": "SARVAM_DAILY_RUPEES",
+    "sarvam_case_rupees": "SARVAM_CASE_RUPEES",
+    "address_rupees_per_hour": "ANGATLO_ADDRESS_RUPEES_PER_HOUR",
     "host": "ANGATLO_HOST",
     "browser_channel": "ANGATLO_BROWSER_CHANNEL",
     "demo_helper": "ANGATLO_DEMO_HELPER",
@@ -55,7 +57,9 @@ def _is_on(value: str) -> bool:
 
 
 NUMBERS: dict[str, Callable[[str], object]] = {"port": int, "console_port": int, "sarvam_daily_rupees": Decimal,
+                                               "sarvam_case_rupees": Decimal, "address_rupees_per_hour": Decimal,
                                                "demo_helper": _is_on, "trust_forwarded": _is_on}
+RUPEES = re.compile(r"\d{1,5}(?:\.\d{1,2})?")
 PORT_VARIABLES = ("ANGATLO_PORT", "ANGATLO_CONSOLE_PORT", "PORT")
 PORTS = range(1024, 65536)  # not a port only an administrator may open
 HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII with no spaces: safe in an HTTP header
@@ -72,7 +76,9 @@ FORMATS = {
     "SARVAM_SPEAKER": re.compile(r"[a-z]{1,32}"),
     "ANGATLO_PORT": re.compile(r"[1-9]\d{3,4}"),
     "ANGATLO_CONSOLE_PORT": re.compile(r"[1-9]\d{3,4}"),
-    "SARVAM_DAILY_RUPEES": re.compile(r"\d{1,5}(?:\.\d{1,2})?"),
+    "SARVAM_DAILY_RUPEES": RUPEES,
+    "SARVAM_CASE_RUPEES": RUPEES,
+    "ANGATLO_ADDRESS_RUPEES_PER_HOUR": RUPEES,
     "ANGATLO_HOST": re.compile("|".join(re.escape(host) for host in HOSTS)),
     "ANGATLO_BROWSER_CHANNEL": re.compile("|".join(BROWSER_CHANNELS)),
     "ANGATLO_DEMO_HELPER": re.compile("|".join(FLAGS)),
@@ -103,6 +109,8 @@ class Settings:
     port: int = 8000  # on 127.0.0.1 only: the tunnel is the one way in
     console_port: int = 8001  # the helper console, on 127.0.0.1 only; the tunnel never points here
     sarvam_daily_rupees: Decimal = Decimal("25")  # the spend guard refuses Sarvam calls past this each day
+    sarvam_case_rupees: Decimal = Decimal("25")  # and past this for one case, however long she chats (runtime/spend.py)
+    address_rupees_per_hour: Decimal = Decimal("100")  # the web chat: what one address's messages may cost in an hour
     host: str = "127.0.0.1"  # the chat's address; 0.0.0.0 only in the container. The console is always 127.0.0.1
     browser_channel: str = "msedge"  # the browser that draws labels; "chromium" in the container
     demo_helper: bool = False  # a stand-in for the café helper on a public demo (demo_helper.py)

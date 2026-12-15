@@ -37,7 +37,15 @@ from angatlo.adapters.whatsapp import WhatsAppClient
 from angatlo.runtime.labels import LabelMaker
 from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, PermanentError
 from angatlo.runtime.shops import SAMPLE_LISTING
-from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteInbox, SqliteIntake
+from angatlo.runtime.sqlite_store import (
+    Database,
+    SqliteAudit,
+    SqliteCaseStore,
+    SqliteHandoffs,
+    SqliteInbox,
+    SqliteIntake,
+    SqliteSpend,
+)
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import Settings
@@ -171,7 +179,8 @@ def test_a_maker_goes_from_hi_to_her_label_summary_on_every_real_part(live):
     assert live.said()[:5] == ["guide", "welcome_consent", "ask_photos", "reading", "summary"]
     assert [request.url.path.rsplit("/", 1)[-1] for request in live.outside.to("api.sarvam.ai")] == [
         "extract", "status", "results"]
-    assert live.bot.guard.spent_today() == 200  # one page, charged for the two jobs a read may take
+    assert live.bot.guard.spent_today() == 100  # one page, one job: a second job is charged only if it is sent
+    assert SqliteSpend(live.database).spent_on_case(live.case().case_id) == 100  # and it counts against her case
     assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]  # every message cleared once handled
 
 
@@ -196,15 +205,21 @@ def test_a_message_cut_off_by_a_crash_runs_first_at_the_next_start(live):
     assert live.database.rows("SELECT COUNT(*) FROM intake") == [(0,)]
 
 
-def test_past_the_daily_cap_her_photos_go_to_a_helper_and_no_ai_is_called(tmp_path):
-    live = Live(tmp_path, settings=replace(SETTINGS, sarvam_daily_rupees=Decimal("1")))
+@pytest.mark.parametrize(("change", "limit"), [({"sarvam_daily_rupees": Decimal("0.50")}, "day"),
+                                               ({"sarvam_case_rupees": Decimal("0.50")}, "case")])
+def test_past_a_spending_limit_her_photos_go_to_a_helper_she_is_told_why_and_no_ai_is_called(tmp_path, change, limit):
+    """A read of one photo is one Document AI job, Rs 1: past the day's cap, or past her case's own limit while the
+    day still has room, it is refused before any call, and a person reads her label."""
+    live = Live(tmp_path, settings=replace(SETTINGS, **change))
     try:
         live.text("hi")
         live.tap(CONSENT)
         live.photo()
         live.wait(8)
         assert live.case().stage == Stage.WAITING
-        assert [handoff.kind for handoff in SqliteHandoffs(live.database).waiting()] == ["unreadable_label"]
+        assert [(task.kind, task.detail.get("budget")) for task in SqliteHandoffs(live.database).waiting()] == [
+            ("unreadable_label", limit)]
+        assert live.said()[-2:] == ["ai_budget_used", "helper_takes_over"]
         assert live.outside.to("api.sarvam.ai") == []
         assert live.bot.guard.spent_today() == 0
     finally:
@@ -588,6 +603,8 @@ def test_the_chat_takes_renders_name_and_trusts_its_proxies_only_when_told_to(tm
                                             trust_forwarded=True))
         assert (plain.trust_forwarded, render.trust_forwarded) == (False, True)
         assert "angatlo.onrender.com" in render.hosts and "angatlo.onrender.com" not in plain.hosts
+        tight = web_chat_for(bot, Settings(sarvam_api_key="k", address_rupees_per_hour=Decimal("12.50")))
+        assert (plain.limits.spend_paise_per_hour, tight.limits.spend_paise_per_hour) == (10_000, 1_250)
     finally:
         bot.close()
         database.close()

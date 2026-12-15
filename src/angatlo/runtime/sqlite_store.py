@@ -75,6 +75,10 @@ SCHEMA = (  # statements, not a script: executescript would commit halfway throu
     """CREATE TABLE IF NOT EXISTS spend (
         id INTEGER PRIMARY KEY, service TEXT NOT NULL, paise INTEGER NOT NULL, at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS spend_by_time ON spend (at)",
+    # Each case's share of the spend (15 Dec). A new table that an older Angatlo leaves alone needs no new version.
+    """CREATE TABLE IF NOT EXISTS case_spend (
+        id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, paise INTEGER NOT NULL, at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS case_spend_by_case ON case_spend (case_id)",
     """CREATE TABLE IF NOT EXISTS handoffs (
         id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL,
         opened_at TEXT NOT NULL, resolved_at TEXT)""",
@@ -649,15 +653,25 @@ class SqliteMeter:
 
 
 class SqliteSpend:
-    """The spend guard's ledger: what each paid call it let through was estimated to cost, in paise."""
+    """The spend guard's ledger: what each paid call it let through was estimated to cost, in paise, and for a call
+    made for a case, that case's share. Purging her case leaves its rows, which name nothing but a case id."""
 
     def __init__(self, database: Database, clock: Clock = utc_now) -> None:
         self._db = database
         self._clock = clock
 
-    def charge(self, service: str, paise: int) -> None:
-        self._db.change("INSERT INTO spend (service, paise, at) VALUES (?, ?, ?)",
-                        (service, paise, _stamp(self._clock())))
+    def charge(self, service: str, paise: int, case_id: str = "") -> None:
+        """One call, and with `case_id` her case's share of it: both kept, or neither."""
+        at = _stamp(self._clock())
+        with self._db.transaction() as connection:
+            connection.execute("INSERT INTO spend (service, paise, at) VALUES (?, ?, ?)", (service, paise, at))
+            if case_id:
+                connection.execute("INSERT INTO case_spend (case_id, paise, at) VALUES (?, ?, ?)",
+                                   (case_id, paise, at))
+
+    def spent_on_case(self, case_id: str) -> int:
+        [(total,)] = self._db.rows("SELECT COALESCE(SUM(paise), 0) FROM case_spend WHERE case_id = ?", (case_id,))
+        return int(total)
 
     def spent_since(self, since: datetime) -> int:
         [(total,)] = self._db.rows("SELECT COALESCE(SUM(paise), 0) FROM spend WHERE at >= ?", (_stamp(since),))

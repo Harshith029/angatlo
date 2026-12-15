@@ -18,7 +18,7 @@ import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
 
@@ -65,6 +65,8 @@ from angatlo.runtime.ports import (
     AnswerParser,
     AuditLog,
     BatchLog,
+    BudgetReached,
+    CaseSpending,
     CaseStore,
     HandoffQueue,
     Inbound,
@@ -76,6 +78,7 @@ from angatlo.runtime.ports import (
     ListingSubmitter,
     Messenger,
     Meter,
+    NoCaseSpending,
     PermanentError,
     PhotoQuality,
     ServiceError,
@@ -112,6 +115,7 @@ class Services:
     audit: AuditLog
     meter: Meter
     batches: BatchLog
+    spending: CaseSpending = field(default_factory=NoCaseSpending)  # each case's own spending limit (runtime/spend.py)
 
 
 class Runtime:
@@ -149,9 +153,10 @@ class Runtime:
         WhatsApp id, because a maker whose first message failed has no saved case to find her by."""
         with self._lock(inbound.maker_id):
             case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
-            if not self._say(case, Say("try_again"), audit=True):
-                detail = {"kind": inbound.kind.value, "maker_id": inbound.maker_id}
-                self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, "message_lost", detail))
+            with self._s.spending.for_case(case.case_id):
+                if not self._say(case, Say("try_again"), audit=True):
+                    detail = {"kind": inbound.kind.value, "maker_id": inbound.maker_id}
+                    self._quietly("handoff", lambda: self._s.handoffs.open(case.case_id, "message_lost", detail))
 
     def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None:
         """A café helper finished a handoff, with any facts they checked or entered."""
@@ -161,15 +166,18 @@ class Runtime:
 
     def _handle_claimed(self, inbound: Inbound) -> None:
         case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
-        try:
-            case, event = self._to_event(case, inbound)
-        except TemporaryError:
-            raise  # a passing failure (Sarvam busy): the server runs her message again, then asks her to resend it
-        except ServiceError as error:
-            LOG.warning("could not read message", extra={"kind": inbound.kind.value, "error": type(error).__name__})
-            self._say(case, Say("not_understood"), audit=True)
-            return
-        self._run(case, event)
+        with self._s.spending.for_case(case.case_id):  # each paid call of her turn counts against her case's limit
+            try:
+                case, event = self._to_event(case, inbound)
+            except TemporaryError:
+                raise  # a passing failure (Sarvam busy): the server runs her message again, then asks her to resend it
+            except ServiceError as error:
+                LOG.warning("could not read message", extra={"kind": inbound.kind.value, "error": type(error).__name__})
+                # a voice note the spend guard refused cannot be heard by saying it again slowly: she is asked to type
+                self._say(case, Say("voice_paused" if isinstance(error, BudgetReached) else "not_understood"),
+                          audit=True)
+                return
+            self._run(case, event)
 
     def _external(self, maker_id: str, event: Event) -> None:
         with self._lock(maker_id):
@@ -177,7 +185,8 @@ class Runtime:
             if case is None:
                 LOG.warning("event for an unknown case dropped", extra={"event": type(event).__name__})
                 return
-            self._run(case, event)
+            with self._s.spending.for_case(case.case_id):
+                self._run(case, event)
 
     def _run(self, case: Case, first: Event) -> None:
         expected_version = case.version
@@ -419,7 +428,7 @@ class Runtime:
 
 def _read_failed(error: ServiceError, photos: int) -> ReadFailed:
     LOG.warning("label read failed", extra={"error": type(error).__name__, "photos": photos})
-    return ReadFailed(type(error).__name__)
+    return ReadFailed(type(error).__name__, budget=error.limit if isinstance(error, BudgetReached) else "")
 
 
 def _where(error: BaseException) -> str:

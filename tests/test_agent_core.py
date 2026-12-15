@@ -441,6 +441,18 @@ def test_failed_label_reading_retries_once_then_goes_to_a_helper():
     assert OpenHandoff("unreadable_label", {"photos": "1"}) in commands
 
 
+@pytest.mark.parametrize("limit", ["day", "case"])
+def test_a_read_a_spending_limit_refused_goes_to_a_helper_at_once_and_she_is_told_why(limit):
+    """Reading again would only be refused again: a person reads her label, and she hears why, not just "a helper"."""
+    case, commands = run(consented(), PhotoIn("p1"), PhotoIn("p2"), TimerFired("photos_settled"))
+    case, commands = run(case, ReadFailed("BudgetReached", budget=limit))
+    assert case.stage == Stage.WAITING and ReadLabel(("p1", "p2")) not in commands
+    assert OpenHandoff("unreadable_label", {"photos": "2", "budget": limit}) in commands
+    assert said(commands) == ["ai_budget_used", "helper_takes_over"]
+    case, commands = run(case, HelperResolved("unreadable_label", {}))  # a helper marked it done: new photos, please
+    assert case.stage == Stage.PHOTOS and said(commands) == ["ask_photos"]
+
+
 def _through_label_questions():
     case, _ = confirmed(read_and_categorised(), "20123456789012")
     case, _ = confirmed(case, "9876543210")

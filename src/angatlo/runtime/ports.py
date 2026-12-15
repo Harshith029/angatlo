@@ -10,6 +10,7 @@ traceback cannot leak them.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
@@ -31,6 +32,19 @@ class TemporaryError(ServiceError):
 
 class PermanentError(ServiceError):
     """Retrying will not help: bad input, a 4xx, an unsupported file."""
+
+
+DAY_LIMIT, CASE_LIMIT = "day", "case"  # the two spending limits: the day's, for every case, and each case's own
+
+
+class BudgetReached(PermanentError):
+    """A paid call was refused, because it would pass a spending limit (runtime/spend.py): `limit` is DAY_LIMIT,
+    until midnight India time, or CASE_LIMIT, for the rest of her case. Trying again soon cannot help."""
+
+    def __init__(self, service: str, limit: str) -> None:
+        which = "daily Sarvam spend cap" if limit == DAY_LIMIT else "case's Sarvam spend limit"
+        super().__init__(f"{service}: the {which} is reached")
+        self.limit = limit
 
 
 class ConflictError(Exception):
@@ -163,6 +177,20 @@ class AuditLog(Protocol):
 
 class Meter(Protocol):
     def record(self, case_id: str, service: str, unit: str, quantity: float) -> None: ...
+
+
+class CaseSpending(Protocol):
+    """Whose case the paid calls are for: each call made inside for_case counts against that case's own limit too
+    (runtime/spend.py)."""
+
+    def for_case(self, case_id: str) -> AbstractContextManager[None]: ...
+
+
+class NoCaseSpending:
+    """For a runtime with no spend guard (the tests' fakes, the offline simulator): no case has a limit."""
+
+    def for_case(self, case_id: str) -> AbstractContextManager[None]:
+        return nullcontext()
 
 
 class BatchLog(Protocol):

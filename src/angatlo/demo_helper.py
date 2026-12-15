@@ -1,10 +1,13 @@
 """The demo helper: a stand-in for the café helper on a public demo (ADR 0005). On only with ANGATLO_DEMO_HELPER=on.
 
-A judge has no café helper to answer, so two kinds of task would hold her chat for good. A few seconds after one
+A judge has no café helper to answer, so three kinds of task would hold her chat for good. A few seconds after one
 opens, this closes it the way the helper console does, and tells her plainly that the step is simulated:
 - verify_fssai: her number is marked as checked (the facts the console's form sends).
 - listing_error: a made-up demo shop in Mysuru is saved, with an example.com email, then her listing is checked again.
-Every other kind of task waits for a person, as always.
+- unreadable_label, when an AI spending limit stopped the read (runtime/spend.py), which no person can lift on the
+  demo: past the day's budget she is told it starts again at midnight India time, and her chat asks for her photos
+  again; past her chat's own limit she is told to start a new chat, and this one waits.
+Every other kind of task waits for a person, as always, and so does a label the AI could not read.
 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
 without telling her case, as the console does. A task is checked with its newest details: one task of a kind stays
@@ -27,12 +30,14 @@ from angatlo.agent.india_time import india_date
 from angatlo.agent.state import Case
 from angatlo.console_forms import current_answers, form_for, read_form, read_shop
 from angatlo.runtime.compose import compose
-from angatlo.runtime.ports import Messenger, ServiceError, Translator
+from angatlo.runtime.ports import CASE_LIMIT, DAY_LIMIT, Messenger, ServiceError, Translator
 from angatlo.runtime.sqlite_store import Handoff, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteMeter, SqliteShops
 
 LOG = logging.getLogger(__name__)
 NOTE = "demo_helper_note"
 KINDS = ("verify_fssai", "listing_error")
+UNREADABLE = "unreadable_label"
+BUDGET_NOTES = MappingProxyType({DAY_LIMIT: "demo_budget_day", CASE_LIMIT: "demo_budget_case"})  # by the limit
 DELAY_SECONDS = 6.0  # a person takes a moment
 RETRY_SECONDS = 30.0
 EVERY_SECONDS = 2.0
@@ -55,16 +60,26 @@ class Runtime(Protocol):
     def resolve_handoff(self, maker_id: str, kind: str, facts: Mapping[str, str]) -> None: ...
 
 
+def spending_limit(task: Handoff) -> str:
+    """The spending limit that sent her label to a helper (DAY_LIMIT or CASE_LIMIT), or "" for any other task."""
+    limit = task.detail.get("budget", "") if task.kind == UNREADABLE else ""
+    return limit if limit in BUDGET_NOTES else ""
+
+
+def _closes(task: Handoff) -> bool:
+    return task.kind in KINDS or bool(spending_limit(task))
+
+
 class DemoNote:
-    """Says the note to her, in her language, through her chat as every fixed message goes (runtime/compose.py)."""
+    """Says a note to her, in her language, through her chat as every fixed message goes (runtime/compose.py)."""
 
     def __init__(self, messenger: Messenger, translator: Translator, meter: SqliteMeter) -> None:
         self._messenger, self._translator, self._meter = messenger, translator, meter
 
-    def __call__(self, case: Case) -> None:
+    def __call__(self, case: Case, message: str = NOTE) -> None:
         if not self._messenger.reaches(case.maker_id):
             return
-        composed = compose(Say(NOTE), case.language, self._translator, web=True)
+        composed = compose(Say(message), case.language, self._translator, web=True)
         if composed.translated_characters:
             self._meter.record(case.case_id, "sarvam_translate", "characters", composed.translated_characters)
         self._messenger.send_text(case.maker_id, composed.body)
@@ -74,7 +89,7 @@ class DemoHelper:
     """Watches the open tasks from a background thread (start/stop), or once by hand (run_once)."""
 
     def __init__(self, handoffs: SqliteHandoffs, cases: SqliteCaseStore, shops: SqliteShops, runtime: Runtime,
-                 queue: Queue, audit: SqliteAudit, note: Callable[[Case], None], now: Callable[[], datetime],
+                 queue: Queue, audit: SqliteAudit, note: Callable[[Case, str], None], now: Callable[[], datetime],
                  clock: Callable[[], float] = time.monotonic, delay: float = DELAY_SECONDS,
                  retry: float = RETRY_SECONDS, every: float = EVERY_SECONDS) -> None:
         self._handoffs, self._cases, self._shops, self._runtime = handoffs, cases, shops, runtime
@@ -105,9 +120,9 @@ class DemoHelper:
                 LOG.error("demo helper could not look at the tasks", extra={"error": type(error).__name__})
 
     def run_once(self) -> None:
-        """Queue each waiting task of the two kinds that is old enough, in her own queue."""
+        """Queue each waiting task of the kinds it closes that is old enough, in her own queue."""
         now = self._clock()
-        waiting = [task for task in self._handoffs.waiting() if task.kind in KINDS]
+        waiting = [task for task in self._handoffs.waiting() if _closes(task)]
         with self._lock:
             ids = {task.id for task in waiting}
             for gone in (set(self._due) | self._noted) - ids:
@@ -163,10 +178,16 @@ class DemoHelper:
         case = self._cases.find(task.case_id)
         if case is None:
             return
+        limit = spending_limit(current)
+        if limit == CASE_LIMIT:  # this chat may spend no more, so new photos would go unread too: her chat waits
+            self._tell(task.id, case, BUDGET_NOTES[limit])
+            if self._handoffs.close(covered):
+                self._record(task)
+            return
         facts = self._facts(current, case)  # its newest details: she may have given another number since
         if facts is None:
             return
-        self._tell(task.id, case)
+        self._tell(task.id, case, BUDGET_NOTES.get(limit, NOTE))
         self._runtime.resolve_handoff(maker_id, task.kind, facts)
         if self._handoffs.close(covered):
             self._record(task)
@@ -180,21 +201,23 @@ class DemoHelper:
             if not self._shops.save(case.maker_id, case.case_id, profile):
                 return None  # her case was deleted meanwhile
             submitted: Mapping[str, str] = {}
-        else:
+        elif task.kind == "verify_fssai":
             submitted = FSSAI_FOUND
+        else:  # her label: the console's form for it is only "mark this done", which asks her for new photos
+            submitted = {}
         facts, problems = read_form(form, submitted, india_date(self._now()), current_answers(form, case))
         if problems:
             raise ValueError(f"the demo answer is not accepted ({len(problems)} problems)")
         return facts
 
-    def _tell(self, task_id: int, case: Case) -> None:
+    def _tell(self, task_id: int, case: Case, message: str) -> None:
         """The note, once per task; a failure to say it is logged and never holds her back."""
         with self._lock:
             if task_id in self._noted:
                 return
             self._noted.add(task_id)
         try:
-            self._note(case)
+            self._note(case, message)
         except (ServiceError, OSError) as error:
             LOG.warning("demo helper's note not sent", extra={"error": type(error).__name__})
 

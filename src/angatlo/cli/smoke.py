@@ -12,10 +12,10 @@ The test label is drawn anew each run, with the time on it, so Document AI reads
 returning an earlier job (the reader's idempotency key comes from the photo). It names no maker and
 carries no FSSAI logo: the logo is only ever the official file.
 
-It costs about Rs 2.40, most of it Document AI, charged for both jobs a read may take. Every call is
-charged to the bot's own ledger, in its database (--db, by default the one the bot uses), so the day's cap
-(SARVAM_DAILY_RUPEES) holds for the bot and this test together; once it is reached, the checks fail
-without calling Sarvam.
+It costs about Rs 1.41, most of it Document AI: Rs 1 for the read's job, and Rs 1 more only if the reader needs
+a second job. Every call is charged to the bot's own ledger, in its database (--db, by default the one the bot
+uses), so the day's cap (SARVAM_DAILY_RUPEES) holds for the bot and this test together; once it is reached, the
+checks fail without calling Sarvam.
 
 WhatsApp is not called. In web mode it is off; in WhatsApp mode only a message from a phone shows that
 Meta delivers the bot's replies (cli/check.py says why). The key is never printed. Exit 0 when every
@@ -41,14 +41,14 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 
 from angatlo.adapters.label_reader import ReadingError
-from angatlo.adapters.label_reader_sarvam import ATTEMPTS, SarvamLabelReader, SarvamReaderConfig
+from angatlo.adapters.label_reader_sarvam import SarvamLabelReader, SarvamReaderConfig
 from angatlo.adapters.sarvam import SarvamClient
 from angatlo.agent.india_time import INDIA
 from angatlo.agent.messages import FIRST_MESSAGES
 from angatlo.languages import script_language
 from angatlo.models import LabelReading
-from angatlo.runtime.ports import Media, ServiceError
-from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
+from angatlo.runtime.ports import LabelReader, Media, ServiceError
+from angatlo.runtime.spend import GuardedVoice, ReadCharge, SpendGuard
 from angatlo.runtime.sqlite_store import Database, SqliteSpend, default_path
 from angatlo.settings import ConfigError, Settings
 
@@ -122,12 +122,11 @@ def _smoke(settings: Settings, database: Database, http: httpx.Client | None, no
     except ServiceError as error:
         return _fail(f"The bot's spend ledger could not be read ({error}). {NOTHING_SENT}")
     print(f"Angatlo's smoke test, in {settings.channel} mode: one real call to each paid Sarvam service, "
-          "about Rs 2.40.")
+          "about Rs 1.41.")
     sarvam = SarvamClient(settings.sarvam(), http=http)
-    reader = SarvamLabelReader(SarvamReaderConfig(settings.sarvam_api_key), http=http)
+    reader = SarvamLabelReader(SarvamReaderConfig(settings.sarvam_api_key), http=http, before_job=ReadCharge(guard))
     try:
-        checks = run_checks(GuardedVoice(sarvam, guard), GuardedReader(reader, guard, jobs_per_read=ATTEMPTS),
-                            drawn_at=now())
+        checks = run_checks(GuardedVoice(sarvam, guard), reader, drawn_at=now())
     finally:
         sarvam.close()
         reader.close()
@@ -145,7 +144,7 @@ def _smoke(settings: Settings, database: Database, http: httpx.Client | None, no
     return 0
 
 
-def run_checks(voice: GuardedVoice, reader: GuardedReader, drawn_at: datetime) -> tuple[Check, ...]:
+def run_checks(voice: GuardedVoice, reader: LabelReader, drawn_at: datetime) -> tuple[Check, ...]:
     """The four checks in turn, each printed as it ends. Hearing needs the voice that speaking made."""
     translated, _ = _timed(CHECKS[0], partial(_translate, voice))
     print(_line(translated))
@@ -196,7 +195,7 @@ def _hear(voice: GuardedVoice, audio: Media) -> Outcome[None]:
     return True, f"heard as Telugu: {words!r}", None
 
 
-def _read(reader: GuardedReader, drawn_at: datetime) -> Outcome[None]:
+def _read(reader: LabelReader, drawn_at: datetime) -> Outcome[None]:
     wrong = misread(reader.read([drawn_label(drawn_at)]))
     if wrong:
         return False, "; ".join(wrong), None
