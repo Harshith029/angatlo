@@ -23,6 +23,8 @@ PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|r
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
 # What such a heading may say besides, on a line of its own: the size of the serving ("200 g", "4 x 50 g").
 _SERVING_SIZE = re.compile(r"(?:\d++\s*+[x×*]\s*+)?\d++(?:[.,]\d++)?\s*+(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
+# What may stand between two column headings on one line: "Per 100 g, per serving", "Per (100 g)   Per serve".
+_BETWEEN_HEADINGS = re.compile(r"[\s,;/)\]-]*+")
 # "Servings per pack" counts them, and so does "4 servings": such a line is about the pack, not a column.
 _SERVINGS = re.compile(r"\bservings\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.
@@ -187,26 +189,28 @@ def _another_row(words: str) -> bool:
 
 def _per_100_column(text: str) -> int:
     """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, else
-    the first. When the heading's own line names a serving's column too, its order decides (CodeRabbit on fc3a001);
-    when it names none, a serving's heading on the line above counts (CodeRabbit on #16)."""
+    the first. On the heading's own line, a serving's column before it counts, and so does one printed right after it,
+    which keeps the per-100 column first (CodeRabbit on fc3a001); words such as "(2 pieces per serving)" only describe
+    it (CodeRabbit on 3c01fa1). When the line has neither, a serving's heading on the line above counts (CodeRabbit on
+    #16)."""
     heading = PER_100.search(text)
     if heading is None:
         return 0
     line = text.rfind("\n", 0, heading.start()) + 1
-    end = text.find("\n", heading.end())
-    serving = _first_serving_column(text, line, len(text) if end == -1 else end)
-    if serving is not None:
-        return 1 if serving < heading.start() else 0
+    line_end = text.find("\n", heading.end())
+    line_end = len(text) if line_end == -1 else line_end
+    if _names_a_serving_column(text, line, heading.start()):
+        return 1
+    if _SERVING_COLUMN.match(text, _BETWEEN_HEADINGS.match(text, heading.end(), line_end).end(), line_end):
+        return 0
     return 1 if _heads_a_serving(text[:line].rstrip().rpartition("\n")[2]) else 0
 
 
-def _first_serving_column(text: str, start: int, end: int) -> int | None:
-    """Where the text from start to end first names a serving's column. "Servings per pack" counts the servings in a
-    pack: it names no column."""
-    for named in _SERVING_COLUMN.finditer(text, start, end):
-        if not text[start:named.start()].rstrip().lower().endswith("servings"):
-            return named.start()
-    return None
+def _names_a_serving_column(text: str, start: int, end: int) -> bool:
+    """Whether the text from start to end names a serving's column. "Servings per pack" counts the servings in a pack:
+    it names no column."""
+    return any(not text[start:named.start()].rstrip().lower().endswith("servings")
+               for named in _SERVING_COLUMN.finditer(text, start, end))
 
 
 def _heads_a_serving(line: str) -> bool:
@@ -243,10 +247,21 @@ def _amount(kind: str, after: list[str], amounts: tuple[_Amount, ...], column: i
 
 
 def _one_for_each_column(own: list[_Amount], column: int, beside_name: list[str]) -> bool:
-    """Whether the row's values are surely one for each column: as many as columns, and not one amount in two units."""
-    units = {amount.unit for amount in own}
-    in_one_unit = len(units) == 1 and "" not in units  # "300 kcal 1000 kcal", whatever its name says
-    return len(own) == column + 1 and (in_one_unit or (len(units - {""}) < 2 and len(beside_name) < 2))
+    """Whether the row's values are surely one for each column: as many as columns, and not one amount in two units.
+    Two spellings of one unit are one unit: "18 g 120 gm" (CodeRabbit on 3c01fa1)."""
+    units = {_meaning(amount.unit) for amount in own}
+    in_one_unit = len(units) == 1 and None not in units  # "300 kcal 1000 kcal", whatever its name says
+    named = {_meaning(unit) for unit in beside_name}
+    return len(own) == column + 1 and (in_one_unit or (len(units - {None}) < 2 and len(named) < 2))
+
+
+def _meaning(unit: str) -> tuple[str, Decimal] | None:
+    """What a unit stands for, whatever its spelling: "g" and "gm" are one unit, "kcal" and "kJ" two. None: no unit."""
+    if unit in _GRAMS:
+        return "g", _GRAMS[unit]
+    if unit in _KCAL:
+        return "kcal", _KCAL[unit]
+    return None
 
 
 def nutrition_problems(text: str) -> list[str]:

@@ -730,6 +730,7 @@ def test_a_table_that_prints_its_serving_column_first_is_read_from_its_per_100_c
     "(Per pack 200 g)\n(Per 100 g)",
     "Per serving (4 x 50 g)\nPer 100 g",  # CodeRabbit on fc3a001: a serving of several pieces
     "Per serve (4×50g)\nPer 100 g",
+    "Per serving (200 g)\nPer 100 g (2 pieces per serving)",  # CodeRabbit on 3c01fa1: a note, not a column
 ])
 def test_a_serving_column_headed_on_a_line_above_is_not_read_as_the_per_100_one(headings):
     """CodeRabbit's re-check of #16: only the line that says "per 100 g" was searched for a serving column."""
@@ -777,12 +778,21 @@ def test_a_table_that_prints_its_per_100_column_first_is_read_as_before():
     assert (values["energy"], values["carbohydrate"]) == (500, 60)
 
 
-def test_the_line_that_says_per_100_g_decides_the_order_when_it_names_both_columns():
+@pytest.mark.parametrize("heading", ["Per 100 g, per serving (30 g)", "Per (100 g)   Per serve 30 g"])
+def test_the_line_that_says_per_100_g_decides_the_order_when_it_names_both_columns(heading):
     """CodeRabbit on fc3a001: a serving's heading on the line above made the per-100 column the second, though the
     line that says "per 100 g" prints it first, so 120 g of carbohydrate in 100 g was read as 18 and passed."""
-    text = "Per serving (30 g)\nPer 100 g, per serving (30 g)\nEnergy (kcal) 500 150\nCarbohydrate (g) 120 18"
+    text = f"Per serving (30 g)\n{heading}\nEnergy (kcal) 500 150\nCarbohydrate (g) 120 18"
     assert read_values(text)["carbohydrate"] == 120
     assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+
+
+def test_two_spellings_of_one_unit_are_one_value_for_each_column():
+    """CodeRabbit on 3c01fa1: "18 g" and "120 gm" are both grams, so each column has its value."""
+    text = "Per serving (30 g), per 100 g\nCarbohydrate 18 g 120 gm"
+    assert read_values(text)["carbohydrate"] == 120
+    assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+    assert "carbohydrate" not in read_values("Per serving (30 g), per 100 g\nCarbohydrate 18 g 120 mg")
 
 
 def test_a_row_with_one_value_in_a_serving_first_table_keeps_the_nutrient_but_not_a_value():
