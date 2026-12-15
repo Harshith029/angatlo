@@ -194,7 +194,8 @@ def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHel
     if not settings.demo_helper or not isinstance(bot.messenger, WebChat) or bot.translator is None:
         return None
     return DemoHelper(handoffs=bot.handoffs, cases=bot.cases, shops=bot.shops, runtime=bot.runtime, queue=queue,
-                      audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter), now=utc_now)
+                      audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter, bot.guard),
+                      now=utc_now)
 
 
 class JsonLines(logging.Formatter):

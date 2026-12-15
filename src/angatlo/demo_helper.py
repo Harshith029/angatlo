@@ -12,7 +12,9 @@ Every other kind of task waits for a person, as always, and so does a label the 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
 without telling her case, as the console does. A task is checked with its newest details: one task of a kind stays
 open for her case, with what she said last (SqliteHandoffs.open). A failure is logged with its error type and tried again after a
-wait, so it never strands her; the note is said once per task. Nothing here is a real FoSCoS check or a real shop.
+wait, so it never strands her. The note is said once per task, once it has gone out. A note that fails holds nothing
+back, except the note on her chat's own limit: it alone tells her why her chat waits, so her task stays open until it
+is said. The note's translation is paid from her chat's own limit. Nothing here is a real FoSCoS check or a real shop.
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from angatlo.agent.india_time import india_date
 from angatlo.agent.state import Case
 from angatlo.console_forms import current_answers, form_for, read_form, read_shop
 from angatlo.runtime.compose import compose
-from angatlo.runtime.ports import CASE_LIMIT, DAY_LIMIT, Messenger, ServiceError, Translator
+from angatlo.runtime.ports import CASE_LIMIT, DAY_LIMIT, CaseSpending, Messenger, ServiceError, Translator
 from angatlo.runtime.sqlite_store import Handoff, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteMeter, SqliteShops
 
 LOG = logging.getLogger(__name__)
@@ -70,16 +72,25 @@ def _closes(task: Handoff) -> bool:
     return task.kind in KINDS or bool(spending_limit(task))
 
 
-class DemoNote:
-    """Says a note to her, in her language, through her chat as every fixed message goes (runtime/compose.py)."""
+class NoteNotSent(Exception):
+    """Her chat's limit note did not go out. Nothing else tells her why her chat waits, so her task stays open."""
 
-    def __init__(self, messenger: Messenger, translator: Translator, meter: SqliteMeter) -> None:
+
+class DemoNote:
+    """Says a note to her, in her language, through her chat as every fixed message goes (runtime/compose.py). A
+    translation not kept yet is paid from her chat's own AI limit, as the bot's replies to her are: past that
+    limit she gets the English."""
+
+    def __init__(self, messenger: Messenger, translator: Translator, meter: SqliteMeter,
+                 spending: CaseSpending) -> None:
         self._messenger, self._translator, self._meter = messenger, translator, meter
+        self._spending = spending
 
     def __call__(self, case: Case, message: str = NOTE) -> None:
         if not self._messenger.reaches(case.maker_id):
             return
-        composed = compose(Say(message), case.language, self._translator, web=True)
+        with self._spending.for_case(case.case_id):
+            composed = compose(Say(message), case.language, self._translator, web=True)
         if composed.translated_characters:
             self._meter.record(case.case_id, "sarvam_translate", "characters", composed.translated_characters)
         self._messenger.send_text(case.maker_id, composed.body)
@@ -180,7 +191,8 @@ class DemoHelper:
             return
         limit = spending_limit(current)
         if limit == CASE_LIMIT:  # this chat may spend no more, so new photos would go unread too: her chat waits
-            self._tell(task.id, case, BUDGET_NOTES[limit])
+            if not self._tell(task.id, case, BUDGET_NOTES[limit]):
+                raise NoteNotSent("her chat's limit note was not sent")  # tried again after the wait
             if self._handoffs.close(covered):
                 self._record(task)
             return
@@ -210,16 +222,20 @@ class DemoHelper:
             raise ValueError(f"the demo answer is not accepted ({len(problems)} problems)")
         return facts
 
-    def _tell(self, task_id: int, case: Case, message: str) -> None:
-        """The note, once per task; a failure to say it is logged and never holds her back."""
+    def _tell(self, task_id: int, case: Case, message: str) -> bool:
+        """Says the note once per task, and whether it has gone out. A note that fails is logged, and said again if
+        her task is tried again; only her chat's limit note holds her task back for it (_close_for)."""
         with self._lock:
             if task_id in self._noted:
-                return
-            self._noted.add(task_id)
+                return True
         try:
             self._note(case, message)
         except (ServiceError, OSError) as error:
             LOG.warning("demo helper's note not sent", extra={"error": type(error).__name__})
+            return False
+        with self._lock:
+            self._noted.add(task_id)
+        return True
 
     def _record(self, task: Handoff) -> None:
         try:

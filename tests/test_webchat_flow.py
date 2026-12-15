@@ -13,6 +13,7 @@ import re
 import zipfile
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 
 import httpx
 import pytest
@@ -25,7 +26,7 @@ from angatlo.agent.messages import FIRST_MESSAGES, MESSAGES
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.progress import LABEL, LISTING, NOT_STARTED, PHOTOS, QUESTIONS
 from angatlo.agent.state import Case, Stage
-from angatlo.app import Bot, build, console_app, web_chat_for
+from angatlo.app import Bot, build, console_app, demo_helper_for, web_chat_for
 from angatlo.demo_helper import DemoHelper, DemoNote
 from angatlo.runtime.sqlite_store import Database, SqliteAudit
 from angatlo.runtime.timers import TimerScheduler
@@ -487,11 +488,30 @@ def test_on_the_demo_her_photos_past_the_days_ai_budget_are_explained_and_asked_
         assert phone.steps()[-2:] == ["ai_budget_used", "helper_takes_over"]
         helper = DemoHelper(handoffs=web.bot.handoffs, cases=web.bot.cases, shops=web.bot.shops,
                             runtime=web.bot.runtime, queue=RunNow(), audit=web.bot.audit,
-                            note=DemoNote(web.bot.messenger, web.bot.translator, web.bot.meter), now=web.clock,
-                            clock=lambda: 0.0, delay=0.0)
+                            note=DemoNote(web.bot.messenger, web.bot.translator, web.bot.meter, web.bot.guard),
+                            now=web.clock, clock=lambda: 0.0, delay=0.0)
         helper.run_once()
         assert MESSAGES["demo_budget_day"] in phone.angatlo_said()
         assert phone.case().stage == Stage.PHOTOS and phone.steps()[-1] == "ask_photos"
         assert web.bot.handoffs.waiting() == []
+    finally:
+        web.close()
+
+
+def test_on_the_demo_her_chats_own_ai_limit_holds_for_the_helpers_note_too(tmp_path, monkeypatch):
+    """The demo helper as the app builds it: past her chat's own AI limit, its note to her is not translated on
+    the day's budget either, so she reads it in English (code review, 15 Dec). Her limit is 1 paisa here, so
+    every paid call for her chat is refused from the start."""
+    settings = Settings(sarvam_api_key="test-key", demo_helper=True, sarvam_case_rupees=Decimal("0.01"))
+    web = Web(tmp_path, monkeypatch, settings)
+    monkeypatch.setattr("angatlo.app.DemoHelper", partial(DemoHelper, clock=lambda: 0.0, delay=0.0))
+    try:
+        phone = Phone(web)
+        start(phone)  # in Kannada
+        send_her_label(phone)
+        assert [task.detail.get("budget") for task in web.bot.handoffs.waiting()] == ["case"]
+        demo_helper_for(web.bot, settings, RunNow()).run_once()
+        assert MESSAGES["demo_budget_case"] in phone.angatlo_said()
+        assert web.sarvam.asked("translate") == [] and web.bot.handoffs.waiting() == []
     finally:
         web.close()
