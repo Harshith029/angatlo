@@ -1,7 +1,7 @@
 """The demo helper: on a public demo it closes the two café-helper tasks a judge would wait on, the way a person
 would, and says plainly that the step is simulated. Real stores, a fake runtime and a fake voice."""
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -99,11 +99,11 @@ def world(tmp_path):
     shops = SqliteShops(database, lambda: NOW)
     audit = SqliteAudit(database, lambda: NOW)
 
-    def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None):
+    def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None, now=lambda: NOW):
         return DemoHelper(handoffs=handoffs, cases=store or cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
                           audit=audit, note=lambda case, message: told.append(
                               case.maker_id if message == NOTE else (case.maker_id, message)),
-                          clock=clock, now=lambda: NOW,
+                          clock=clock, now=now,
                           delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
@@ -167,6 +167,33 @@ def test_a_label_the_days_ai_budget_left_unread_asks_her_to_send_it_again_after_
     assert world.handoffs.waiting() == []
 
 
+@pytest.mark.parametrize(("closed_after", "note"), [(5, "demo_budget_day"), (8, "demo_budget_new_day")])
+def test_she_is_told_to_wait_for_midnight_only_while_it_is_still_ahead(world, closed_after, note):
+    """A read the day's budget refused at 23:59:54 India time may be closed after midnight, when the budget has
+    started again: then she is not told to wait for midnight, only that she can send her photos now (code review,
+    15 Dec)."""
+    refused = datetime(2026, 12, 14, 18, 29, 54, tzinfo=UTC)  # 23:59:54 India time
+    SqliteHandoffs(world.database, lambda: refused).open(CASE, "unreadable_label", {"photos": "2", "budget": "day"})
+    helper = world.make(now=lambda: refused + timedelta(seconds=closed_after))
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert world.told == [(MAKER, note)]
+    assert world.runtime.resolved == [(MAKER, "unreadable_label", {})]  # her chat asks for her photos again
+    assert world.handoffs.waiting() == []
+
+
+def test_a_day_budget_task_whose_time_cannot_be_read_is_taken_as_todays(world):
+    world.handoffs.open(CASE, "unreadable_label", {"photos": "2", "budget": "day"})
+    with world.database.transaction() as connection:
+        connection.execute("UPDATE handoffs SET opened_at = 'not a time'")
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert world.told == [(MAKER, "demo_budget_day")] and world.handoffs.waiting() == []
+
+
 def test_a_label_her_chats_ai_limit_left_unread_tells_her_to_start_a_new_chat(world):
     world.handoffs.open(CASE, "unreadable_label", {"photos": "2", "budget": "case"})
     helper = world.make()
@@ -204,6 +231,7 @@ def test_each_budget_note_is_a_message_in_the_catalogue():
     assert set(BUDGET_NOTES) == {"day", "case"}
     assert "midnight India time" in MESSAGES[BUDGET_NOTES["day"]]
     assert "Start a new chat" in MESSAGES[BUDGET_NOTES["case"]]
+    assert "started again" in MESSAGES["demo_budget_new_day"] and "midnight" not in MESSAGES["demo_budget_new_day"]
 
 
 def test_a_task_a_person_closed_meanwhile_is_left_alone(world):

@@ -71,6 +71,8 @@ MESSAGES = MappingProxyType({
                     "Please type it instead.",
     "demo_budget_day": "This is a demo, so no café helper will read it. The demo's AI budget for today is used up. "
                        "It starts again at midnight India time: please send your photos again after that.",  # demo only
+    "demo_budget_new_day": "This is a demo, so no café helper will read it. A new day has started, so the demo's AI "
+                           "budget has started again: please send your photos again now.",  # demo only
     "demo_budget_case": "This is a demo, so no café helper will read it. This chat has used up its AI limit. To try "
                         "again, open the Menu and tap Start a new chat.",  # demo only
     "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",

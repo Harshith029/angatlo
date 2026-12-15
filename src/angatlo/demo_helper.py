@@ -5,8 +5,9 @@ opens, this closes it the way the helper console does, and tells her plainly tha
 - verify_fssai: her number is marked as checked (the facts the console's form sends).
 - listing_error: a made-up demo shop in Mysuru is saved, with an example.com email, then her listing is checked again.
 - unreadable_label, when an AI spending limit stopped the read (runtime/spend.py), which no person can lift on the
-  demo: past the day's budget she is told it starts again at midnight India time, and her chat asks for her photos
-  again; past her chat's own limit she is told to start a new chat, and this one waits.
+  demo: past the day's budget she is told it starts again at midnight India time (or, if midnight has passed since
+  her photos were refused, that it has started again), and her chat asks for her photos again; past her chat's own
+  limit she is told to start a new chat, and this one waits.
 Every other kind of task waits for a person, as always, and so does a label the AI could not read.
 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
@@ -22,7 +23,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from types import MappingProxyType
 from typing import Protocol
@@ -40,6 +41,7 @@ NOTE = "demo_helper_note"
 KINDS = ("verify_fssai", "listing_error")
 UNREADABLE = "unreadable_label"
 BUDGET_NOTES = MappingProxyType({DAY_LIMIT: "demo_budget_day", CASE_LIMIT: "demo_budget_case"})  # by the limit
+NEW_DAY_NOTE = "demo_budget_new_day"  # the day's budget refused her photos before midnight India time, and has reset
 DELAY_SECONDS = 6.0  # a person takes a moment
 RETRY_SECONDS = 30.0
 EVERY_SECONDS = 2.0
@@ -70,6 +72,14 @@ def spending_limit(task: Handoff) -> str:
 
 def _closes(task: Handoff) -> bool:
     return task.kind in KINDS or bool(spending_limit(task))
+
+
+def _india_day(stamp: str) -> date | None:
+    """The India date of a task's time, or None for a time it cannot read."""
+    try:
+        return india_date(datetime.fromisoformat(stamp))
+    except ValueError:
+        return None
 
 
 class NoteNotSent(Exception):
@@ -199,10 +209,19 @@ class DemoHelper:
         facts = self._facts(current, case)  # its newest details: she may have given another number since
         if facts is None:
             return
-        self._tell(task.id, case, BUDGET_NOTES.get(limit, NOTE))
+        self._tell(task.id, case, self._note_for(current, limit))
         self._runtime.resolve_handoff(maker_id, task.kind, facts)
         if self._handoffs.close(covered):
             self._record(task)
+
+    def _note_for(self, task: Handoff, limit: str) -> str:
+        """The note for a task it closes and answers. A read the day's budget refused on an earlier India day is not
+        told to wait for midnight: the budget has started again since (code review, 15 Dec). A budget task is opened
+        when her photos are refused, as her chat reads no photos while a helper's task waits for her."""
+        opened = _india_day(task.opened_at)
+        if limit == DAY_LIMIT and opened is not None and opened < india_date(self._now()):
+            return NEW_DAY_NOTE
+        return BUDGET_NOTES.get(limit, NOTE)
 
     def _facts(self, task: Handoff, case: Case) -> dict[str, str] | None:
         form = form_for(task.kind, task.detail, web=True)
