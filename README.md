@@ -6,9 +6,28 @@ A voice agent that takes a home food maker from the label she already prints to 
 
 **Why a web chat:** Angatlo was built on WhatsApp, but Meta restricted its WhatsApp business on 2 Dec 2026. The web chat took WhatsApp's place behind the same port, so the agent, the voice, the label check and the helper console did not change. The WhatsApp code stays, switched off by one setting: `ANGATLO_CHANNEL=whatsapp` switches it back. See `docs/adr/0004-web-chat-channel.md`.
 
+## Test it yourself
+
+The live demo is at **https://angatlo.onrender.com**. There is no app and no login; it works on any phone or laptop.
+
+1. Tap your language
+2. Send photos of a food label
+3. Answer by tap, typing or voice
+4. Approve your label and your test listing
+
+No food label at hand? Send this sample: [docs/sample-label.jpg](docs/sample-label.jpg), a mango pickle label we made up.
+
+Good to know:
+
+- The free server sleeps. The first page can take up to a minute.
+- English is the quickest way to test. In the Indian languages, Angatlo also speaks its replies.
+- On this demo the café helper's check is simulated, and the chat says so. The listing is a test listing: it is not sent to ONDC.
+- Please do not send real personal details. Everything is wiped when the server restarts.
+- The demo stops paid AI work after ₹50 a day (India time). Past that, replies come as English text and new label photos wait for a helper, so a new test cannot finish until the next day.
+
 ## What works today
 
-- **The web chat:** she opens a link, or scans the QR code a laptop shows, and lands in a chat window: Angatlo's first message, a mango **Check my label** button and a three-picture example. She taps her language, or just types in it. The first screen is in English, Kannada, Telugu or Hindi, whichever her phone uses; seven more languages are one tap away. There is no login: a cookie on her phone keeps her chat. Above the chat she sees her four steps: label photos, questions, new label and sell online. **Delete my data** removes her case, her chat and her files (`webchat.py`, `adapters/webchat.py`, `templates/chat.html`). The page's pictures are drawn in it (`templates/chat_art.html`), and it uses Noto Sans, served by the bot itself (`static/chat.css`, `web_fonts.py`), so it asks no other site for anything.
+- **The web chat:** she opens a link, or scans the QR code a laptop shows, and lands in a chat window: Angatlo's first message, a mango **Check my label** button and a three-picture example. She taps her language, or just types in it. The first screen is in English, Kannada, Telugu or Hindi, whichever her phone uses; seven more languages are one tap away. A globe button above the chat changes the language at any time, with her answers kept, and **Start a new chat** in the menu begins again from nothing. There is no login: a cookie on her phone keeps her chat. Above the chat she sees her four steps: label photos, questions, new label and sell online. **Delete my data** removes her case, her chat and her files (`webchat.py`, `adapters/webchat.py`, `templates/chat.html`). The page's pictures are drawn in it (`templates/chat_art.html`), and it uses Noto Sans, served by the bot itself (`static/chat.css`, `web_fonts.py`), so it asks no other site for anything.
 - **Voice and translation:** Sarvam hears her voice notes, and translates and speaks the bot's English replies in her language (`adapters/sarvam.py`). Fixed messages are translated and spoken once per language, then reused (`runtime/phrases.py`). The team reviews and corrects them with `cli/phrases.py`.
 - **The label reader:** Sarvam's Document AI reads her label photos (`adapters/label_reader_sarvam.py`), after a check that each photo is sharp and bright enough (`adapters/photo_check.py`). It was chosen in a bake-off on graded test labels (`cli/bakeoff.py`).
 - **Label rules:** 15 FSSAI label checks, each citing its regulation (`rules/`).

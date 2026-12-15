@@ -34,6 +34,7 @@ from typing import Any
 from angatlo.agent.india_time import india_date
 from angatlo.agent.state import Case
 from angatlo.catalogue import SellerApp
+from angatlo.runtime.answers import NEW_CHAT_COMMAND
 from angatlo.runtime.case_codec import CodecError, decode_case, encode_case
 from angatlo.runtime.listing import SellerProfile
 from angatlo.runtime.ports import (
@@ -403,6 +404,8 @@ class SqliteCaseStore:
         older copies of them are erased, once (CodeRabbit on #9)."""
         with self._db.transaction() as connection:
             _delete_her_rows(connection, maker_id)
+            # and the kept "/new" that asked for this, if one did: run again at a restart, it would delete her next chat
+            connection.execute(f"DELETE FROM intake WHERE rowid = ({_FIRST_NEW_CHAT_OF})", (maker_id, NEW_CHAT_COMMAND))
         self._db.erase_deleted()
 
     def erase_deleted(self) -> bool:
@@ -494,7 +497,8 @@ class SqliteIntake:
 
         Their inbox claims are released, so the runtime runs them again instead of dropping them as
         repeats. Call it only at startup, before any worker runs: a message running now would run twice.
-        A row that cannot be read is dropped with a warning, or it would block every start."""
+        A row that cannot be read is dropped with a warning, or it would block every start. A "/new" kept here was
+        not carried out: the step that deletes her chat for it takes its row away too (SqliteCaseStore.purge)."""
         with self._db.transaction() as connection:
             rows = connection.execute("SELECT message_id, body FROM intake ORDER BY rowid").fetchall()
             connection.execute("DELETE FROM inbox WHERE message_id IN (SELECT message_id FROM intake)")
@@ -1021,6 +1025,10 @@ _SENT_BY = "CASE WHEN json_valid(body) THEN json_extract(body, '$.maker_id') END
 # (server.forget logs it): it waits for nothing, so it does not keep her chat (CodeRabbit on #9).
 _WAITING_MESSAGE_OF = ("SELECT 1 FROM intake WHERE NOT EXISTS (SELECT 1 FROM inbox WHERE inbox.message_id = "
                        f"intake.message_id) AND {_SENT_BY}")
+# Her first "/new" in the journal. Her messages run one at a time and in order, so it is the one running as her chat is
+# deleted for one; a second "/new" behind it has still to run.
+_FIRST_NEW_CHAT_OF = (f"SELECT MIN(rowid) FROM intake WHERE {_SENT_BY}? "
+                      "AND CASE WHEN json_valid(body) THEN TRIM(json_extract(body, '$.text')) END = ?")
 
 
 _HER_CASE_ROWS = ("DELETE FROM handoffs WHERE case_id = ?", "DELETE FROM audit WHERE case_id = ?")

@@ -419,3 +419,53 @@ def test_in_web_mode_an_old_whatsapp_timer_neither_runs_nor_spends(web):
     start(phone)
     send_her_label(phone)  # a web maker's timer beside it runs
     assert [timer.maker_id for timer in web.bot.timers.due()] == [WHATSAPP_MAKER]  # kept for when WhatsApp is back
+
+
+def test_a_wrong_language_is_changed_in_the_middle_of_her_chat_and_nothing_she_gave_is_lost(web):
+    """The user, 15 Dec: "we cant go back ... if i have selected wrong language and started a chat"."""
+    phone = Phone(web)
+    start(phone)  # she tapped Kannada
+    send_her_label(phone)
+    phone.tap("A:q_category:pickle")
+    assert phone.lines()[-2]["tapped"] == ""  # Angatlo's
+    assert [line["tapped"] for line in phone.lines() if line["side"] == "her"][-1] == "A:q_category:pickle"
+    before, asked_in_kannada = phone.case(), phone.angatlo_said()[-1]
+    assert phone.chat()["language"] == KANNADA
+    phone.say("/language en-IN")
+    after = phone.case()
+    assert after.language == "en-IN"
+    assert (after.stage, after.pending, after.facts, after.photo_ids) == (
+        before.stage, before.pending, before.facts, before.photo_ids)
+    assert asked_in_kannada == MARK + phone.angatlo_said()[-1]  # the same question again, now in English
+    phone.say("/language te-IN")
+    assert (phone.case().language, phone.angatlo_said()[-1]) == ("te-IN", asked_in_kannada)
+    assert phone.chat()["language"] == "te-IN"
+    assert json.loads(web.sarvam.asked("translate")[-1].content)["target_language_code"] == "te-IN"
+
+
+def test_a_wrong_language_is_changed_before_she_has_agreed_to_anything(web):
+    phone = Phone(web)
+    phone.say(FIRST_MESSAGES[KANNADA])
+    phone.say("/language en-IN")
+    assert phone.case().language == "en-IN"
+    assert phone.angatlo_said()[-1].startswith("I keep your label photos")  # the question to start, in English
+    phone.tap(CONSENT)
+    assert phone.chat()["agreed"] is True
+
+
+def test_a_new_chat_removes_the_old_one_with_no_goodbye_and_the_next_message_starts_afresh(web):
+    """Her page asks her first, so nothing is left in her chat and her first screen comes back."""
+    phone = Phone(web)
+    start(phone)
+    send_her_label(phone)
+    old = phone.case()
+    [photo, _] = [line["file"] for line in phone.lines() if line["type"] == "image/jpeg"]
+    phone.say("/new")
+    assert (phone.chat()["first"], phone.lines(), phone.case()) == (None, [], None)
+    assert phone.chat()["language"] == ""
+    assert phone.client.get(photo).status_code == 404
+    assert SqliteAudit(web.database).rows(old.case_id) == []
+    phone.say(FIRST_MESSAGES["en-IN"])
+    assert (phone.case().language, phone.case().photo_ids) == ("", ())
+    assert phone.case().case_id != old.case_id
+    assert phone.angatlo_said()[0].startswith("Namaste! I am Angatlo")

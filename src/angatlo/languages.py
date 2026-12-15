@@ -26,6 +26,9 @@ SCRIPTS = (
 MIN_SIGNS = 2  # one stray letter is too little to go on
 WRITING = ("L", "M")  # Unicode's letters and the vowel signs and marks on them; not digits or the danda
 HINDI, MARATHI = "hi-IN", "mr-IN"
+LANGUAGES = frozenset({"en-IN", MARATHI, *(language for _, _, language in SCRIPTS)})
+# What the chat page sends when she picks a language in the middle of her chat: "/language kn-IN"
+_CHOICE = re.compile(r"\s*/language\s+([a-z]{2})-in\s*", re.IGNORECASE)
 
 
 def _any_word(words: str) -> str:
@@ -38,6 +41,13 @@ def _any_word(words: str) -> str:
 _MARATHI = re.compile("ळ|" + _any_word("मराठी आहे आहेत आणि माझे माझं माझा माझी माझ्या पाहिजे तपासा काय"))
 _HINDI = re.compile(_any_word("हिन्दी हिंदी है हैं हूँ हूं नहीं हाँ हां और मेरा मेरी मेरे मुझे यह क्या चाहिए करें कीजिए जाँचें"))
 _MARATHI_SHORT_A = re.compile("[ॅॲ]")  # of ग्रॅम and ॲप: Marathi's, though some keyboards put it in Hindi loanwords
+
+
+def asked_language(text: str) -> str:
+    """The language she chose on her page, or "" for any other words."""
+    found = _CHOICE.fullmatch(text)
+    code = f"{found[1].lower()}-IN" if found else ""
+    return code if code in LANGUAGES else ""
 
 
 def script_language(text: str, now: str = "") -> str:

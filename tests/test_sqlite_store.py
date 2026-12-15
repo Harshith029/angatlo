@@ -429,6 +429,38 @@ def test_a_message_taken_but_not_finished_runs_again_after_a_restart(path):
     again.close()
 
 
+def test_a_new_chat_already_made_is_not_made_again_after_a_restart(path):
+    """CodeRabbit on #17: "/new" was carried out, but its journal row could not be removed. Run again at the next
+    start, it would delete the chat she began since. So the step that deletes her chat takes the row away too."""
+    first = Database(path)
+    made, hi, asked_again, theirs = (Inbound(f"web.{number}", maker, InboundKind.TEXT, text=text) for number, maker, text in (
+        (1, "web:a1", "/new"), (2, "web:a1", "hi"), (3, "web:a1", "/new"), (4, "web:b2", "/new")))
+    intake = SqliteIntake(first)
+    assert all([intake.add(inbound) for inbound in (made, hi, asked_again, theirs)])
+    SqliteCaseStore(first).purge("web:a1")  # the first "/new" ran, and the bot stopped before its row was removed
+    first.close()
+    again = Database(path)
+    assert SqliteIntake(again).unfinished() == [hi, asked_again, theirs]
+    again.close()
+
+
+def test_a_new_chat_not_made_yet_is_made_after_a_restart(path):
+    """CodeRabbit's re-check of #17: "hi" began her case after "/new" was taken in, and the bot stopped before it
+    ran "/new". The case is newer than "/new", and still the one that "/new" is to delete."""
+    first = Database(path)
+    hi = Inbound("web.1", "web:a1", InboundKind.TEXT, text="hi")
+    new_chat = Inbound("web.2", "web:a1", InboundKind.TEXT, text="/new")
+    intake = SqliteIntake(first, clock=lambda: NOW)
+    assert intake.add(hi) and intake.add(new_chat)
+    SqliteCaseStore(first).save(Case("c2", "web:a1"), 0)
+    SqliteAudit(first, clock=lambda: NOW + timedelta(minutes=1)).record("c2", "event", "TextIn")
+    intake.done("web.1")
+    first.close()
+    again = Database(path)
+    assert SqliteIntake(again).unfinished() == [new_chat]
+    again.close()
+
+
 def test_a_damaged_intake_row_is_dropped_instead_of_blocking_every_start(database, path):
     intake = SqliteIntake(database)
     intake.add(Inbound("wamid.1", MAKER, InboundKind.TEXT, text="hi"))

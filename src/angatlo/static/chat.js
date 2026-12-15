@@ -6,7 +6,7 @@
 (() => {
   "use strict";
 
-  const { make, languageOf, write, minutes, openingGuide } = window.AngatloWords;
+  const { make, chatIn, languageOf, write, minutes, openingGuide } = window.AngatloWords;
   const PAGE = JSON.parse(document.getElementById("page-data").textContent);
   const LIMITS = PAGE.limits;
   const sheets = window.AngatloSheets(word, wordInto); // chat-sheets.js: what opens over her chat
@@ -14,6 +14,7 @@
   const QUICK_MS = 2000;
   const QUICK_FOR_MS = 60000;
   const SLOW_MS = 10000;
+  const READ_MS = 15000; // a read still not back by then counts as no connection
   const NOTICE_MS = 20000; // time to read it slowly
   const SAY_MS = 100;
   // A photo's longer side: 3072 keeps a small nutrition table readable (at 2048 it was not, live run, 4 Dec);
@@ -26,7 +27,9 @@
   const RELOADED_KEY = "angatlo-reloaded";
   const SIDES = ["her", "angatlo", "helper"];
   const MEDIA = /^\/chat\/media\/[A-Za-z0-9_-]+$/;
-  const COMMANDS = { "/start": "start", "/help": "help", "/helper": "helper", "/delete": "delete" };
+  const NEW_CHAT = "/new"; // deletes her chat and all she gave, with no goodbye, once she has said yes to it here
+  const COMMANDS = { "/start": "start", "/help": "help", "/helper": "helper", "/delete": "delete", [NEW_CHAT]: "new_chat" };
+  const LANGUAGE_CHOICE = /^\/language ([a-z]{2}-IN)$/; // what choosing a language in her chat sends
   const STEPS = ["step_photos", "step_questions", "step_label", "step_online"]; // her four steps, by their words
   // the buttons that say yes, by their ids: to start, to what she said, to her label, her price and her listing
   const YES = /^(G0:yes|RB:yes|G1|G2|G3):/;
@@ -38,10 +41,12 @@
     notice: $("notice"), tools: $("tools"), recording: $("recording"), stop: $("stop"), write: $("write"),
     text: $("text"), counter: $("counter"), send: $("send"), menu: $("menu"), more: $("more"),
     camera: $("camera-input"), gallery: $("gallery-input"), steps: $("steps"), writing: $("writing"), timer: $("timer"),
-    speak: $("speak"), spoken: $("spoken"), latest: $("latest"),
+    speak: $("speak"), spoken: $("spoken"), latest: $("latest"), fresh: $("new-chat"),
   };
   const state = {
-    language: chosenLanguage(),
+    language: chosenLanguage(), // the page's own words
+    replies: "", // the language Angatlo answers her in, any of the eleven; "" until her chat has started
+    asked: "", // the language she chose last, until her chat is in it
     first: undefined, // her chat's first line at the last read: null while it is empty, undefined before a read
     last: 0, // the last line shown
     agreed: false, // whether she has agreed to start, which shows her the camera and the mic
@@ -83,12 +88,34 @@
     });
     document.querySelectorAll("[data-word-alt]").forEach((node) => { node.alt = word(node.dataset.wordAlt); });
     document.querySelectorAll(".time[data-at]").forEach((stamp) => { stamp.textContent = timeOf(stamp.dataset.at); });
-    document.querySelectorAll("[data-page-language]").forEach((button) => {
-      button.setAttribute("aria-pressed", String(button.dataset.pageLanguage === state.language));
-    });
+    markLanguage();
     promptText();
     view.send.setAttribute("aria-label", word("send"));
     showTop();
+  }
+
+  function markLanguage() {
+    // in her chat, the language she is answered in; on her first screen the page's, which she can change there too
+    const current = chatting() && state.replies ? state.replies : state.language;
+    document.querySelectorAll("[data-page-language]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.pageLanguage === current));
+    });
+    view.more.querySelectorAll(".row").forEach((row) => {
+      if (row.dataset.language === current) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    });
+    nameLanguage($("language-now"), current);
+  }
+
+  function nameLanguage(node, code) {
+    // a language by its own name, in its own letters, as the list of them has it
+    const name = view.more.querySelector(`[data-language="${code}"] .language-name`);
+    if (name) [node.lang, node.textContent] = [name.lang, name.textContent];
+    return Boolean(name);
+  }
+
+  function chatting() {
+    return document.body.dataset.view === "chat";
   }
 
   function showTop() {
@@ -147,7 +174,7 @@
     let reloading = false;
     try {
       for (;;) {
-        const answer = await fetch(`/chat/lines?after=${state.last}`, { cache: "no-store" });
+        const answer = await fetch(`/chat/lines?after=${state.last}`, { cache: "no-store", ...deadline() });
         if (answer.status === 401) {
           reloading = reloadOnce();
           if (!reloading) showCookieError();
@@ -160,6 +187,8 @@
           continue;
         }
         state.first = chat.first;
+        if (chat.first === null) dropDelivered(); // her chat is empty, so what the server took of hers was deleted
+        showReplies(chat.language);
         showLines(chat.lines);
         // a screen reader says the lines that come from now on, not her whole chat again each time she opens it
         if (!chat.more) setTimeout(() => view.log.setAttribute("aria-live", "polite"), SAY_MS);
@@ -180,20 +209,43 @@
     }
   }
 
+  function deadline() {
+    // a browser too old for this has only its own limit, as before
+    return window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(READ_MS) } : {};
+  }
+
   function wait() {
     clearTimeout(state.timer);
     if (document.hidden) return;
     state.timer = setTimeout(read, Date.now() < state.quickUntil ? QUICK_MS : SLOW_MS);
   }
 
+  function choiceIn(line) {
+    const choice = line.side === "her" && LANGUAGE_CHOICE.exec((line.text || "").trim());
+    return choice ? choice[1] : "";
+  }
+
+  function begunIn(lines, change) {
+    // her first message tells it if she tapped a language to begin; else, of Hindi and Marathi, the one she left
+    const hers = lines.find((line) => line.side === "her");
+    const tapped = [...document.querySelectorAll("[data-first]")].find((one) => one.dataset.first === hers.text);
+    if (tapped) return tapped.dataset.language;
+    return change === "hi-IN" ? "mr-IN" : "hi-IN";
+  }
+
   function showLines(lines) {
+    // Hindi and Marathi share their letters, so each line is read in the language her chat had then
+    const change = lines.map(choiceIn).find(Boolean);
+    if (change && !state.last) chatIn(begunIn(lines, change));
     for (const line of lines) {
       if (line.id <= state.last) continue;
+      if (choiceIn(line)) chatIn(choiceIn(line));
       const mine = state.outbox.find((item) => item.line === line.id);
       if (mine) dropFromOutbox(mine); // her own message, now read back
       view.log.append(drawLine(line));
       state.last = line.id;
     }
+    chatIn(state.replies);
     showWelcome();
     settleChips();
     if (lines.length) showTimes();
@@ -220,6 +272,7 @@
     const show = unanswered && state.online && Date.now() < state.quickUntil;
     if (view.writing.hidden !== show) return; // it is as it should be
     view.writing.hidden = !show;
+    if (show) say(word("writing"));
     if (show && state.pinned) scrollDown();
   }
 
@@ -229,20 +282,28 @@
     view.log.replaceChildren();
     state.first = undefined;
     state.last = 0;
-    state.outbox.filter((item) => item.line !== null).forEach(dropFromOutbox); // they were in the deleted chat
+    dropDelivered(); // they were in the deleted chat
+  }
+
+  function dropDelivered() {
+    state.outbox.filter((item) => item.line !== null).forEach(dropFromOutbox);
   }
 
   function showWelcome() {
-    // her first screen shows while her chat is empty, and gives way as soon as she has sent something
-    const home = state.first === null && !view.log.children.length && !state.outbox.length;
+    // her first screen shows while her chat is empty, and gives way as soon as she has sent something. It also shows
+    // when her chat could not be read at all: she can still choose a language, and what she has comes back with the line
+    const unread = state.first === undefined && !state.online;
+    const home = (state.first === null || unread) && !view.log.children.length && !state.outbox.length;
     const screen = home ? "welcome" : "chat";
     if (document.body.dataset.view === screen) return;
+    if (view.more.open) view.more.close(); // its languages were listed for the other view
     $("loading").hidden = true;
     document.body.dataset.view = screen;
     view.welcome.hidden = !home;
     view.chat.scrollTop = 0;
     view.latest.hidden = true;
     state.pinned = true;
+    markLanguage();
     promptText();
   }
 
@@ -258,9 +319,18 @@
     view.tools.hidden = !state.agreed || state.take !== null;
   }
 
+  function showReplies(code) {
+    const replies = code || "";
+    if (replies === state.asked) state.asked = "";
+    if (replies === state.replies) return;
+    state.replies = replies;
+    chatIn(replies);
+    markLanguage();
+  }
+
   function showStep(step) {
     state.step = Number.isInteger(step) ? step : 0;
-    const firstPhoto = state.agreed && state.step === 1 && !view.log.querySelector(".line-her .picture");
+    const firstPhoto = state.agreed && state.step === 1 && !view.log.querySelector('[data-side="her"] .picture'); // not a refused one
     const showTips = firstPhoto && !state.outbox.some((item) => item.kind === "photo");
     if ($("photo-tips").hidden === showTips) {
       $("photo-tips").hidden = !showTips;
@@ -309,11 +379,12 @@
     // rather than another automatic retry or a form that cannot receive her reply.
     stopRecording(false);
     sheets.closePicture();
-    if (view.menu.open) view.menu.close();
+    document.querySelectorAll("dialog[open]").forEach((sheet) => sheet.close()); // one left open would cover the button
     document.body.dataset.view = "blocked";
     $("loading").hidden = true;
     view.welcome.hidden = true;
     $("cookie-error").hidden = false;
+    $("cookie-retry").focus();
   }
 
   // ---------- drawing a line ----------
@@ -322,6 +393,7 @@
     const side = SIDES.includes(line.side) ? line.side : "angatlo";
     const node = make("li", `line line-${side}`);
     node.dataset.side = side;
+    node.dataset.tapped = line.tapped || "";
     const bubble = node.appendChild(make("div", "bubble"));
     if (side === "helper") bubble.append(wordInto(make("p", "who"), "helper_name"));
     if (MEDIA.test(line.file || "")) drawFile(line, side, bubble);
@@ -340,9 +412,14 @@
       const guide = openingGuide(text);
       if (guide) return guide;
     }
-    const command = side === "her" ? COMMANDS[text.trim()] : undefined; // a menu choice shows as its name
     const words = make("p", "words");
-    return command ? wordInto(words, command) : write(words, text, side === "angatlo");
+    if (side === "her") { // a choice from the menu or the languages shows as its name
+      const command = COMMANDS[text.trim()];
+      if (command) return wordInto(words, command);
+      const choice = LANGUAGE_CHOICE.exec(text.trim());
+      if (choice && nameLanguage(words, choice[1])) return words;
+    }
+    return write(words, text, side === "angatlo");
   }
 
   function drawFile(line, side, bubble) {
@@ -408,6 +485,7 @@
     for (const choice of buttons) {
       const chip = row.appendChild(make("button", YES.test(choice.id) ? "chip chip-yes" : "chip", choice.title));
       chip.type = "button";
+      chip.dataset.button = choice.id;
       const language = languageOf(choice.title);
       if (language) chip.lang = language;
       chip.addEventListener("click", () => {
@@ -421,25 +499,20 @@
 
   function settleChips() {
     // a question takes taps until she answers it: anything of hers after it, sent or on its way. The button she
-    // answered with is ticked, also when she opens her chat again. A message the server refused for good answers
-    // nothing, so the question before it takes taps again
-    let answer = state.outbox.length ? wordsOf(state.outbox[0].node) : null;
+    // tapped is ticked, by its id, also when she opens her chat again: the same word typed ticks none. A message the
+    // server refused for good answers nothing, so the question before it takes taps again
+    let tapped = state.outbox.length ? state.outbox[0].button || "" : null; // null while nothing of hers came after it
     const lines = view.log.children;
     for (let at = lines.length - 1; at >= 0; at -= 1) {
-      if (lines[at].dataset.side === "her") answer = wordsOf(lines[at]);
+      if (lines[at].dataset.side === "her") tapped = lines[at].dataset.tapped;
       else lines[at].querySelectorAll(".chip").forEach((chip) => {
-        const chosen = chip.textContent === answer;
-        chip.disabled = answer !== null;
+        const chosen = chip.dataset.button === tapped;
+        chip.disabled = tapped !== null;
         chip.classList.toggle("chosen", chosen);
         if (chosen) chip.setAttribute("aria-pressed", "true"); // the tick, for a screen reader
         else chip.removeAttribute("aria-pressed");
       });
     }
-  }
-
-  function wordsOf(line) {
-    const words = line.querySelector(".words");
-    return words ? words.textContent : ""; // a photo or a voice note has none
   }
 
   function timeOf(at) {
@@ -572,6 +645,10 @@
   }
 
   function refuse(item, failure) {
+    if (item.text !== NEW_CHAT && state.outbox.some((other) => other.text === NEW_CHAT)) {
+      dropFromOutbox(item); // it was for the chat she is leaving
+      return;
+    }
     if (failure.again) {
       showStatus(item, "failed", failure.key);
       say(`${word(failure.key)} ${word("tap_again")}`);
@@ -788,11 +865,32 @@
     view.counter.textContent = `${used}/${LIMITS.text}`;
   }
 
-  function startIn(firstMessage) {
+  // ---------- her language, and a new chat ----------
+
+  function startIn(button) {
     // a language she tapped: its first message, in its own script, starts her chat in it
     if (view.welcome.hidden) return;
-    send({ kind: "text", text: firstMessage });
+    showReplies(button.dataset.language);
+    send({ kind: "text", text: button.dataset.first });
     view.chat.focus({ preventScroll: true }); // the button she tapped is gone from the page
+  }
+
+  function changeLanguage(code) {
+    // the page's own words change too, or turn to English for a language the page is not written in. In her chat
+    // Angatlo then asks her step again in it, and everything she has sent stays (languages.py)
+    useLanguage(PAGE.order.includes(code) ? code : ENGLISH);
+    if (!chatting() || code === (state.asked || state.replies)) return;
+    state.asked = code; // the one she wants now: her chat may still be read in the one before
+    send({ kind: "text", text: `/language ${code}` });
+  }
+
+  function startAgain() {
+    // she said yes: what has not gone yet was for the chat she leaves
+    view.fresh.close();
+    stopRecording(false);
+    state.outbox.filter((item) => item.status !== "sending").forEach(dropFromOutbox);
+    state.asked = "";
+    send({ kind: "text", text: NEW_CHAT });
   }
 
   // ---------- what she taps ----------
@@ -803,7 +901,10 @@
     if (!words) return;
     view.text.value = "";
     showCounter();
-    send({ kind: "text", text: words });
+    const chosen = LANGUAGE_CHOICE.exec(words);
+    if (chosen && chatting()) state.asked = chosen[1]; // typed, it takes the place of the one she chose before
+    if (words === NEW_CHAT) view.fresh.showModal(); // typed, it asks her first as well, whichever view shows
+    else send({ kind: "text", text: words });
   });
   view.text.addEventListener("input", showCounter);
   view.text.addEventListener("keydown", (event) => {
@@ -814,17 +915,15 @@
   });
   document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
     useLanguage(button.dataset.language);
-    startIn(button.dataset.first);
+    startIn(button);
   }));
-  $("begin").addEventListener("click", () => {
-    const button = document.querySelector(`.language[data-language="${state.language}"]`);
-    startIn(button.dataset.first);
-  });
+  $("begin").addEventListener("click", () => startIn(document.querySelector(`.language[data-language="${state.language}"]`)));
   $("cookie-retry").addEventListener("click", () => location.reload());
-  view.more.querySelectorAll("[data-first]").forEach((button) => button.addEventListener("click", () => {
+  view.more.querySelectorAll(".row").forEach((button) => button.addEventListener("click", () => {
     view.more.close();
-    startIn(button.dataset.first);
+    if (chatting()) changeLanguage(button.dataset.language); else startIn(button);
   }));
+  $("new-chat-yes").addEventListener("click", startAgain);
   $("camera").addEventListener("click", () => view.camera.click());
   $("gallery").addEventListener("click", () => view.gallery.click());
   [view.camera, view.gallery].forEach((input) => input.addEventListener("change", () => {
@@ -840,7 +939,8 @@
       view.menu.close();
       send({ kind: "text", text: button.dataset.command });
     } else if (button && button.dataset.pageLanguage) {
-      useLanguage(button.dataset.pageLanguage);
+      if (chatting()) view.menu.close(); // her step comes again below, in the language she chose
+      changeLanguage(button.dataset.pageLanguage);
     }
   });
   document.addEventListener("visibilitychange", () => {

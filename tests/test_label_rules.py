@@ -722,9 +722,82 @@ def test_a_table_that_prints_its_serving_column_first_is_read_from_its_per_100_c
     assert nutrition(SERVING_FIRST).status == Status.PRESENT
 
 
+@pytest.mark.parametrize("headings", [
+    "Per serving (200 g)\nPer 100 g",  # CodeRabbit's example
+    "Per serving (200  g)\nPer 100 g",  # and its re-check of #17: the reader keeps both spaces
+    "Nutrition facts\nPer Serve 200 g\nPer 100 g",
+    "Amount per portion:\n- per 100 g",
+    "(Per pack 200 g)\n(Per 100 g)",
+    "Per serving (4 x 50 g)\nPer 100 g",  # CodeRabbit on fc3a001: a serving of several pieces
+    "Per serve (4×50g)\nPer 100 g",
+    "Per serving (200 g)\nPer 100 g (2 pieces per serving)",  # CodeRabbit on 3c01fa1: a note, not a column
+    "Per serving (200 g)\nPer 100 g, 2 pieces per serving",
+])
+def test_a_serving_column_headed_on_a_line_above_is_not_read_as_the_per_100_one(headings):
+    """CodeRabbit's re-check of #16: only the line that says "per 100 g" was searched for a serving column."""
+    text = headings + SERVING_FIRST.partition("per 100 g")[2]
+    values = read_values(text)
+    assert (values["energy"], values["carbohydrate"], values["fat"]) == (500, 60, 20)
+    assert nutrition_problems(text) == []
+
+
+NOTE_ABOVE = ("Nutrition information\nPer 100 g\nEnergy (kcal) 500\nProtein (g) 20\nCarbohydrate (g) 120\n"
+              "Total sugars (g) 10\nTotal fat (g) 20")
+
+
+@pytest.mark.parametrize("note", ["Per serving (30 g): 150 kcal", "Per serving (2 x 15 g): 150 kcal", "Per pack 4 servings",
+                                  "Best enjoyed 1 spoon per serving"])
+def test_a_note_about_servings_above_the_table_is_no_column(note):
+    """CodeRabbit on #17: the note was taken for a column, so 120 g of carbohydrate in 100 g passed unchecked."""
+    for text in (f"{note}\n{NOTE_ABOVE}", f"{note}\n{NOTE_ABOVE.partition(chr(10))[2]}"):
+        assert read_values(text)["carbohydrate"] == 120
+        assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+
+
+def test_two_values_that_both_name_their_unit_are_the_two_columns():
+    """CodeRabbit on #17: the row's name has two units, but each value says which one it is in."""
+    heading = "Per serving (30 g), per 100 g\n"
+    assert read_values(heading + "Energy (kcal/kJ) 300 kcal 1000 kcal")["energy"] == 1000
+    assert "energy" not in read_values(heading + "Energy 250 kcal 1046 kJ")  # one column, in two units
+
+
+@pytest.mark.parametrize("count", ["Servings per pack: 8\nPer 100 g", "Servings per pack: 8, per 100 g"])
+def test_how_many_servings_a_pack_holds_is_no_column(count):
+    values = read_values(f"{count}\nEnergy (kcal) 500\nCarbohydrate (g) 120")
+    assert (values["energy"], values["carbohydrate"]) == (500, 120)
+
+
+@pytest.mark.parametrize("heading", ["Per serving (30 g), per 100 g", "Per serving (30 g)\nPer 100 g"])
+def test_two_energy_units_are_not_taken_for_the_two_columns(heading):
+    """250 kcal and 1046 kJ for one column, or 250 for a serving and 1046 for 100 g? Not certain, so not checked."""
+    text = heading + "\nEnergy (kcal/kJ) 250/1046\nCarbohydrate (g) 18 60"
+    assert "energy" not in read_values(text) and nutrition_problems(text) == []
+
+
 def test_a_table_that_prints_its_per_100_column_first_is_read_as_before():
     values = read_values("Per 100 g, per serving (30 g)\nEnergy (kcal) 500 150\nCarbohydrate (g) 60 18")
     assert (values["energy"], values["carbohydrate"]) == (500, 60)
+
+
+@pytest.mark.parametrize("heading", [
+    "Per 100 g, per serving (30 g)", "Per (100 g)   Per serve 30 g",
+    "(Per 100 g) (Per serving (30 g))", "Per 100 g: per serving (30 g)",  # CodeRabbit on e8ac9cc
+    "Per 100 g (approx.)  Per serving (30 g)",
+])
+def test_the_line_that_says_per_100_g_decides_the_order_when_it_names_both_columns(heading):
+    """CodeRabbit on fc3a001: a serving's heading on the line above made the per-100 column the second, though the
+    line that says "per 100 g" prints it first, so 120 g of carbohydrate in 100 g was read as 18 and passed."""
+    text = f"Per serving (30 g)\n{heading}\nEnergy (kcal) 500 150\nCarbohydrate (g) 120 18"
+    assert read_values(text)["carbohydrate"] == 120
+    assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+
+
+def test_two_spellings_of_one_unit_are_one_value_for_each_column():
+    """CodeRabbit on 3c01fa1: "18 g" and "120 gm" are both grams, so each column has its value."""
+    text = "Per serving (30 g), per 100 g\nCarbohydrate 18 g 120 gm"
+    assert read_values(text)["carbohydrate"] == 120
+    assert any("more than 100 g" in problem for problem in nutrition_problems(text))
+    assert "carbohydrate" not in read_values("Per serving (30 g), per 100 g\nCarbohydrate 18 g 120 mg")
 
 
 def test_a_row_with_one_value_in_a_serving_first_table_keeps_the_nutrient_but_not_a_value():

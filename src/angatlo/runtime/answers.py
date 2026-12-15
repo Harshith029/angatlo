@@ -50,6 +50,7 @@ HUMAN_WORDS = ("helper", "human", "real person", "madad", "sahayam", "సహా�
 HELP_WORDS = frozenset({"help", "/help"})
 HELP_POLITE = frozenset({"me", "please", "pls", "plz"})  # "help me please" asks for the guide; "Help Foods" is a name
 START_COMMAND = "/start"
+NEW_CHAT_COMMAND = "/new"  # from the chat page only, after it has asked her (engine.py)
 MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")

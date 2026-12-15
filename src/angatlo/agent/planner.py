@@ -48,7 +48,7 @@ from angatlo.registration import (
     gst_route,
 )
 from angatlo.rules.allergens import detect_allergen_groups
-from angatlo.rules.printed_dates import exact_printed_date
+from angatlo.rules.printed_dates import exact_printed_date, printed_date
 from angatlo.rules.items import ITEM_KEYS, READING_FIELD_ITEMS
 from angatlo.rules.label_rules import check_label
 
@@ -414,43 +414,62 @@ def batch_of(case: Case) -> RecordBatch | None:
     return RecordBatch(batch, packed.isoformat(), (use_by - packed).days, case.label_hash or "")
 
 
+@dataclass(frozen=True)
+class _Span:
+    """A date of her batch: its first and last day, which are one day unless only a month is printed ("10/2026")."""
+
+    first: date
+    last: date
+
+    @property
+    def words(self) -> str:
+        """As a label prints it; for a month alone, the month: a day is never invented (BUG-06)."""
+        return day_month_year(self.first) if self.first == self.last else self.first.strftime("%m/%Y")
+
+
 def dates_problem(case: Case, today: date, as_printed: bool = False) -> Say | None:
     """Her batch's dates cannot make a batch she may label: one packed after today is a plan, and one already past
     its use-by date cannot be sold (BUG-07). By default these are her answers, while she gives them: her old pack's
     use-by date says nothing about a batch she packs now. `as_printed` takes the dates her new label prints, hers or
-    else her own pack's, as when she approves it (CodeRabbit on #16). None when they are fine or not known; a date
-    that names only a month gives no day, so it is not checked here (BUG-06)."""
+    else her own pack's, as when she approves it (CodeRabbit on #16). None when they are fine or not known. A month
+    with no day counts only when all of it is still to come, or is past."""
     packed, use_by = _printed_dates(case) if as_printed else _answered_dates(case)
-    if packed is None:
+    if packed is not None and packed.first > today:
+        return Say("dates_in_future", MappingProxyType({"packed": packed.words}))
+    if use_by is None or use_by.last >= today:
         return None
-    if packed > today:
-        return Say("dates_in_future", MappingProxyType({"packed": day_month_year(packed)}))
-    if use_by is None or use_by <= packed or use_by >= today:
-        return None
-    return Say("dates_expired", MappingProxyType({"packed": day_month_year(packed), "days": str((use_by - packed).days),
-                                                  "use_by": day_month_year(use_by)}))
+    if packed is None or packed.first != packed.last or use_by.first != use_by.last or use_by.first <= packed.first:
+        return Say("use_by_passed", MappingProxyType({"use_by": use_by.words}))  # its shelf life in days is not known
+    return Say("dates_expired", MappingProxyType({
+        "packed": packed.words, "days": str((use_by.first - packed.first).days), "use_by": use_by.words}))
 
 
-def _answered_dates(case: Case) -> tuple[date | None, date | None]:
+def _answered_dates(case: Case) -> tuple[_Span | None, _Span | None]:
     try:
         packed = date.fromisoformat(case.fact("packing_date") or "")
     except ValueError:
         return None, None
     days = case.fact("shelf_life_days") or ""
     if not days.isdecimal() or int(days) < 1:
-        return packed, None
+        return _Span(packed, packed), None
     try:
-        return packed, packed + timedelta(days=int(days))
+        use_by = packed + timedelta(days=int(days))
     except OverflowError:
-        return packed, None
+        return _Span(packed, packed), None
+    return _Span(packed, packed), _Span(use_by, use_by)
 
 
-def _printed_dates(case: Case) -> tuple[date | None, date | None]:
+def _printed_dates(case: Case) -> tuple[_Span | None, _Span | None]:
     try:
         merged = merge(case)
     except OverflowError:  # a shelf life of millions of days: there is no use-by date to check
         return None, None
-    return exact_printed_date(merged.mfg_or_pack_date), exact_printed_date(merged.use_by_or_expiry)
+    return _printed_span(merged.mfg_or_pack_date), _printed_span(merged.use_by_or_expiry)
+
+
+def _printed_span(text: str) -> _Span | None:
+    first, last = printed_date(text), printed_date(text, last_day=True)
+    return _Span(first, last) if first is not None and last is not None else None
 
 
 def freshness_say(case: Case) -> tuple[Say, ...]:

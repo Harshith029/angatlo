@@ -387,7 +387,7 @@ def test_in_web_mode_the_bot_serves_the_chat_at_its_own_names_only(monkeypatch, 
             handler.close()
         root.handlers[:], root.level = saved
     assert answers == {"page": 200, "chat": (200, {"first": None, "more": False, "agreed": False, "lines": [],
-                                                   "step": NOT_STARTED}),
+                                                   "step": NOT_STARTED, "language": ""}),
                        "public": 200, "tunnel": 200, "stranger": 400}
 
 

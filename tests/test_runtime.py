@@ -20,6 +20,7 @@ from test_catalogue import (  # noqa: F401 (checked_validator_url is a pytest fi
 
 from angatlo.adapters.photo_check import PhotoCheck
 from angatlo.agent.draft import listing_facts
+from angatlo.agent.hashing import short
 from angatlo.agent.messages import GUIDE, LANGUAGE_HINTS, MESSAGES
 from angatlo.agent.planner import price_key
 from angatlo.agent.policy import DEFAULT_POLICY
@@ -154,11 +155,10 @@ def test_a_label_that_could_not_be_sent_cannot_be_approved_and_goes_to_a_helper(
     phone = run_demo(world)
     world.messenger.fail_media_with = TemporaryError("whatsapp 503")
     world.runtime.resolve_handoff(MAKER, "verify_fssai", CHECKED)
-    stale_approval = phone.last_buttons()[0]
     case = world.case(MAKER)
     assert case.stage == Stage.WAITING and "label_delivery" in case.open_handoffs
     assert "label_ready" not in world.audit.said(case.case_id)  # no approve button for a label she never got
-    phone.tap(stale_approval)
+    phone.tap(f"G1:{short(case.label_hash)}")  # the very approval that label would have had
     assert world.case(MAKER).stage == Stage.WAITING and world.batches.kept == []
     world.messenger.fail_media_with = None
     made_before = world.renderer.rendered
@@ -408,6 +408,24 @@ def test_the_delete_and_helper_commands_work_as_the_words_do(command, reply, han
     phone.text(command)
     assert world.audit.said(world.case(MAKER).case_id)[-1] == reply
     assert [opened[1] for opened in world.handoffs.opened] == handoffs
+
+
+def test_the_new_chat_command_deletes_nothing_on_whatsapp_where_no_page_has_asked_her_first():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("hi")
+    phone.tap(f"G0:yes:{DEFAULT_POLICY.consent_version}")
+    before = world.case(MAKER).case_id
+    phone.text("/new")
+    assert (world.case(MAKER).case_id, world.case(MAKER).stage) == (before, Stage.PHOTOS)
+
+
+def test_the_language_command_works_on_whatsapp_too():
+    world = make_world()
+    phone = Phone(world)
+    phone.text("ನಮಸ್ಕಾರ")
+    phone.text("/language en-IN")
+    assert world.case(MAKER).language == "en-IN"
 
 
 def test_replies_after_a_voice_note_are_spoken_in_her_language():
