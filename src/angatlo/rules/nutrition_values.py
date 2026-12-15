@@ -21,8 +21,8 @@ from angatlo.rules.plain_numbers import plain
 PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|rams?)?)\b", re.IGNORECASE)
 # A column for one serving or one pack, printed before the per-100 column: "Per serving (30 g), per 100 g".
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
-# What such a heading may say besides, on a line of its own: the size of the serving ("200 g").
-_SERVING_SIZE = re.compile(r"\d++(?:[.,]\d++)?\s*+(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
+# What such a heading may say besides, on a line of its own: the size of the serving ("200 g", "4 x 50 g").
+_SERVING_SIZE = re.compile(r"(?:\d++\s*+[x×*]\s*+)?\d++(?:[.,]\d++)?\s*+(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
 # "Servings per pack" counts them, and so does "4 servings": such a line is about the pack, not a column.
 _SERVINGS = re.compile(r"\bservings\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.
@@ -186,19 +186,24 @@ def _another_row(words: str) -> bool:
 
 
 def _per_100_column(text: str) -> int:
-    """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, on the
-    heading's line or as a heading on the line above (CodeRabbit on #16), else the first."""
+    """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, else
+    the first. When the heading's own line names a serving's column too, its order decides (CodeRabbit on fc3a001);
+    when it names none, a serving's heading on the line above counts (CodeRabbit on #16)."""
     heading = PER_100.search(text)
     if heading is None:
         return 0
     line = text.rfind("\n", 0, heading.start()) + 1
-    above = text[:line].rstrip().rpartition("\n")[2]
-    return 1 if _SERVING_COLUMN.search(text, line, heading.start()) or _heads_a_serving(above) else 0
+    end = text.find("\n", heading.end())
+    serving = _SERVING_COLUMN.search(text, line, len(text) if end == -1 else end)
+    if serving is not None:
+        return 1 if serving.start() < heading.start() else 0
+    return 1 if _heads_a_serving(text[:line].rstrip().rpartition("\n")[2]) else 0
 
 
 def _heads_a_serving(line: str) -> bool:
-    """Whether the line is only a serving's heading: "Per serving (200 g)". One with a value or a count in it is a note
-    ("Per serving (30 g): 150 kcal"), and the table below it has one column (CodeRabbit on #17)."""
+    """Whether the line is only a serving's heading: "Per serving (200 g)", "Per serving (4 x 50 g)". One with a value
+    or a count in it is a note ("Per serving (30 g): 150 kcal"), and the table below it has one column (CodeRabbit on
+    #17)."""
     if not _SERVING_COLUMN.search(line) or _SERVINGS.search(line):
         return False
     return re.search(r"\d", _SERVING_SIZE.sub(" ", line, count=1)) is None
