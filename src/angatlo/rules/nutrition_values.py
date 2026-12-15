@@ -194,10 +194,19 @@ def _per_100_column(text: str) -> int:
         return 0
     line = text.rfind("\n", 0, heading.start()) + 1
     end = text.find("\n", heading.end())
-    serving = _SERVING_COLUMN.search(text, line, len(text) if end == -1 else end)
+    serving = _first_serving_column(text, line, len(text) if end == -1 else end)
     if serving is not None:
-        return 1 if serving.start() < heading.start() else 0
+        return 1 if serving < heading.start() else 0
     return 1 if _heads_a_serving(text[:line].rstrip().rpartition("\n")[2]) else 0
+
+
+def _first_serving_column(text: str, start: int, end: int) -> int | None:
+    """Where the text from start to end first names a serving's column. "Servings per pack" counts the servings in a
+    pack: it names no column."""
+    for named in _SERVING_COLUMN.finditer(text, start, end):
+        if not text[start:named.start()].rstrip().lower().endswith("servings"):
+            return named.start()
+    return None
 
 
 def _heads_a_serving(line: str) -> bool:

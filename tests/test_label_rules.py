@@ -759,8 +759,9 @@ def test_two_values_that_both_name_their_unit_are_the_two_columns():
     assert "energy" not in read_values(heading + "Energy 250 kcal 1046 kJ")  # one column, in two units
 
 
-def test_how_many_servings_a_pack_holds_is_no_column():
-    values = read_values("Servings per pack: 8\nPer 100 g\nEnergy (kcal) 500\nCarbohydrate (g) 120")
+@pytest.mark.parametrize("count", ["Servings per pack: 8\nPer 100 g", "Servings per pack: 8, per 100 g"])
+def test_how_many_servings_a_pack_holds_is_no_column(count):
+    values = read_values(f"{count}\nEnergy (kcal) 500\nCarbohydrate (g) 120")
     assert (values["energy"], values["carbohydrate"]) == (500, 120)
 
 
