@@ -23,8 +23,8 @@ PER_100 = re.compile(r"(?:\bper|/)\s*+(?:[(\[]\s*+)?100\s*+(?P<unit>ml|g(?:ms?|r
 _SERVING_COLUMN = re.compile(r"\bper\s++(?:serving|serve|pack|portion)\b", re.IGNORECASE)
 # What such a heading may say besides, on a line of its own: the size of the serving ("200 g", "4 x 50 g").
 _SERVING_SIZE = re.compile(r"(?:\d++\s*+[x×*]\s*+)?\d++(?:[.,]\d++)?\s*+(?:g(?:ms?|rams?)?|ml)\b", re.IGNORECASE)
-# What may stand between two column headings on one line: "Per 100 g, per serving", "Per (100 g)   Per serve".
-_BETWEEN_HEADINGS = re.compile(r"[\s,;/)\]-]*+")
+# Marks that end one part of a heading's line: "Per 100 g, per serving", "(Per 100 g) (Per serving)", "100 g: per serve".
+_PART_MARK = re.compile(r"[,;:.()\[\]/*-]")
 # "Servings per pack" counts them, and so does "4 servings": such a line is about the pack, not a column.
 _SERVINGS = re.compile(r"\bservings\b", re.IGNORECASE)
 # One nutrient's name; "saturated fat" is one name, not two.
@@ -189,10 +189,9 @@ def _another_row(words: str) -> bool:
 
 def _per_100_column(text: str) -> int:
     """Which value of each row is for 100 g or 100 ml: the second when a serving's column is printed before it, else
-    the first. On the heading's own line, a serving's column before it counts, and so does one printed right after it,
-    which keeps the per-100 column first (CodeRabbit on fc3a001); words such as "(2 pieces per serving)" only describe
-    it (CodeRabbit on 3c01fa1). When the line has neither, a serving's heading on the line above counts (CodeRabbit on
-    #16)."""
+    the first. On the heading's own line, a serving's column before it counts, and so does one printed after it, which
+    keeps the per-100 column first (CodeRabbit on fc3a001). When the line has neither, a serving's heading on the line
+    above counts (CodeRabbit on #16)."""
     heading = PER_100.search(text)
     if heading is None:
         return 0
@@ -201,9 +200,18 @@ def _per_100_column(text: str) -> int:
     line_end = len(text) if line_end == -1 else line_end
     if _names_a_serving_column(text, line, heading.start()):
         return 1
-    if _SERVING_COLUMN.match(text, _BETWEEN_HEADINGS.match(text, heading.end(), line_end).end(), line_end):
+    if _serving_column_after(text, heading.end(), line_end):
         return 0
     return 1 if _heads_a_serving(text[:line].rstrip().rpartition("\n")[2]) else 0
+
+
+def _serving_column_after(text: str, start: int, end: int) -> bool:
+    """Whether the text from start to end, after the per-100 heading, names a serving's column. Such a heading begins
+    its own part of the line: "Per 100 g, per serving (30 g)", "(Per 100 g) (Per serving (30 g))", "Per 100 g: per
+    serve" (CodeRabbit on e8ac9cc). With words before it in its part, it only describes the per-100 column: "Per 100 g
+    (2 pieces per serving)" (CodeRabbit on 3c01fa1)."""
+    return any(not _PART_MARK.split(text[start:named.start()])[-1].strip()
+               for named in _SERVING_COLUMN.finditer(text, start, end))
 
 
 def _names_a_serving_column(text: str, start: int, end: int) -> bool:
