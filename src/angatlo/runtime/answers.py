@@ -29,6 +29,9 @@ NO_WORDS = frozenset({"no", "nope", "nahi", "nahin", "na", "ledu", "kadu", "vadd
                       "లేదు", "వద్దు", "కాదు", "नहीं", "ना", "ಇಲ್ಲ"})
 NEGATIONS = NO_WORDS | {"not", "never", "dont", "don't", "doesnt", "doesn't", "isnt", "isn't"}
 NEGATION_WINDOW = 2  # a negation this many words before a keyword cancels it ("no lab report")
+# Telugu and Hindi put the no after the noun ("lab report ledu"), and "pending" means she does not have it yet.
+AFTER_NEGATIONS = frozenset({"ledu", "nahi", "nahin", "illa", "kadu", "not", "pending", "లేదు", "కాదు", "नहीं", "ಇಲ್ಲ"})
+CONTRADICTING_YES_WORDS = YES_WORDS - {"ji"}  # a yes before a no ("yes no") says both; "nahi ji" is a no
 MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself, not a yes or no
 # Her reply to "Is that correct?" is a plain yes or no only when each of its words is one of these, as in "Yes,
 # that is correct." A reply with more in it, such as a corrected number, is read as her answer instead.
@@ -55,17 +58,21 @@ MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
+NOT_PACKED_WORDS = frozenset({"plan", "planned", "will", "pending"})  # a date she names is not a packing date then
 MAX_FUTURE_DAYS = 0  # a batch not packed yet is a plan, not a batch (BUG-07)
 
-MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "crore": 10_000_000,
+MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "laakh": 100_000, "laakhs": 100_000,
+                                "lac": 100_000, "lacs": 100_000, "crore": 10_000_000,
                                 "crores": 10_000_000, "thousand": 1_000, "hazar": 1_000, "hazaar": 1_000, "k": 1_000})
-AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(lakhs?|lac|crores?|thousand|hazaa?r|k\b)?")
+AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(laa?khs?|lacs?|crores?|thousand|hazaa?r|k\b)?")
 SPOKEN_JOIN = re.compile(r"[\s,]*(?:and\s+)?")
 RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|to|or)\s*(\d+(?:\.\d+)?)")
 DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
 YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 SHELF_LIFE_FIELD = "shelf_life_days"
+NEGATIVE_NUMBER = re.compile(r"(?<![\w.])-\s?\d")  # "-5 days"; "3-4 months" has a digit before its dash
+GUESS_WORDS = frozenset({"about", "around", "approx", "approximately", "roughly", "nearly", "almost", "lagbhag"})
 DAYS_PER_UNIT = MappingProxyType({
     365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
     30: ("month", "months", "mahina", "mahine", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
@@ -82,15 +89,19 @@ NO_FSSAI_PHRASES = ("don't have", "dont have", "do not have", "not have", "not y
 INDIA_CODE = "91"
 MOBILE_FIRST_DIGITS = "6789"
 MIN_TEXT = 2
+# Her words are kept as they are, not read as "none", when they name something after it: "no preservatives, only salt".
+EXCEPTION_QUESTIONS = frozenset({"q_additives"})
+EXCEPTION_WORDS = frozenset({"only", "but", "except", "besides", "apart", "just"})
+CODE_QUESTIONS = frozenset({"q_batch"})  # a batch code with a digit in it ("NEW-91") is never the word "new"
 
 # Words that pick a choice, checked in order, so "not tested" wins over "lab" and "non veg" over "veg".
 CHOICE_WORDS = MappingProxyType({
     "q_category": (("spice_mix", ("masala", "spice", "powder", "podi", "karam")),
                    ("pickle", ("pickle", "pachadi", "achar", "avakaya", "uragaya")),
                    ("snack", ("snack", "namkeen", "murukku", "chips", "mixture", "chakli"))),
-    "q_veg": (("non-veg", ("non veg", "non-veg", "nonveg", "egg", "meat", "chicken", "fish", "mutton")),
-              ("veg", ("veg", "vegetarian", "shakahari"))),
-    "q_shelf_basis": (("none", ("not tested", "never tested", "no test", "not checked")),
+    "q_veg": (("non-veg", ("non veg", "non-veg", "nonveg", "egg", "eggs", "meat", "chicken", "fish", "mutton")),
+              ("veg", ("veg", "vegetarian", "shakahari", "no egg", "no meat", "no fish"))),
+    "q_shelf_basis": (("none", ("not tested", "never tested", "no test", "not checked", "not yet", "pending")),
                       ("lab", ("lab", "report")), ("own_trial", ("own", "myself", "trial", "home test"))),
     "q_nutrition": (("not_yet", ("not yet", "don't have", "dont have", "do not have", "no report")),
                     ("have", ("have",))),
@@ -125,16 +136,29 @@ def _negated(tokens: list[str], index: int) -> bool:
     return any(token in NEGATIONS for token in tokens[max(0, index - NEGATION_WINDOW):index])
 
 
+def _negated_after(clean: str, end: int) -> bool:
+    """A no word right after the phrase, in the same clause: "lab report ledu", "lab report nahi hai"."""
+    clause = re.split(r"[.,!?;:]", clean[end:], maxsplit=1)[0]
+    return any(token in AFTER_NEGATIONS for token in _tokens(clause)[:NEGATION_WINDOW])
+
+
 def _says(clean: str, phrase: str) -> bool:
-    """True when the phrase appears without a negation just before it. A phrase that starts with a
-    negation itself ("not yet", "no test") is taken as it is."""
+    """True when the phrase appears without a negation just before or right after it. A phrase that starts
+    with a negation itself ("not yet", "no test") is taken as it is."""
     if phrase.isascii() and " " not in phrase:
-        starts = [m.start() for m in re.finditer(rf"\b{re.escape(phrase)}\b", clean)]
+        found = list(re.finditer(rf"\b{re.escape(phrase)}\b", clean))
     else:
-        starts = [m.start() for m in re.finditer(re.escape(phrase), clean)]
+        found = list(re.finditer(re.escape(phrase), clean))
     if phrase.split()[0] in NEGATIONS:
-        return bool(starts)
-    return any(not _negated(_tokens(clean[:start]) + [""], len(_tokens(clean[:start]))) for start in starts)
+        return bool(found)
+    return any(not _negated(_tokens(clean[:m.start()]) + [""], len(_tokens(clean[:m.start()])))
+               and not _negated_after(clean, m.end()) for m in found)
+
+
+def _yes_before_no(tokens: list[str]) -> bool:
+    """A yes word and then a no word in one reply: she contradicts herself, so the read-back comes again."""
+    first_yes = next((i for i, token in enumerate(tokens) if token in CONTRADICTING_YES_WORDS), None)
+    return first_yes is not None and any(token in NO_WORDS for token in tokens[first_yes + 1:])
 
 
 def _spoken_in_parts(text: str, parts: list[re.Match[str]]) -> bool:
@@ -168,17 +192,20 @@ def _amount(clean: str) -> str | None:
 
 def _days(clean: str) -> str | None:
     """A shelf life in days. A week counts 7, a month 30 and a year 365, and the read-back shows her the
-    days. Two kinds of unit ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
+    days. No unit or an unknown one ("6", "6 manthu"), a minus, a guess ("about 3 months"), two kinds of unit
+    ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
     spaced = GLUED_UNIT.sub(r"\1 ", plain(clean))
     words = set(_tokens(spaced))
     units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
     numbers = NUMBER.findall(spaced)
     ranged = RANGE.search(spaced)
+    if not units or words & GUESS_WORDS or NEGATIVE_NUMBER.search(clean):  # no bare number, guess or minus
+        return None
     if len(units) > 1 or not numbers or len(numbers) > 2 or (len(numbers) == 2 and not ranged):
         return None
     # A range ("3 to 4 months") keeps its shorter end: a label may never promise more life than she said.
     shortest = min(Decimal(ranged.group(1)), Decimal(ranged.group(2))) if ranged else Decimal(numbers[0])
-    days = int(shortest * (units[0] if units else 1))
+    days = int(shortest * units[0])
     return str(days) if 1 <= days <= MAX_SHELF_DAYS else None
 
 
@@ -188,13 +215,19 @@ def _date(clean: str, today: date) -> str | None:
     elif any(_says(clean, word) for word in YESTERDAY_WORDS):
         found = today - timedelta(days=1)
     else:
-        parsed = _calendar_date(clean)
+        parsed = None if _not_a_packing(clean) else _calendar_date(clean)
         if parsed is None:
             return None
         found = parsed
     if not today - timedelta(days=MAX_PAST_DAYS) <= found <= today + timedelta(days=MAX_FUTURE_DAYS):
         return None
     return found.isoformat()
+
+
+def _not_a_packing(clean: str) -> bool:
+    """A no word or a plan around a date ("not yet packed, 12/12/2026 was the plan") is not a packing date."""
+    words = set(_tokens(clean))
+    return bool(words & (NEGATIONS - NO_OR_ANOTHER_WORD)) or bool(words & NOT_PACKED_WORDS)
 
 
 def _calendar_date(clean: str) -> date | None:
@@ -296,6 +329,8 @@ class RuleAnswerParser:
             return None
         if "?" in clean or tokens[0] == "is":  # she asks back: "Is that right?"
             return None
+        if _yes_before_no(tokens):
+            return None  # "yes no" says both
         pairs = _joined(clean)
         if any({first, second} & NEGATIONS and {first, second} & WRONG_WORDS for first, second in pairs):
             return None  # "not wrong", "ತಪ್ಪು ಇಲ್ಲ" (no mistake): most likely a yes, so never a no
@@ -310,10 +345,14 @@ class RuleAnswerParser:
 
     @staticmethod
     def _choice(clean: str, question: Question) -> str | None:
+        tokens = _tokens(clean)
+        if question.id in EXCEPTION_QUESTIONS and EXCEPTION_WORDS & set(tokens):
+            return None
+        if question.id in CODE_QUESTIONS and len(tokens) == 1 and re.search(r"\d", clean):
+            return None
         for value, words in CHOICE_WORDS.get(question.id, ()):
             if any(_says(clean, word) for word in words):
                 return value
-        tokens = _tokens(clean)
         if question.kind != Kind.CHOICE and len(tokens) > MAX_YES_NO_WORDS:
             return None
         yes = [i for i, token in enumerate(tokens) if token in YES_WORDS]

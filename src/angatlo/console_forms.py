@@ -363,7 +363,8 @@ def _read(item: FormField, raw: str, today: date) -> tuple[str | None, str]:
         declares = CONTAINS.search(raw.lower()) is not None
         return (raw if declares else None), 'it needs the word "Contains", such as "Contains: milk", or leave it empty.'
     if item.kind == "question":
-        value = _PARSER.parse(raw, QUESTIONS[item.question], today)
+        typed = f"{raw.strip()} days" if item.question == "q_shelf_days" and raw.strip().isdecimal() else raw
+        value = _PARSER.parse(typed, QUESTIONS[item.question], today)  # its form asks for days: a bare number is days
         if value in BOT_ONLY_ANSWERS.get(item.question, ()):
             return None, item.hint  # read, but not hers to save: only her own button acts on it
         return value, f"the bot could not read that. {item.hint or 'Type it plainly.'}"

@@ -40,7 +40,7 @@ def test_no_number_is_not_an_amount():
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("120", "120"), ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
+    ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
     ("1 year", "365"), ("1.5 years", "547"), ("2 weeks", "14"), ("6 నెలలు", "180"), ("6 महीने", "180"),
 ])
 def test_a_shelf_life_in_weeks_months_or_years_is_counted_in_days(text, expected):
@@ -93,7 +93,7 @@ def test_a_plain_yes_to_a_read_back_confirms_it(text):
 
 
 @pytest.mark.parametrize("text", [
-    "no", "No, that's wrong.", "not correct", "galat hai", "ಇಲ್ಲ", "no, ok", "nahi ji", "yes no", "No, wrong.",
+    "no", "No, that's wrong.", "not correct", "galat hai", "ಇಲ್ಲ", "no, ok", "nahi ji", "No, wrong.",
     "that's not right",
 ])
 def test_a_plain_no_to_a_read_back_asks_again(text):
@@ -103,7 +103,7 @@ def test_a_plain_no_to_a_read_back_asks_again(text):
 
 @pytest.mark.parametrize("text", [
     "", "   ", "hmm", "thank you", "no problem", "yes but the last digit is 7", "no, it is 10015022003937",
-    "Sambar Podi",
+    "Sambar Podi", "yes no", "yes, no",
 ])
 def test_anything_more_than_a_plain_yes_or_no_is_read_as_her_answer(text):
     assert PARSER.confirmation(text) is None
@@ -348,3 +348,96 @@ def test_a_mistyped_fssai_number_is_asked_again_not_taken_as_having_none():
 def test_no_with_a_mark_after_it_is_short_for_number_not_a_no(text):
     """CodeRabbit on #16: "No. on pack" means her number is on the pack; it opened a task to register her."""
     assert parse("q_fssai", text) is None
+
+
+# --- Answers read wrongly before: negations after the noun, units, lakh spellings, codes ---
+
+@pytest.mark.parametrize("text", ["-5 days", "-5", "6", "6 manthu", "120", "about 3 months", "around 2 weeks"])
+def test_a_shelf_life_with_a_sign_no_unit_an_unknown_unit_or_a_guess_is_asked_again(text):
+    """A bare number is not days, an unknown word is not days, a minus is not a plus. "About 3 months" is asked
+    again although every shelf life is read back: the read-back shows only "90 days", not that she guessed."""
+    assert parse("q_shelf_days", text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("6 months", "180"), ("6 mahine", "180"), ("3-4 months", "90"), ("6 months if kept in fridge", "180"),
+])
+def test_clear_shelf_lives_still_read(text, expected):
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", ["5 lakh", "5 laakh", "5 lakhs", "5 lac", "5 lacs", "5 laakhs", "5 LAKH"])
+def test_every_common_spelling_of_lakh_is_five_hundred_thousand(text):
+    assert parse("q_annual_sales", text) == "500000"
+
+
+def test_a_packing_date_in_a_sentence_that_says_not_packed_is_asked_again():
+    assert parse("q_packing_date", "not yet packed, 12/12/2026 was the plan") is None
+    assert parse("q_packing_date", "will pack on 2/12/2026") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("aaj hi pack kiya", "2026-12-03"), ("packed on 2/12/2026", "2026-12-02"), ("na pack date 2/12/2026", "2026-12-02"),
+    ("aaj nahi", None),
+])
+def test_clear_packing_dates_still_read(text, expected):
+    assert parse("q_packing_date", text) == expected
+
+
+@pytest.mark.parametrize("text", ["no egg", "no eggs", "no meat no fish", "no meat, no egg", "pure veg, no egg"])
+def test_no_egg_or_meat_is_veg(text):
+    assert parse("q_veg", text) == "veg"
+
+
+@pytest.mark.parametrize("text", ["contains egg", "no meat but egg", "fish pickle", "non veg"])
+def test_egg_or_meat_that_is_in_it_is_non_veg(text):
+    assert parse("q_veg", text) == "non-veg"
+
+
+@pytest.mark.parametrize("text", [
+    "lab report ledu", "lab report nahi hai", "lab report nahin", "lab report illa", "lab ledu", "lab kadu",
+    "lab report pending", "lab report not yet",
+])
+def test_a_negation_after_the_lab_report_means_she_has_none(text):
+    """Telugu and Hindi put the no after the noun, and "pending" means she does not have it."""
+    assert parse("q_shelf_basis", text) == "none"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("lab", "lab"), ("lab report", "lab"), ("lab report, own trial nahi", "lab"), ("own trial", "own_trial"),
+    ("no lab report", "none"), ("not tested", "none"),
+])
+def test_clear_shelf_bases_still_read(text, expected):
+    assert parse("q_shelf_basis", text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "no preservatives, only citric acid", "nothing but sodium benzoate", "none except colour 102",
+    "no, only salt",
+])
+def test_an_additive_named_after_none_is_kept_as_her_words(text):
+    assert parse("q_additives", text) == text
+
+
+@pytest.mark.parametrize("text", ["none", "no additives", "no preservatives", "nothing", "no"])
+def test_no_additives_is_none(text):
+    assert parse("q_additives", text) == "none"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("NEW-91", "NEW-91"), ("new91", "new91"), ("new batch please", "new"), ("kotha batch", "new"), ("new", "new"),
+])
+def test_a_batch_code_that_starts_with_new_is_kept_and_a_new_batch_is_still_new(text, expected):
+    assert parse("q_batch", text) == expected
+
+
+@pytest.mark.parametrize("text", ["yes no", "Yes, no", "haan nahi"])
+def test_a_yes_and_a_no_in_that_order_is_a_contradiction_asked_again(text):
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("yes please", True), ("ok thanks", True), ("haan theek hai", True), ("no", False),
+])
+def test_clear_read_back_replies_still_read(text, expected):
+    assert PARSER.confirmation(text) is expected
