@@ -19,3 +19,10 @@ Each cost is an upper estimate of what Sarvam charged: a voice note is priced as
 - Cases: 7
 - Cost per case, at most: median Rs 10.00, mean Rs 9.43, highest Rs 20.00.
 - The spend guard charged Rs 65.15 from 1 Dec, 11:08 to now: every call it let through in that time, for any case, failed ones and retries too, but not the phrases the bot had kept from before.
+
+## Two later test runs (added by hand, 17 Dec 2026)
+
+The spend guard counted these two runs at the time, and only what is below was written down, in the team's notes. They are not rows of the table above and cannot be re-made with the command, so keep this section when the report is re-made. Like the table, they are the guard's upper estimates, not Sarvam's bill.
+
+- **Kannada, scripted, on the web chat, 12 Dec:** Rs 16.40 in 58 calls, from her first message to the test listing: 39 spoken replies Rs 11.15, 17 translations Rs 3.00, 1 label reading Rs 2.00, 1 voice note to text Rs 0.25.
+- **English, 15 Dec:** Rs 2.25 in total, with one label photo. No breakdown was written down.

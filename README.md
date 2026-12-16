@@ -23,7 +23,7 @@ Good to know:
 - English is the quickest way to test. In the Indian languages, Angatlo also speaks its replies.
 - On this demo the café helper's check is simulated, and the chat says so. The listing is a test listing: it is not sent to ONDC.
 - Please do not send real personal details. Everything is wiped when the server restarts.
-- The demo stops paid AI work after ₹50 a day (India time). Past that, replies come as English text and new label photos wait for a helper, so a new test cannot finish until the next day.
+- The demo stops paid AI work after ₹50 a day (India time). Past that, replies come as English text and new label photos wait for a helper, so a new test cannot finish until the next day. The count is wiped with the disk, so after a restart it starts again from zero.
 
 ## What works today
 
@@ -32,7 +32,7 @@ Good to know:
 - **The label reader:** Sarvam's Document AI reads her label photos (`adapters/label_reader_sarvam.py`), after a check that each photo is sharp and bright enough (`adapters/photo_check.py`). It was chosen in a bake-off on graded test labels (`cli/bakeoff.py`).
 - **Label rules:** 15 FSSAI label checks, each citing its regulation (`rules/`).
 - **Fixes:** each gap is sorted into what Angatlo can draft, what only she knows, what needs a lab, and what needs a café helper (`fixes.py`).
-- **Her corrected label:** an A6 picture and an A4 print sheet, drawn by the laptop's Microsoft Edge with bundled fonts, so Kannada, Telugu and Hindi letters come out right (`adapters/render.py`, ADR 0003). Labels are drafts until the official FSSAI logo is added.
+- **Her corrected label:** an A6 picture and an A4 print sheet, drawn by a browser with bundled fonts (Microsoft Edge on the laptop, a light headless Chromium on the hosted demo), so Kannada, Telugu and Hindi letters come out right (`adapters/render.py`, ADR 0003). Labels are drafts until the official FSSAI logo is added.
 - **Money and paperwork:** a cost sheet with her lowest safe price, her FSSAI registration type, whether GST lets her sell beyond her state, and until when each batch may be sold, with her batch log (`costing.py`, `registration.py`, `channels.py`).
 - **ONDC listing:** a RET10 catalogue builder whose output passes ONDC's own official validator, the log-validation-utility (`catalogue.py`, `tools/ondc_validator/`). ONDC's hosted Protocol Workbench accepted all three test listings on 29 Nov, including one without a barcode (`tests/fixtures/ondc/`). Her approved listing goes to Angatlo's test seller app on the laptop, never to ONDC, and she is told it is a test listing (`runtime/sandbox.py`).
 - **The agent's brain:** one pure function, `step(case, event, now)`, decides every next step of the conversation. Approvals are tied to the exact label, price and listing she saw (`agent/`).
@@ -80,7 +80,7 @@ What a visitor will notice on the free plan:
 - **Its disk is wiped** at every restart, deploy and sleep. Chats, her case, her labels and the helper's notes are lost then; a visitor with an old cookie simply gets a fresh, empty chat.
 - **One small instance:** 0.1 CPU and 512 MB of memory, no scaling. The label is drawn by a light headless Chromium, one at a time.
 - **There is no café helper.** With `ANGATLO_DEMO_HELPER=on`, a stand-in closes the FSSAI check and a failed listing check a few seconds after they open, with a made-up shop in Mysuru (example.com email, no real phone number), and tells her "In this demo, the café helper's step is simulated." Every other kind of task waits for a person, and nobody is there: it is a demo, not a service.
-- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait. The count is in the database, so a restart starts it again.
+- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait. The count is in the database on that disk, so each restart starts it again from zero: on a day with restarts, the demo can spend more than ₹50.
 
 ## Commands
 

@@ -54,7 +54,7 @@ flowchart TB
         sMsg["WhatsApp Cloud API<br/>sends our replies"]
         sSarvam["Sarvam APIs"]
         sGemini["Google Gemini API"]
-        sEdge["Microsoft Edge"]
+        sEdge["Microsoft Edge (laptop)<br/>headless Chromium (hosted demo)"]
         sOndc["ONDC log-validation-utility<br/>Docker, pinned commit"]
         sDb[("SQLite file<br/>runtime folder")]
     end
@@ -250,7 +250,7 @@ Two wrappers sit on the translation and voice ports. `runtime/phrases.py` keeps 
 
 **`render.py`** ([ADR 0003](adr/0003-browser-rendering-for-indic-scripts.md))
 
-- Playwright drives Microsoft Edge (the Edge channel), with bundled Noto fonts (`label_assets/fonts`, pinned and checksummed in `label_assets/README.md`).
+- Playwright drives Microsoft Edge (the Edge channel) on the laptop, and the light headless Chromium on the hosted demo (`ANGATLO_BROWSER_CHANNEL=chromium` in `render.yaml` and the `Dockerfile`), with bundled Noto fonts (`label_assets/fonts`, pinned and checksummed in `label_assets/README.md`).
 - The pages come from `label_template.py`: an A6 label (105 × 148 mm) drawn as the PNG she is sent, and an A4 sheet of four drawn as the PDF she prints. Sizes follow the FSS (Labelling and Display) Regulations 2020, Reg 5(4)(c) for the veg mark, and the Legal Metrology (Packaged Commodities) Rules 2011, Rule 7(2) for letter heights.
 - Pages are served at a made-up address from the bundled files; every other request is refused, so a label never touches the internet.
 - Nutrition prints as a table. It is built from the console's "Name=value" form, or from a table the label reader copied as one line of "|"-divided cells, which is rebuilt with every original column. Text that is no clear table is printed exactly as she approved it.
