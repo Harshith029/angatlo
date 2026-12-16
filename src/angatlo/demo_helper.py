@@ -8,12 +8,14 @@ opens, this closes it the way the helper console does, and tells her plainly tha
   demo: past the day's budget she is told it starts again at midnight India time (or, if midnight has passed since
   her photos were refused, that it has started again), and her chat asks for her photos again; past her chat's own
   limit she is told to start a new chat, and this one waits.
-Every other kind of task waits for a person, as always, and so does a label the AI could not read.
+Every other kind of task waits for a person, as always, and so does a label the AI could not read. A task of a maker
+this chat cannot reach, such as a WhatsApp maker's from an earlier run on the same database, is left for her own
+channel, as her timers are.
 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
 without telling her case, as the console does. A task is checked with its newest details: one task of a kind stays
 open for her case, with what she said last (SqliteHandoffs.open). A failure is logged with its error type and tried again after a
-wait, so it never strands her. The note is said once per task, once it has gone out. A note that fails holds nothing
+wait, so it never strands her. Each note is said once per task, once it has gone out. A note that fails holds nothing
 back, except the note on her chat's own limit: it alone tells her why her chat waits, so her task stays open until it
 is said. The note's translation is paid from her chat's own limit. Nothing here is a real FoSCoS check or a real shop.
 """
@@ -111,14 +113,15 @@ class DemoHelper:
 
     def __init__(self, handoffs: SqliteHandoffs, cases: SqliteCaseStore, shops: SqliteShops, runtime: Runtime,
                  queue: Queue, audit: SqliteAudit, note: Callable[[Case, str], None], now: Callable[[], datetime],
-                 clock: Callable[[], float] = time.monotonic, delay: float = DELAY_SECONDS,
-                 retry: float = RETRY_SECONDS, every: float = EVERY_SECONDS) -> None:
+                 reaches: Callable[[str], bool], clock: Callable[[], float] = time.monotonic,
+                 delay: float = DELAY_SECONDS, retry: float = RETRY_SECONDS, every: float = EVERY_SECONDS) -> None:
         self._handoffs, self._cases, self._shops, self._runtime = handoffs, cases, shops, runtime
         self._queue, self._audit, self._note, self._now, self._clock = queue, audit, note, now, clock
+        self._reaches = reaches  # her chat's: a maker it cannot reach is left for her own channel
         self._delay, self._retry, self._every = delay, retry, every
         self._due: dict[int, float] = {}  # task id -> when it may be closed
         self._queued: set[int] = set()
-        self._noted: set[int] = set()
+        self._noted: set[tuple[int, str]] = set()  # (task id, note) said: each note once per task
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -146,9 +149,9 @@ class DemoHelper:
         waiting = [task for task in self._handoffs.waiting() if _closes(task)]
         with self._lock:
             ids = {task.id for task in waiting}
-            for gone in (set(self._due) | self._noted) - ids:
+            for gone in set(self._due) - ids:
                 self._due.pop(gone, None)
-                self._noted.discard(gone)
+            self._noted = {said for said in self._noted if said[0] in ids}
             for task in waiting:
                 self._due.setdefault(task.id, now + self._delay)
             ready = [task for task in waiting if self._due[task.id] <= now and task.id not in self._queued]
@@ -163,7 +166,7 @@ class DemoHelper:
     def _hand_over(self, task: Handoff) -> None:
         """Puts one ready task in her queue, or releases it: it is never left marked as queued."""
         case = self._cases.find(task.case_id)
-        if case is None:  # nobody to tell: a person looks at it
+        if case is None or not self._reaches(case.maker_id):  # nobody to tell here: a person, or her own channel
             self._release(task.id, 0.0, keep_due=True)
             return
         if not self._queue.submit(case.maker_id, partial(self._close, task, case.maker_id)):
@@ -242,10 +245,12 @@ class DemoHelper:
         return facts
 
     def _tell(self, task_id: int, case: Case, message: str) -> bool:
-        """Says the note once per task, and whether it has gone out. A note that fails is logged, and said again if
-        her task is tried again; only her chat's limit note holds her task back for it (_close_for)."""
+        """Says each note once per task, and whether it has gone out: a task tried again whose note has changed
+        since, such as after midnight, says the new one. A note that fails is logged, and said again if her task is
+        tried again; only her chat's limit note holds her task back for it (_close_for)."""
+        said = (task_id, message)
         with self._lock:
-            if task_id in self._noted:
+            if said in self._noted:
                 return True
         try:
             self._note(case, message)
@@ -253,7 +258,7 @@ class DemoHelper:
             LOG.warning("demo helper's note not sent", extra={"error": type(error).__name__})
             return False
         with self._lock:
-            self._noted.add(task_id)
+            self._noted.add(said)
         return True
 
     def _record(self, task: Handoff) -> None:

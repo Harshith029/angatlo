@@ -489,7 +489,7 @@ def test_on_the_demo_her_photos_past_the_days_ai_budget_are_explained_and_asked_
         helper = DemoHelper(handoffs=web.bot.handoffs, cases=web.bot.cases, shops=web.bot.shops,
                             runtime=web.bot.runtime, queue=RunNow(), audit=web.bot.audit,
                             note=DemoNote(web.bot.messenger, web.bot.translator, web.bot.meter, web.bot.guard),
-                            now=web.clock, clock=lambda: 0.0, delay=0.0)
+                            now=web.clock, reaches=web.bot.messenger.reaches, clock=lambda: 0.0, delay=0.0)
         helper.run_once()
         assert MESSAGES["demo_budget_day"] in phone.angatlo_said()
         assert phone.case().stage == Stage.PHOTOS and phone.steps()[-1] == "ask_photos"
@@ -513,5 +513,20 @@ def test_on_the_demo_her_chats_own_ai_limit_holds_for_the_helpers_note_too(tmp_p
         demo_helper_for(web.bot, settings, RunNow()).run_once()
         assert MESSAGES["demo_budget_case"] in phone.angatlo_said()
         assert web.sarvam.asked("translate") == [] and web.bot.handoffs.waiting() == []
+    finally:
+        web.close()
+
+
+def test_on_the_demo_a_whatsapp_makers_task_is_left_for_her_own_channel(tmp_path, monkeypatch):
+    """The demo helper as the app builds it closes only the tasks of makers the web chat can reach (code review,
+    15 Dec)."""
+    settings = Settings(sarvam_api_key="test-key", demo_helper=True)
+    web = Web(tmp_path, monkeypatch, settings)
+    monkeypatch.setattr("angatlo.app.DemoHelper", partial(DemoHelper, clock=lambda: 0.0, delay=0.0))
+    try:
+        web.bot.cases.save(Case("c-whatsapp", WHATSAPP_MAKER, stage=Stage.WAITING), 0)
+        web.bot.handoffs.open("c-whatsapp", "unreadable_label", {"photos": "2", "budget": "case"})
+        demo_helper_for(web.bot, settings, RunNow()).run_once()
+        assert [task.case_id for task in web.bot.handoffs.waiting()] == ["c-whatsapp"]
     finally:
         web.close()

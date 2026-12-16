@@ -99,11 +99,11 @@ def world(tmp_path):
     shops = SqliteShops(database, lambda: NOW)
     audit = SqliteAudit(database, lambda: NOW)
 
-    def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None, now=lambda: NOW):
+    def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None, now=lambda: NOW, reaches=lambda maker: True):
         return DemoHelper(handoffs=handoffs, cases=store or cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
                           audit=audit, note=lambda case, message: told.append(
                               case.maker_id if message == NOTE else (case.maker_id, message)),
-                          clock=clock, now=now,
+                          clock=clock, now=now, reaches=reaches,
                           delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
@@ -181,6 +181,40 @@ def test_she_is_told_to_wait_for_midnight_only_while_it_is_still_ahead(world, cl
     assert world.told == [(MAKER, note)]
     assert world.runtime.resolved == [(MAKER, "unreadable_label", {})]  # her chat asks for her photos again
     assert world.handoffs.waiting() == []
+
+
+def test_a_note_that_changed_since_an_earlier_try_is_said_too(world):
+    """Said before midnight and tried again after it, as closing her task failed, her task's note is now that the
+    budget has started again: a note is said once per task and message, so the newer one goes out (code review,
+    15 Dec)."""
+    refused = datetime(2026, 12, 14, 18, 29, 54, tzinfo=UTC)  # 23:59:54 India time
+    SqliteHandoffs(world.database, lambda: refused).open(CASE, "unreadable_label", {"photos": "2", "budget": "day"})
+    moment = [refused + timedelta(seconds=5)]
+    world.runtime.fail = 1
+    helper = world.make(retry=30, now=lambda: moment[0])
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()  # 23:59:59: the note is said, and closing her task fails
+    assert world.told == [(MAKER, "demo_budget_day")] and len(world.handoffs.waiting()) == 1
+    moment[0] = refused + timedelta(seconds=40)  # 00:00:34 India time
+    world.clock.now += 30
+    helper.run_once()
+    assert world.told == [(MAKER, "demo_budget_day"), (MAKER, "demo_budget_new_day")]
+    assert world.runtime.resolved == [(MAKER, "unreadable_label", {})] and world.handoffs.waiting() == []
+
+
+def test_a_task_of_a_maker_this_chat_cannot_reach_is_left_for_her_own_channel(world):
+    """A WhatsApp maker's task, from an earlier run on this database, is not closed by the web demo: no note could
+    reach her, and her chat would wait with no word (code review, 15 Dec)."""
+    world.handoffs.open(CASE, "unreadable_label", {"photos": "2", "budget": "case"})
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    helper = world.make(reaches=lambda maker: False)
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    world.clock.now += 60
+    helper.run_once()
+    assert world.told == [] and world.runtime.resolved == [] and len(world.handoffs.waiting()) == 2
 
 
 def test_a_day_budget_task_whose_time_cannot_be_read_is_taken_as_todays(world):

@@ -195,7 +195,7 @@ def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHel
         return None
     return DemoHelper(handoffs=bot.handoffs, cases=bot.cases, shops=bot.shops, runtime=bot.runtime, queue=queue,
                       audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter, bot.guard),
-                      now=utc_now)
+                      now=utc_now, reaches=bot.messenger.reaches)
 
 
 class JsonLines(logging.Formatter):
