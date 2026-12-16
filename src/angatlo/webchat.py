@@ -161,7 +161,9 @@ class WebLimits:
     messages_per_minute: int = 120
     reads_per_minute: int = 600  # her page asks every 2 seconds while she chats, and fetches her files
     new_chats_per_hour: int = 20
-    spend_paise_per_hour: int = 10_000  # Rs 100 of Sarvam, about five full cases at what each message may cost
+    # Rs 100 of Sarvam, about five full cases at what each message may cost. Makers on one café's Wi-Fi share it, so
+    # it stays this high (ADR 0004); since 15 Dec ANGATLO_ADDRESS_RUPEES_PER_HOUR changes it, and each case has a limit.
+    spend_paise_per_hour: int = 10_000
     upload_bytes_per_hour: int = 100 * 1024**2
     upload_bytes_per_day: int = 300 * 1024**2
     text_characters: int = MAX_TRANSLATE_CHARACTERS  # what one translation takes

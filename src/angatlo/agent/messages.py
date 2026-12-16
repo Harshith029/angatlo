@@ -65,6 +65,16 @@ MESSAGES = MappingProxyType({
     "readback": "I understood: {value}. Is that correct?",  # fits a typed answer and a voice note alike
     "not_understood": "Sorry, I did not catch that. Please say it again slowly, or type it.",
     "demo_helper_note": "In this demo, the café helper's step is simulated.",  # demo_helper.py, demo only
+    # the AI's spending limits are reached (runtime/spend.py): said plainly, never a silent wait
+    "ai_budget_used": "The AI cannot read your label just now, because its spending limit is reached.",
+    "voice_paused": "I cannot listen to voice notes just now, because the AI's spending limit is reached. "
+                    "Please type it instead.",
+    "demo_budget_day": "This is a demo, so no café helper will read it. The demo's AI budget for today is used up. "
+                       "It starts again at midnight India time: please send your photos again after that.",  # demo only
+    "demo_budget_new_day": "This is a demo, so no café helper will read it. A new day has started, so the demo's AI "
+                           "budget has started again: please send your photos again now.",  # demo only
+    "demo_budget_case": "This is a demo, so no café helper will read it. This chat has used up its AI limit. To try "
+                        "again, open the Menu and tap Start a new chat.",  # demo only
     "try_again": "Sorry, something went wrong on my side. Please send that again in a minute.",
     # helpers and waiting
     "helper_takes_over": "A helper at your nearby JanAI Café will help with {topic}. I will message you when it is done.",

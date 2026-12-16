@@ -246,6 +246,9 @@ def _reading(case: Case, event: Event, now: datetime, policy: Policy) -> StepRes
         planned = advance(read, policy)
         return StepResult(planned.case, (Say("summary", MappingProxyType(summary_counts(read))), *planned.commands))
     if isinstance(event, ReadFailed):
+        if event.budget:  # the AI may not spend more now, so a person reads it at once, and she is told why
+            detail = {"photos": str(len(case.photo_ids)), "budget": event.budget}
+            return handoff(case, "unreadable_label", detail, before=(Say("ai_budget_used"),))
         failures = case.read_failures + 1
         if failures < policy.max_read_failures:
             return StepResult(replace(case, read_failures=failures), (ReadLabel(case.photo_ids),))

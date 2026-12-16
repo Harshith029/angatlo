@@ -409,6 +409,7 @@ def test_voice_replies_are_mp3_on_the_web_chat_and_voice_notes_on_whatsapp():
     ("WHATSAPP_TOKEN", "tokén"), ("WHATSAPP_TOKEN", "two words"), ("SARVAM_API_KEY", "key”"),
     ("WHATSAPP_PHONE_NUMBER_ID", "12ab"), ("WHATSAPP_GRAPH_VERSION", "26"), ("SARVAM_SPEAKER", "Priya!"),
     ("ANGATLO_PORT", "80"), ("ANGATLO_PORT", "70000"), ("SARVAM_DAILY_RUPEES", "-5"), ("SARVAM_DAILY_RUPEES", "lots"),
+    ("SARVAM_CASE_RUPEES", "-1"), ("SARVAM_CASE_RUPEES", "25 rupees"), ("ANGATLO_ADDRESS_RUPEES_PER_HOUR", "1e3"),
     ("ANGATLO_CONSOLE_PORT", "81"), ("ANGATLO_CONSOLE_PORT", "99999"), ("ANGATLO_CHANNEL", "telegram"),
     ("ANGATLO_PUBLIC_HOST", "https://chat.angatlo.in/"), ("ANGATLO_PUBLIC_HOST", "Chat.Angatlo.in"),
     ("ANGATLO_PUBLIC_HOST", "localhost"),
@@ -686,6 +687,13 @@ def test_settings_take_the_port_and_the_daily_sarvam_cap_with_safe_defaults():
     assert (settings.port, settings.sarvam_daily_rupees) == (8100, Decimal("12.50"))
     defaults = Settings.from_env(FULL_ENV)
     assert (defaults.port, defaults.sarvam_daily_rupees) == (8000, Decimal("25"))
+
+
+def test_settings_take_each_cases_ai_limit_and_each_addresss_hourly_budget_with_safe_defaults():
+    settings = Settings.from_env(FULL_ENV | {"SARVAM_CASE_RUPEES": "30", "ANGATLO_ADDRESS_RUPEES_PER_HOUR": "60.50"})
+    assert (settings.sarvam_case_rupees, settings.address_rupees_per_hour) == (Decimal("30"), Decimal("60.50"))
+    defaults = Settings.from_env(FULL_ENV)
+    assert (defaults.sarvam_case_rupees, defaults.address_rupees_per_hour) == (Decimal("25"), Decimal("100"))
 
 
 def test_the_helper_console_gets_its_own_port_never_the_bots():

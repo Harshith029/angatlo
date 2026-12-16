@@ -20,7 +20,7 @@ from angatlo.adapters.label_reader_sarvam import (
     zip_pages,
 )
 from angatlo.models import Additive
-from angatlo.runtime.ports import Media, PermanentError, TemporaryError
+from angatlo.runtime.ports import DAY_LIMIT, BudgetReached, Media, PermanentError, TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteRetiredKeys
 
 CONFIG = SarvamReaderConfig(api_key="test-key")
@@ -50,12 +50,12 @@ class Clock:
         self.now += seconds
 
 
-def sarvam(*responses: httpx.Response, config: SarvamReaderConfig = CONFIG,
-           retired: RetiredKeys | None = None) -> tuple[SarvamLabelReader, Recorder, Clock]:
+def sarvam(*responses: httpx.Response, config: SarvamReaderConfig = CONFIG, retired: RetiredKeys | None = None,
+           before_job=lambda pages: None) -> tuple[SarvamLabelReader, Recorder, Clock]:
     """A reader on scripted replies. Each gets its own retired keys, unless a test shares them."""
     recorder, clock = Recorder(*responses), Clock()
     reader = SarvamLabelReader(config, http=recorder.client(), sleep=clock.sleep, clock=clock,
-                               retired=retired if retired is not None else RetiredKeys())
+                               retired=retired if retired is not None else RetiredKeys(), before_job=before_job)
     return reader, recorder, clock
 
 
@@ -398,3 +398,37 @@ def test_a_key_that_cannot_be_saved_is_still_retired_for_this_run(caplog):
     first, second = (request.headers["idempotency-key"] for request in recorder.requests if request.method == "POST")
     assert first != second
     assert "could not be saved" in caplog.text
+
+
+def test_a_job_is_charged_just_before_it_is_sent_and_one_usable_job_is_charged_once():
+    charged = []
+    reader, recorder, _ = sarvam(SUBMITTED, DONE, results(), before_job=lambda pages: charged.append(
+        (pages, len(recorder.requests))))
+    reader.read([FRONT, BACK])
+    assert charged == [(2, 0)]  # both pages, before any request
+
+
+def test_a_second_job_is_charged_only_when_the_first_result_is_unusable():
+    charged = []
+    reader, _, _ = sarvam(SUBMITTED, DONE, results(result="oops"), SUBMITTED, DONE, results(),
+                          before_job=charged.append)
+    reader.read([FRONT])
+    assert charged == [1, 1]
+
+
+def test_a_job_the_spend_guard_refuses_is_never_sent():
+    def refuse(pages: int) -> None:
+        raise BudgetReached("sarvam_doc_ai", DAY_LIMIT)
+
+    reader, recorder, _ = sarvam(SUBMITTED, before_job=refuse)
+    with pytest.raises(BudgetReached):
+        reader.read([FRONT])
+    assert recorder.requests == []
+
+
+def test_photos_sarvam_cannot_take_are_refused_before_any_charge():
+    charged = []
+    reader, _, _ = sarvam(SUBMITTED, before_job=charged.append)
+    with pytest.raises(PermanentError):
+        reader.read([Media("g", "image/gif", b"GIF89a")])
+    assert charged == []

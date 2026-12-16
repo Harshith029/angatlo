@@ -37,7 +37,7 @@ Good to know:
 - **ONDC listing:** a RET10 catalogue builder whose output passes ONDC's own official validator, the log-validation-utility (`catalogue.py`, `tools/ondc_validator/`). ONDC's hosted Protocol Workbench accepted all three test listings on 29 Nov, including one without a barcode (`tests/fixtures/ondc/`). Her approved listing goes to Angatlo's test seller app on the laptop, never to ONDC, and she is told it is a test listing (`runtime/sandbox.py`).
 - **The agent's brain:** one pure function, `step(case, event, now)`, decides every next step of the conversation. Approvals are tied to the exact label, price and listing she saw (`agent/`).
 - **The café helper console:** at http://127.0.0.1:8001, on the laptop only, never through the tunnel (`console.py`). It lists the tasks waiting for a JanAI Café helper, with a **Write to her** box for web makers. `/cases` lists the latest cases with what each cost, and `/trace/{case}` shows every step of one case.
-- **Spending:** a daily cap on what the bot spends on Sarvam (`SARVAM_DAILY_RUPEES`, `runtime/spend.py`), limits for each network address on the public link, and a report of what each case cost (`cli/cost_report.py`; the latest is `docs/cost-report.md`).
+- **Spending:** a daily cap on what the bot spends on Sarvam (`SARVAM_DAILY_RUPEES`, `runtime/spend.py`), a limit for each case however long she chats (`SARVAM_CASE_RUPEES`), limits for each network address on the public link, and a report of what each case cost (`cli/cost_report.py`; the latest is `docs/cost-report.md`).
 
 Paths are under `src/angatlo/` unless they say otherwise.
 
@@ -57,7 +57,7 @@ The full steps are in `TEAM-SETUP.md`, section 10. In short, in PowerShell from 
 ```powershell
 $env:PYTHONPATH = "src"
 py -3.11 -m angatlo.cli.check   # are the keys in .env there, and do they work? Free.
-py -3.11 -m angatlo.cli.smoke   # one real call to each Sarvam service, about ₹2.40
+py -3.11 -m angatlo.cli.smoke   # one real call to each Sarvam service, about ₹1.41
 py -3.11 -m angatlo.app         # the bot, at http://127.0.0.1:8000
 ```
 
@@ -80,7 +80,7 @@ What a visitor will notice on the free plan:
 - **Its disk is wiped** at every restart, deploy and sleep. Chats, her case, her labels and the helper's notes are lost then; a visitor with an old cookie simply gets a fresh, empty chat.
 - **One small instance:** 0.1 CPU and 512 MB of memory, no scaling. The label is drawn by a light headless Chromium, one at a time.
 - **There is no café helper.** With `ANGATLO_DEMO_HELPER=on`, a stand-in closes the FSSAI check and a failed listing check a few seconds after they open, with a made-up shop in Mysuru (example.com email, no real phone number), and tells her "In this demo, the café helper's step is simulated." Every other kind of task waits for a person, and nobody is there: it is a demo, not a service.
-- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`); past it, replies are English text and new photos wait. The count is in the database, so a restart starts it again.
+- **The Sarvam spend stops at ₹50 a day** (`SARVAM_DAILY_RUPEES`), and at ₹25 for one chat (`SARVAM_CASE_RUPEES`). Past either, replies are English text, and she is told plainly why her photos are not read: past the day's budget, that it starts again at midnight India time; past her chat's own, to start a new chat. The count is in the database, so a restart starts it again.
 
 ## Commands
 
@@ -89,7 +89,7 @@ Each runs as `py -3.11 -m angatlo.cli.<name>`, after `$env:PYTHONPATH = "src"`. 
 | Command | What it does | Cost |
 |---|---|---|
 | `check [--offline]` | Checks each key in `.env`: is it there, in the right form, and does it work? It never prints a key. | Free |
-| `smoke` | Before each live session: one real call to each Sarvam service the bot uses. | About ₹2.40, counted in the day's cap |
+| `smoke` | Before each live session: one real call to each Sarvam service the bot uses. | About ₹1.41, counted in the day's cap |
 | `phrases sheet`, `apply`, `forget` | The team's review of the bot's fixed messages in Kannada, Telugu and Hindi (`TEAM-SETUP.md`, section 6). | Free. `sheet --fill` pays for translations not kept yet. |
 | `cost_report` | What each case cost, as a Markdown report from the bot's database. It names no maker. | Free |
 | `bakeoff template FOLDER`, `bakeoff run FOLDER` | The label reader bake-off on graded test labels. | About ₹2 a photo with Sarvam |

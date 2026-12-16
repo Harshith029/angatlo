@@ -51,7 +51,7 @@ from angatlo.runtime.ports import Messenger, ServiceError, Translator
 from angatlo.runtime.sandbox import SandboxSubmitter
 from angatlo.runtime.shops import TEST_SEARCH
 from angatlo.runtime.phrases import KeptPhrases
-from angatlo.runtime.spend import GuardedReader, GuardedVoice, SpendGuard
+from angatlo.runtime.spend import GuardedVoice, ReadCharge, SpendGuard
 from angatlo.runtime.sqlite_store import (
     Database,
     SqliteAudit,
@@ -73,7 +73,7 @@ from angatlo.runtime.sqlite_store import (
 from angatlo.runtime.timers import SqliteTimers, TimerScheduler
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
-from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, has_agreed, language_of, progress_of
+from angatlo.webchat import DEFAULT_HOSTS, WebChatSetup, WebLimits, has_agreed, language_of, progress_of
 
 LOG = logging.getLogger("angatlo.app")
 HOST = "127.0.0.1"
@@ -120,9 +120,10 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     messenger, channel_closers = _messenger(settings, database, http, clock)
     sarvam_config = settings.sarvam()
     sarvam = SarvamClient(sarvam_config, http=http)
+    guard = SpendGuard(SqliteSpend(database, clock=clock), settings.sarvam_daily_rupees, clock=clock,
+                       case_rupees=settings.sarvam_case_rupees)
     reader = SarvamLabelReader(SarvamReaderConfig(settings.sarvam_api_key), http=http,
-                               retired=RetiredKeys(SqliteRetiredKeys(database)))
-    guard = SpendGuard(SqliteSpend(database, clock=clock), settings.sarvam_daily_rupees, clock=clock)
+                               retired=RetiredKeys(SqliteRetiredKeys(database)), before_job=ReadCharge(guard))
     voice = GuardedVoice(sarvam, guard)
     # fixed messages are translated and spoken once per language and voice, then kept (runtime/phrases.py)
     phrases = KeptPhrases(voice, voice, SqlitePhrases(database, clock), voice=sarvam_config.voice_id)
@@ -136,10 +137,10 @@ def build(settings: Settings, database: Database, http: httpx.Client | None = No
     renderer = LabelMaker(drawer, SqliteLabels(database, clock))
     services = Services(
         messenger=messenger, stt=voice, tts=phrases, translator=phrases, photo_quality=PhotoCheck(),
-        reader=GuardedReader(reader, guard, jobs_per_read=ATTEMPTS), parser=RuleAnswerParser(),
+        reader=reader, parser=RuleAnswerParser(),
         renderer=renderer, checker=checker, submitter=submitter,
         store=cases, inbox=SqliteInbox(database, clock), handoffs=handoffs, timers=timers, audit=audit,
-        meter=meter, batches=batches,
+        meter=meter, batches=batches, spending=guard,
     )
     return Bot(runtime=Runtime(services, clock=clock), messenger=messenger, journal=SqliteIntake(database, clock),
                timers=timers,
@@ -182,9 +183,10 @@ def web_chat_for(bot: Bot, settings: Settings) -> WebChatSetup | None:
     if not isinstance(bot.messenger, WebChat):
         return None
     hosts = (*DEFAULT_HOSTS, settings.public_host) if settings.public_host else DEFAULT_HOSTS
+    limits = WebLimits(spend_paise_per_hour=int(settings.address_rupees_per_hour * 100))
     return WebChatSetup(bot.messenger, agreed=partial(has_agreed, bot.cases), clean_photo=resave,
                         step=partial(progress_of, bot.cases), language=partial(language_of, bot.cases), hosts=hosts,
-                        trust_forwarded=settings.trust_forwarded)
+                        limits=limits, trust_forwarded=settings.trust_forwarded)
 
 
 def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHelper | None:
@@ -192,7 +194,8 @@ def demo_helper_for(bot: Bot, settings: Settings, queue: KeyedWorker) -> DemoHel
     if not settings.demo_helper or not isinstance(bot.messenger, WebChat) or bot.translator is None:
         return None
     return DemoHelper(handoffs=bot.handoffs, cases=bot.cases, shops=bot.shops, runtime=bot.runtime, queue=queue,
-                      audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter), now=utc_now)
+                      audit=bot.audit, note=DemoNote(bot.messenger, bot.translator, bot.meter, bot.guard),
+                      now=utc_now, reaches=bot.messenger.reaches)
 
 
 class JsonLines(logging.Formatter):

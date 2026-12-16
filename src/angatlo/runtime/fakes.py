@@ -9,7 +9,8 @@ from __future__ import annotations
 import itertools
 import threading
 from collections import Counter, deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 
@@ -296,6 +297,24 @@ class RecordingMeter:
         return self._totals[(service, unit)]
 
 
+class RecordingSpending:
+    """The CaseSpending port: the case each turn's paid calls are for, while it runs (`current`), and each case
+    opened, in order (`entered`)."""
+
+    def __init__(self) -> None:
+        self.current = ""
+        self.entered: list[str] = []
+
+    @contextmanager
+    def for_case(self, case_id: str) -> Iterator[None]:
+        before, self.current = self.current, case_id
+        self.entered.append(case_id)
+        try:
+            yield
+        finally:
+            self.current = before
+
+
 class RecordingBatches:
     """Her batch log, as a list: (maker, case, batch, packed on, shelf life days, label hash), one entry a batch."""
 
@@ -327,7 +346,7 @@ class FakeWorld:
         self.checker, self.submitter = checker or FakeListingChecker(), FakeSubmitter()
         self.store, self.inbox, self.handoffs = InMemoryCaseStore(), InMemoryInbox(), RecordingHandoffs()
         self.timers, self.audit, self.meter = ManualTimers(), RecordingAudit(), RecordingMeter()
-        self.batches = RecordingBatches()
+        self.batches, self.spending = RecordingBatches(), RecordingSpending()
         case_ids = itertools.count(1)
         services = Services(
             messenger=self.messenger, stt=self.stt, tts=self.tts, translator=self.translator,
@@ -335,6 +354,7 @@ class FakeWorld:
             renderer=self.renderer,
             checker=self.checker, submitter=self.submitter, store=self.store, inbox=self.inbox,
             handoffs=self.handoffs, timers=self.timers, audit=self.audit, meter=self.meter, batches=self.batches,
+            spending=self.spending,
         )
         self.runtime = Runtime(services, clock=clock, policy=policy, new_case_id=lambda: f"case-{next(case_ids)}")
 
