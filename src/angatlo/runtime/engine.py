@@ -123,22 +123,24 @@ class Runtime:
         self._new_case_id = new_case_id
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._held: set[str] = set()  # claims a failure here could not let go (_let_go), until her message runs again
+        self._held_guard = threading.Lock()
 
     # ---------- entry points ----------
 
     def handle(self, inbound: Inbound) -> None:
         """One WhatsApp message from her. Safe to call twice with the same message."""
-        if not self._s.inbox.accept(inbound.message_id):
+        if not self._claim(inbound.message_id):
             LOG.info("duplicate message dropped", extra={"kind": inbound.kind.value})
             return
         try:
             with self._lock(inbound.maker_id):
                 self._handle_claimed(inbound)
         except Exception as error:
-            self._s.inbox.release(inbound.message_id)  # let the retry run it again
             LOG.error("message failed", extra={"kind": inbound.kind.value, "error": type(error).__name__,
                                                "where": _where(error)})
-            raise
+            self._let_go(inbound.message_id)  # so the server's retry runs it again
+            raise  # the real failure, not one from letting go: the server decides on it
 
     def fire_timer(self, maker_id: str, name: str) -> None:
         self._external(maker_id, TimerFired(name))
@@ -158,6 +160,29 @@ class Runtime:
         self._external(maker_id, HelperResolved(kind, MappingProxyType(dict(facts))))
 
     # ---------- the loop ----------
+
+    def _claim(self, message_id: str) -> bool:
+        """Her message claimed, to run now: False when it ran before (a repeat). One whose failure here could not let
+        go of its claim (_let_go) is claimed all the same: that claim is this run's own, from the try that failed.
+        Once claimed, it is no longer kept in mind, even if the inbox claimed it afresh: letting go may have worked
+        despite its error, and a claim kept in mind after her message ran would let a repeat of it run again."""
+        claimed = self._s.inbox.accept(message_id)  # first: if this fails, the claim is still kept in mind
+        with self._held_guard:
+            held = message_id in self._held
+            self._held.discard(message_id)
+        return claimed or held
+
+    def _let_go(self, message_id: str) -> None:
+        """Her failed message's claim let go, so the server's retry claims it again. One that cannot be let go (SQLite
+        busy) is kept in mind instead, so the retry still runs her message rather than dropping it as a repeat. Only
+        until the bot stops: a start lets go of the claims of all the messages the intake journal still keeps
+        (SqliteIntake.unfinished), and one it no longer keeps was handled or given up."""
+        try:
+            self._s.inbox.release(message_id)
+        except ServiceError as error:
+            with self._held_guard:
+                self._held.add(message_id)
+            LOG.error("a failed message's claim could not be let go", extra={"error": type(error).__name__})
 
     def _handle_claimed(self, inbound: Inbound) -> None:
         case = self._s.store.load(inbound.maker_id) or Case(case_id=self._new_case_id(), maker_id=inbound.maker_id)
