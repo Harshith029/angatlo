@@ -323,3 +323,9 @@ def test_a_helper_who_types_no_for_her_fssai_number_saves_nothing(typed):
     field = form.fields[0]
     facts, problems = read_form(form, {field.name: typed}, TODAY)
     assert facts == {} and problems
+
+
+def test_a_bare_shelf_life_number_in_the_console_form_is_days():
+    """The form asks for days, as her chat does, so "90" is 90 days in both."""
+    assert facts_from("shelf_life_test", {"shelf_life_basis": "lab", "shelf_life_days": " 90 "}) == {
+        "shelf_life_basis": "lab", "shelf_life_days": "90"}
