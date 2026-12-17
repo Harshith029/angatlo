@@ -47,3 +47,7 @@
 - **Python** documentation, "asyncio: Platform Support", section "Subprocess Support on Windows": <https://docs.python.org/3/library/asyncio-platforms.html>
 - **Noto fonts:** <https://notofonts.github.io/>
 - **The build plan** approved on 29 Nov 2026: "Print-ready labels that shape Indian scripts correctly", with "ReportLab … breaks Indic conjuncts".
+
+## Update, 17 Dec 2026
+
+The hosted demo on Render does not use Edge. It sets `ANGATLO_BROWSER_CHANNEL=chromium` (`render.yaml`, `Dockerfile`), and Playwright starts its light chromium-headless-shell there (`adapters/render.py`). Edge stays the laptop default. The decision is unchanged: a browser engine shapes the scripts; only the browser differs.
