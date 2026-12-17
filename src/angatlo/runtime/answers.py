@@ -36,6 +36,11 @@ MAX_YES_NO_WORDS = 3  # a longer answer to a text question is the answer itself,
 # Her reply to "Is that correct?" is a plain yes or no only when each of its words is one of these, as in "Yes,
 # that is correct." A reply with more in it, such as a corrected number, is read as her answer instead.
 CONFIRM_WORDS = YES_WORDS | {"sahi", "theek", "thik", "fine", "exactly", "sure", "true", "ಸರಿ", "सही", "ठीक"}
+# A no that says all is well is a yes to "Is that right?": "ok no problem", "yes, no changes", "koi problem nahi".
+# "No changes" counts only at the end of her words ("no changes please" may ask for them), and "no change" never
+# does: it may be "no, change it".
+ALL_WELL = re.compile(r"\bno\s+(?:problems?|issues?)\b|\bno\s+changes(?:\s+needed)?(?=\s*(?:[.!,;]|$))"
+                      r"|\b(?:koi\s+)?(?:problem|dikkat)\s+(?:nahi|nahin|ledu)\b")
 WRONG_WORDS = frozenset({"wrong", "incorrect", "galat", "tappu", "गलत", "ತಪ್ಪು", "తప్పు"})
 FILLER_WORDS = frozenset({"that", "that's", "thats", "this", "it", "it's", "its", "is", "all", "the", "very", "good",
                           "absolutely", "bilkul", "number", "date", "price", "name", "address", "same", "thank",
@@ -58,7 +63,9 @@ MAX_COMMAND_WORDS = 3
 TODAY_WORDS = ("today", "aaj", "ivvala", "eeroju", "ఈరోజు", "ఇవాళ", "आज", "ಇಂದು")
 YESTERDAY_WORDS = ("yesterday", "ninna", "నిన్న", "ನಿನ್ನೆ")
 MAX_PAST_DAYS = 730  # a packing date older than two years is a mishearing
-NOT_PACKED_WORDS = frozenset({"plan", "planned", "will", "pending"})  # a date she names is not a packing date then
+# She has not packed the batch yet, so a date she names is not its packing date. "Will" or a no alone says nothing of
+# the kind: "packed 2/12/2026, will send photo".
+NOT_PACKED = re.compile(r"\bnot\s+(?:packed|yet)\b|\bplan(?:s|ned|ning)?\b")
 MAX_FUTURE_DAYS = 0  # a batch not packed yet is a plan, not a batch (BUG-07)
 
 MULTIPLIERS = MappingProxyType({"lakh": 100_000, "lakhs": 100_000, "laakh": 100_000, "laakhs": 100_000,
@@ -71,8 +78,10 @@ DMY = re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b")
 YMD = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 SHELF_LIFE_FIELD = "shelf_life_days"
-NEGATIVE_NUMBER = re.compile(r"(?<![\w.])-\s?\d")  # "-5 days"; "3-4 months" has a digit before its dash
-GUESS_WORDS = frozenset({"about", "around", "approx", "approximately", "roughly", "nearly", "almost", "lagbhag"})
+NEGATIVE_NUMBER = re.compile(r"(?:^|[^\d\s.])\s*-\s*\d")  # "-5 days", "life: -5"; after a number it is a range: "3 - 4"
+ONLY_NUMBERS = re.compile(r"\d+(?:\s*(?:-|to|or)\s*\d+)?")  # her whole reply is a number or a range: "120", "90 to 120"
+GUESS_WORDS = frozenset({"about", "around", "approx", "approximately", "roughly", "nearly", "almost", "lagbhag", "maybe",
+                         "probably"})
 DAYS_PER_UNIT = MappingProxyType({
     365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
     30: ("month", "months", "mahina", "mahine", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
@@ -113,6 +122,7 @@ YES_VALUE = MappingProxyType({"q_veg": "veg", "q_nutrition": "have", "q_storage"
 NO_VALUE = MappingProxyType({"q_veg": "non-veg", "q_nutrition": "not_yet", "q_storage": "change",
                              "q_allergens": "change", "q_other_states": "no", "q_gst_registered": "no",
                              "q_shelf_basis": "none", "q_additives": "none"})
+IS_THAT_RIGHT_QUESTIONS = frozenset({"q_storage", "q_allergens"})  # "I will write: ... Is that right?", no read-back
 
 
 def normalise(text: str) -> str:
@@ -155,6 +165,11 @@ def _says(clean: str, phrase: str) -> bool:
                and not _negated_after(clean, m.end()) for m in found)
 
 
+def _all_well(clean: str) -> str:
+    """Her words, with each no that says all is well ("no problem", "koi problem nahi") read as a yes."""
+    return ALL_WELL.sub("yes", clean)
+
+
 def _yes_before_no(tokens: list[str]) -> bool:
     """A yes word and then a no word in one reply: she contradicts herself, so the read-back comes again."""
     first_yes = next((i for i, token in enumerate(tokens) if token in CONTRADICTING_YES_WORDS), None)
@@ -191,17 +206,21 @@ def _amount(clean: str) -> str | None:
 
 
 def _days(clean: str) -> str | None:
-    """A shelf life in days. A week counts 7, a month 30 and a year 365, and the read-back shows her the
-    days. No unit or an unknown one ("6", "6 manthu"), a minus, a guess ("about 3 months"), two kinds of unit
-    ("1 year 6 months"), no digits, or a length no food keeps is asked again."""
-    spaced = GLUED_UNIT.sub(r"\1 ", plain(clean))
+    """A shelf life in days. The question asks for days, so a reply that is only a number ("120", "90 to 120") is
+    days; a week counts 7, a month 30 and a year 365, and the read-back shows her the days. A number with an unknown
+    word ("6 manthu"), a minus in any dash, a guess ("about 3 months"), two kinds of unit ("1 year 6 months"), no
+    digits, or a length no food keeps is asked again."""
+    folded = plain(clean)  # every dash a phone types becomes "-", so "−5" is caught as a minus too
+    spaced = GLUED_UNIT.sub(r"\1 ", folded)
     words = set(_tokens(spaced))
     units = [days for days, names in DAYS_PER_UNIT.items() if words.intersection(names)]
+    if not units and ONLY_NUMBERS.fullmatch(folded.strip(TOKEN_PUNCTUATION + " ")):
+        units = [1]
+    if len(units) != 1 or words & GUESS_WORDS or NEGATIVE_NUMBER.search(folded):
+        return None
     numbers = NUMBER.findall(spaced)
     ranged = RANGE.search(spaced)
-    if not units or words & GUESS_WORDS or NEGATIVE_NUMBER.search(clean):  # no bare number, guess or minus
-        return None
-    if len(units) > 1 or not numbers or len(numbers) > 2 or (len(numbers) == 2 and not ranged):
+    if not numbers or len(numbers) > 2 or (len(numbers) == 2 and not ranged):
         return None
     # A range ("3 to 4 months") keeps its shorter end: a label may never promise more life than she said.
     shortest = min(Decimal(ranged.group(1)), Decimal(ranged.group(2))) if ranged else Decimal(numbers[0])
@@ -210,12 +229,14 @@ def _days(clean: str) -> str | None:
 
 
 def _date(clean: str, today: date) -> str | None:
+    if _not_a_packing(clean):  # "today, not packed yet" names no packing day either
+        return None
     if any(_says(clean, word) for word in TODAY_WORDS):
         found = today
     elif any(_says(clean, word) for word in YESTERDAY_WORDS):
         found = today - timedelta(days=1)
     else:
-        parsed = None if _not_a_packing(clean) else _calendar_date(clean)
+        parsed = _calendar_date(clean)
         if parsed is None:
             return None
         found = parsed
@@ -225,9 +246,9 @@ def _date(clean: str, today: date) -> str | None:
 
 
 def _not_a_packing(clean: str) -> bool:
-    """A no word or a plan around a date ("not yet packed, 12/12/2026 was the plan") is not a packing date."""
-    words = set(_tokens(clean))
-    return bool(words & (NEGATIONS - NO_OR_ANOTHER_WORD)) or bool(words & NOT_PACKED_WORDS)
+    """She says the batch is not packed yet ("not yet packed, 2/12/2026 was the plan"): her date is not a packing
+    date. Any other date is read back for her yes."""
+    return NOT_PACKED.search(clean) is not None
 
 
 def _calendar_date(clean: str) -> date | None:
@@ -321,9 +342,10 @@ class RuleAnswerParser:
         """Her reply to a read-back ("I understood: ... Is that correct?"): True for a plain yes, False for a
         plain no, None for anything else. Any no, negation or "wrong" makes it a no, "no, ok" too, and so does
         "correct it": being asked again costs her one answer, while a wrong yes puts a wrong value on her label.
-        A question back ("Is it correct?"), "not wrong" and "correct address" (the correct one, or correct it?)
+        A no that says all is well ("ok no problem", "yes, no changes") is a yes. A question back ("Is it
+        correct?"), "not wrong", "correct address" (the correct one, or correct it?) and a yes with a no ("yes no")
         are neither, so the read-back comes again."""
-        clean = normalise(text)
+        clean = _all_well(normalise(text))
         tokens = [token for token in _tokens(clean) if token]
         if not tokens or any(token not in READBACK_WORDS for token in tokens):
             return None
@@ -343,8 +365,11 @@ class RuleAnswerParser:
             return None  # "correct address, please": it may ask for the address to be corrected
         return True if any(token in CONFIRM_WORDS for token in tokens) else None
 
-    @staticmethod
-    def _choice(clean: str, question: Question) -> str | None:
+    def _choice(self, clean: str, question: Question) -> str | None:
+        # No read-back follows these, so only a plain yes keeps the line, as it would answer a read-back: "ok no
+        # problem" does, while "no problem but add peanuts" asks for the change below.
+        if question.id in IS_THAT_RIGHT_QUESTIONS and self.confirmation(clean) is True:
+            return YES_VALUE[question.id]
         tokens = _tokens(clean)
         if question.id in EXCEPTION_QUESTIONS and EXCEPTION_WORDS & set(tokens):
             return None

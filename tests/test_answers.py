@@ -40,7 +40,7 @@ def test_no_number_is_not_an_amount():
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
+    ("120", "120"), ("120 days", "120"), ("12 months", "360"), ("12months", "360"), ("6 to 8 months", "180"),
     ("1 year", "365"), ("1.5 years", "547"), ("2 weeks", "14"), ("6 నెలలు", "180"), ("6 महीने", "180"),
 ])
 def test_a_shelf_life_in_weeks_months_or_years_is_counted_in_days(text, expected):
@@ -102,7 +102,7 @@ def test_a_plain_no_to_a_read_back_asks_again(text):
 
 
 @pytest.mark.parametrize("text", [
-    "", "   ", "hmm", "thank you", "no problem", "yes but the last digit is 7", "no, it is 10015022003937",
+    "", "   ", "hmm", "thank you", "yes but the last digit is 7", "no, it is 10015022003937",
     "Sambar Podi", "yes no", "yes, no",
 ])
 def test_anything_more_than_a_plain_yes_or_no_is_read_as_her_answer(text):
@@ -352,15 +352,29 @@ def test_no_with_a_mark_after_it_is_short_for_number_not_a_no(text):
 
 # --- Answers read wrongly before: negations after the noun, units, lakh spellings, codes ---
 
-@pytest.mark.parametrize("text", ["-5 days", "-5", "6", "6 manthu", "120", "about 3 months", "around 2 weeks"])
-def test_a_shelf_life_with_a_sign_no_unit_an_unknown_unit_or_a_guess_is_asked_again(text):
-    """A bare number is not days, an unknown word is not days, a minus is not a plus. "About 3 months" is asked
-    again although every shelf life is read back: the read-back shows only "90 days", not that she guessed."""
+@pytest.mark.parametrize("text", [
+    "-5 days", "-5", "−5 days", "life: -5 days", "6 manthu", "1.5", "about 3 months", "around 2 weeks",
+    "maybe 3 months", "probably 120 days",
+])
+def test_a_shelf_life_with_a_sign_an_unknown_word_or_a_guess_is_asked_again(text):
+    """An unknown word is not days ("manthu" may be months), and a minus, in any dash a phone types, is not a plus.
+    "About 3 months" is asked again although every shelf life is read back: the read-back shows only "90 days", not
+    that she guessed, and her label prints the days as a promise."""
     assert parse("q_shelf_days", text) is None
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("6 months", "180"), ("6 mahine", "180"), ("3-4 months", "90"), ("6 months if kept in fridge", "180"),
+    ("120", "120"), ("6", "6"), (" 90 ", "90"), ("120.", "120"), ("१२०", "120"), ("90 to 120", "90"), ("90-120", "90"),
+])
+def test_a_reply_that_is_only_a_number_is_days(text, expected):
+    """The question is "How many days does it stay good?", so a number alone is days, and the read-back shows her
+    "6 days" before it counts. A range keeps its shorter end, as it does with a unit."""
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("6 months", "180"), ("6 mahine", "180"), ("3-4 months", "90"), ("3 - 4 months", "90"),
+    ("6 months if kept in fridge", "180"),
 ])
 def test_clear_shelf_lives_still_read(text, expected):
     assert parse("q_shelf_days", text) == expected
@@ -371,14 +385,20 @@ def test_every_common_spelling_of_lakh_is_five_hundred_thousand(text):
     assert parse("q_annual_sales", text) == "500000"
 
 
-def test_a_packing_date_in_a_sentence_that_says_not_packed_is_asked_again():
-    assert parse("q_packing_date", "not yet packed, 12/12/2026 was the plan") is None
-    assert parse("q_packing_date", "will pack on 2/12/2026") is None
+@pytest.mark.parametrize("text", [
+    "not yet packed, 2/12/2026 was the plan", "not packed, 2/12/2026", "2/12/2026, not yet", "planned for 2/12/2026",
+    "2/12/2026 is the plan", "today, not packed yet", "yesterday? not yet",
+])
+def test_a_date_for_a_batch_not_packed_yet_is_asked_again(text):
+    """Only "not packed", "not yet" or a plan says the batch is not packed. Each day here is today or before it, so
+    what asks again is her words, not the rule against dates still to come."""
+    assert parse("q_packing_date", text) is None
 
 
 @pytest.mark.parametrize("text, expected", [
     ("aaj hi pack kiya", "2026-12-03"), ("packed on 2/12/2026", "2026-12-02"), ("na pack date 2/12/2026", "2026-12-02"),
-    ("aaj nahi", None),
+    ("aaj nahi", None), ("packed 2/12/2026, will send photo", "2026-12-02"), ("2/12/2026, not 1st", "2026-12-02"),
+    ("packed 2/12/2026, don't have the photo now", "2026-12-02"),
 ])
 def test_clear_packing_dates_still_read(text, expected):
     assert parse("q_packing_date", text) == expected
@@ -441,3 +461,41 @@ def test_a_yes_and_a_no_in_that_order_is_a_contradiction_asked_again(text):
 ])
 def test_clear_read_back_replies_still_read(text, expected):
     assert PARSER.confirmation(text) is expected
+
+
+@pytest.mark.parametrize("text", [
+    "ok no problem", "yes, no changes", "haan koi problem nahi", "no problem", "ok no problem sir", "no issues",
+    "correct, no changes needed", "problem ledu", "theek hai, koi dikkat nahi",
+])
+def test_a_no_that_says_all_is_well_is_a_yes_to_a_read_back(text):
+    """These were never a yes: on a text question "ok no problem" was read as her answer, and came back to her as
+    her food name."""
+    assert PARSER.confirmation(text) is True
+
+
+@pytest.mark.parametrize("text", ["no change", "no change it", "no, change it", "no changes please"])
+def test_a_no_that_may_ask_for_a_change_is_never_a_yes(text):
+    """"No change" may be "no, change it": it is read as her answer, never as her yes."""
+    assert PARSER.confirmation(text) is None
+
+
+@pytest.mark.parametrize("question_id", ["q_storage", "q_allergens"])
+@pytest.mark.parametrize("text", ["no problem", "ok no problem", "haan koi problem nahi", "yes, no changes"])
+def test_a_no_that_says_all_is_well_keeps_the_line_she_was_shown(question_id, text):
+    """"I will write: ... Is that right?" "No problem" chose "change" before, and "ok no problem" was asked again."""
+    assert parse(question_id, text) == "yes"
+
+
+@pytest.mark.parametrize("question_id", ["q_storage", "q_allergens"])
+@pytest.mark.parametrize("text", [
+    "no problem, change it", "no problem but add peanuts", "no issues wrong", "koi problem nahi, galat", "no problem?",
+])
+def test_a_no_problem_with_more_after_it_still_asks_for_the_change(question_id, text):
+    """These two answers are kept with no read-back, so only a plain yes keeps the line: "no problem but add peanuts"
+    asks for a change, as before (code review, 17 Dec)."""
+    assert parse(question_id, text) == "change"
+
+
+def test_all_is_well_counts_only_where_she_is_asked_is_that_right():
+    assert parse("q_other_states", "ok no problem") is None  # "Do you want to sell in other states?" shows no line
+    assert parse("q_storage", "no") == "change"
