@@ -82,11 +82,18 @@ NEGATIVE_NUMBER = re.compile(r"(?:^|[^\d\s.])\s*-\s*\d")  # "-5 days", "life: -5
 ONLY_NUMBERS = re.compile(r"\d+(?:\s*(?:-|to|or)\s*\d+)?")  # her whole reply is a number or a range: "120", "90 to 120"
 GUESS_WORDS = frozenset({"about", "around", "approx", "approximately", "roughly", "nearly", "almost", "lagbhag", "maybe",
                          "probably"})
+# A week, a month and a year in English, Hindi, Telugu (also in English letters) and Kannada, and a day in each language
+# she can choose, in its own letters and in English ones. A number with any other word is asked again: "6 manthu" may
+# be months.
 DAYS_PER_UNIT = MappingProxyType({
-    365: ("year", "years", "yr", "yrs", "saal", "साल", "సంవత్సరం", "సంవత్సరాలు", "ವರ್ಷ"),
-    30: ("month", "months", "mahina", "mahine", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
-    7: ("week", "weeks", "hafta", "hafte", "हफ्ता", "हफ्ते", "వారం", "వారాలు", "ವಾರ"),
-    1: ("day", "days", "din", "दिन", "రోజు", "రోజులు", "ದಿನ"),
+    365: ("year", "years", "yr", "yrs", "saal", "samvatsaram", "samvatsaralu", "साल", "సంవత్సరం", "సంవత్సరాలు",
+          "ವರ್ಷ"),
+    30: ("month", "months", "mahina", "mahine", "nela", "nelalu", "महीना", "महीने", "నెల", "నెలలు", "ತಿಂಗಳು"),
+    7: ("week", "weeks", "hafta", "hafte", "vaaram", "vaaralu", "varam", "varalu", "हफ्ता", "हफ्ते", "వారం", "వారాలు",
+        "ವಾರ"),
+    1: ("day", "days", "din", "dino", "dinon", "roju", "rojulu", "rojula", "dina", "dinagalu", "naal", "naatkal",
+        "natkal", "divasam", "divasangal", "divas", "diwas", "दिन", "दिनों", "दिवस", "రోజు", "రోజులు", "రోజుల", "ದಿನ",
+        "ದಿನಗಳು", "நாள்", "நாட்கள்", "ദിവസം", "ദിവസങ്ങൾ", "দিন", "દિવસ", "ଦିନ", "ਦਿਨ"),
 })
 MAX_SHELF_DAYS = 3650  # ten years is a mishearing for food from a home kitchen
 NUMBER = re.compile(r"\d+(?:\.\d+)?")

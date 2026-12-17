@@ -49,7 +49,7 @@ def test_a_shelf_life_in_weeks_months_or_years_is_counted_in_days(text, expected
     assert parse("q_shelf_days", text) == expected
 
 
-@pytest.mark.parametrize("text", ["1 year 6 months", "about six months", "40 years", "0 days"])
+@pytest.mark.parametrize("text", ["1 year 6 months", "1 nela 15 rojulu", "about six months", "40 years", "0 days"])
 def test_a_shelf_life_that_is_mixed_unclear_or_impossible_is_asked_again(text):
     assert parse("q_shelf_days", text) is None
 
@@ -378,6 +378,28 @@ def test_a_reply_that_is_only_a_number_is_days(text, expected):
 ])
 def test_clear_shelf_lives_still_read(text, expected):
     assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("120 rojulu", "120"), ("120rojulu", "120"), ("1 roju", "1"), ("4 nelalu", "120"), ("1 nela", "30"),
+    ("2 vaaralu", "14"), ("2 varalu", "14"), ("1 vaaram", "7"), ("1 samvatsaram", "365"), ("2 samvatsaralu", "730"),
+])
+def test_telugu_units_typed_in_english_letters_are_counted_in_days(text, expected):
+    """Telugu in English letters: "rojulu" are days, "nelalu" months, "vaaralu" weeks, "samvatsaram" a year, so
+    "4 nelalu" is 120 days, not 4."""
+    assert parse("q_shelf_days", text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "120 dina", "120 dinagalu", "120 ದಿನಗಳು", "120 naal", "120 naatkal", "120 natkal", "120 நாள்", "120 நாட்கள்",
+    "120 divasam", "120 divasangal", "120 ദിവസം", "120 ദിവസങ്ങൾ", "120 divas", "120 diwas", "120 दिवस", "120 દિવસ",
+    "120 দিন", "120 ଦିନ", "120 ਦਿਨ", "120 dino tak", "120 dinon tak", "120 दिनों तक", "120 rojula varaku",
+    "120 రోజుల వరకు",
+])
+def test_the_word_for_days_in_each_of_her_languages_is_days(text):
+    """A number with an unknown word is asked again ("6 manthu" may be months), so the word for days in each language
+    she can choose, in its own letters and in English ones, must be known."""
+    assert parse("q_shelf_days", text) == "120"
 
 
 @pytest.mark.parametrize("text", ["5 lakh", "5 laakh", "5 lakhs", "5 lac", "5 lacs", "5 laakhs", "5 LAKH"])
