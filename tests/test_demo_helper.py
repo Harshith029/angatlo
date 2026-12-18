@@ -1,4 +1,4 @@
-"""The demo helper: on a public demo it closes the two café-helper tasks a judge would wait on, the way a person
+"""The demo helper: on a public demo it closes the café-helper tasks a judge would wait on, the way a person
 would, and says plainly that the step is simulated. Real stores, a fake runtime and a fake voice."""
 import time
 from datetime import UTC, datetime
@@ -8,7 +8,7 @@ import pytest
 from angatlo.agent.planner import CHECKED_NUMBER
 from angatlo.agent.state import Case
 from angatlo.console_forms import SHOP_FIELDS, read_shop
-from angatlo.demo_helper import DEMO_SHOP, NOTE, DemoHelper, DemoNote
+from angatlo.demo_helper import DEMO_SHOP, NOTE, SAMPLE_FSSAI, STUCK_NOTE, DemoHelper, DemoNote
 from angatlo.runtime.ports import TemporaryError
 from angatlo.runtime.sqlite_store import Database, SqliteAudit, SqliteCaseStore, SqliteHandoffs, SqliteShops
 
@@ -86,7 +86,7 @@ def world(tmp_path):
 
     def make(delay=5.0, retry=30.0, every=2.0, queue=None, store=None):
         return DemoHelper(handoffs=handoffs, cases=store or cases, shops=shops, runtime=runtime, queue=queue or RunNow(),
-                          audit=audit, note=lambda case: told.append(case.maker_id), clock=clock, now=lambda: NOW,
+                          audit=audit, note=lambda case, key=NOTE: told.append(case.maker_id if key == NOTE else (case.maker_id, key)), clock=clock, now=lambda: NOW,
                           delay=delay, retry=retry, every=every)
 
     yield type("World", (), dict(handoffs=handoffs, shops=shops, runtime=runtime, told=told, clock=clock,
@@ -127,14 +127,14 @@ def test_a_listing_error_gets_a_made_up_shop_in_mysuru_and_closes(world):
     assert world.handoffs.waiting() == [] and world.told == [MAKER]
 
 
-def test_other_kinds_of_task_wait_for_a_person(world):
-    for kind in ("maker_asked", "register_fssai", "fssai_licence", "message_lost"):
+def test_a_failure_or_a_label_that_still_fails_waits_for_a_person(world):
+    for kind in ("render_failed", "label_delivery", "message_lost"):
         world.handoffs.open(CASE, kind, {})
     helper = world.make()
     helper.run_once()
     world.clock.now += 600
     helper.run_once()
-    assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 4 and world.told == []
+    assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 3 and world.told == []
 
 
 def test_a_task_a_person_closed_meanwhile_is_left_alone(world):
@@ -260,7 +260,7 @@ def test_a_note_that_cannot_be_sent_never_holds_her_back(world, caplog):
     world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
     helper = world.make()
 
-    def broken(case):
+    def broken(case, key=NOTE):
         raise TemporaryError("chat busy")
 
     helper._note = broken
@@ -310,7 +310,7 @@ def test_the_note_is_said_in_her_language_and_plain_in_english():
     say(Case("c1", MAKER, language="kn"))
     say(Case("c2", MAKER, language="en"))
     assert chat.sent[0][1].startswith("[kn] In this demo, the") and "simulated" in chat.sent[0][1]
-    assert chat.sent[1][1] == "In this demo, the café helper's step is simulated."
+    assert chat.sent[1][1] == "In this demo, the café helper's step is simulated. Anything it fills in is a sample."
     assert [row[:3] for row in meter.rows] == [("c1", "sarvam_translate", "characters")]
     assert NOTE == "demo_helper_note"
 
@@ -319,3 +319,51 @@ def test_a_maker_the_chat_cannot_reach_is_told_nothing():
     chat = Chat(reaches=False)
     DemoNote(chat, Translator(), Meter())(Case("c1", MAKER, language="kn"))
     assert chat.sent == []
+
+
+@pytest.mark.parametrize(("kind", "facts"), [
+    ("register_fssai", {"fssai_number": SAMPLE_FSSAI, "fssai_verified": "yes", CHECKED_NUMBER: SAMPLE_FSSAI}),
+    ("shelf_life_test", {"shelf_life_basis": "lab", "shelf_life_days": "180"}),
+    ("fssai_licence", {}),
+    ("unreadable_label", {}),
+    ("maker_asked", {}),
+    ("couldnt_understand", {}),  # no answer: she is asked again
+    ("label_change", {}),  # her label as it is: nothing changes
+])
+def test_each_task_a_judge_can_reach_is_closed_with_a_sample_after_the_delay(world, kind, facts):
+    world.handoffs.open(CASE, kind, {"question": "q_unit_cost"} if kind == "couldnt_understand" else {})
+    helper = world.make()
+    helper.run_once()
+    assert world.runtime.resolved == []  # not yet: a person takes a moment
+    world.clock.now += 6
+    helper.run_once()
+    assert world.runtime.resolved == [(MAKER, kind, facts)]
+    assert world.handoffs.waiting() == [] and world.told == [MAKER]
+    assert ("helper", f"closed:{kind}") in [(who, name) for _, who, name in world.audit.timeline(CASE)]
+
+
+@pytest.mark.parametrize("kind", ["nutrition_report", "book_lab"])
+def test_both_answers_to_the_nutrition_question_get_sample_values_per_100_g(world, kind):
+    world.handoffs.open(CASE, kind, {})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    [(maker, closed, facts)] = world.runtime.resolved
+    assert (maker, closed) == (MAKER, kind)
+    assert facts == {"nutrition": "Per 100 g: Energy=217 kcal; Protein=2 g; Carbohydrate=14 g; Total sugars=4 g; "
+                                  "Total fat=17 g"}
+
+
+
+def test_a_label_that_still_fails_is_left_for_a_person_and_she_is_told_once_how_to_start_again(world):
+    world.handoffs.open(CASE, "resolve:net_quantity", {})
+    helper = world.make()
+    helper.run_once()
+    assert world.told == []  # not yet: a person takes a moment
+    world.clock.now += 6
+    helper.run_once()
+    world.clock.now += 600
+    helper.run_once()
+    assert world.runtime.resolved == [] and len(world.handoffs.waiting()) == 1  # closing it would open it again
+    assert world.told == [(MAKER, STUCK_NOTE)]
