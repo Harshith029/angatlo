@@ -29,6 +29,7 @@ from pathlib import Path
 import httpx
 
 from angatlo.adapters.edge_page import Drawing, draw_page
+from angatlo.adapters.render import CHANNEL
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.adapters.whatsapp_profile import Command, Profile, ProfileClient
 from angatlo.agent.messages import FIRST_MESSAGES, GUIDE, MESSAGES
@@ -171,10 +172,10 @@ def apply(client: ProfileClient, profile: Profile, picture: bytes | None) -> int
     return 0 if _read_back(client, profile, picture_sent=bool(handle)) and handle else 1
 
 
-def draw_picture() -> bytes:
-    """Angatlo's logo as WhatsApp's profile picture: a square JPEG that Edge draws from the SVG."""
+def draw_picture(channel: str = CHANNEL) -> bytes:
+    """Angatlo's logo as WhatsApp's profile picture: a square JPEG drawn from the SVG (by Edge unless told)."""
     page = picture_page(LOGO.read_text(encoding="utf-8"))
-    return draw_page(Drawing(page, PICTURE_PX, PICTURE_PX, jpeg_quality=JPEG_QUALITY)).picture
+    return draw_page(Drawing(page, PICTURE_PX, PICTURE_PX, jpeg_quality=JPEG_QUALITY), channel=channel).picture
 
 
 def picture_page(svg: str) -> str:

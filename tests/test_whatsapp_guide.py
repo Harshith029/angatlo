@@ -3,8 +3,10 @@ import html
 import re
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from mock_http import Recorder
-from test_render import png_size
+from browser_channel import TEST_CHANNEL
+from test_render import StandInPlaywright, playwright_as, png_size
 from test_whatsapp_profile import ENV, foreign_letters, ok
 
 from angatlo.adapters.edge_page import Drawing, Drawn, draw_page
@@ -104,7 +106,7 @@ def test_a_wrong_number_draws_and_writes_nothing(tmp_path, capsys):
 
 @pytest.mark.render
 def test_edge_draws_the_guide_on_one_a4_page_with_every_script_and_fetches_nothing():
-    result = draw_page(Drawing(guide_page(NUMBER), *A4_PX, scale=SCALE, pdf=True, fits=FITS))
+    result = draw_page(Drawing(guide_page(NUMBER), *A4_PX, scale=SCALE, pdf=True, fits=FITS), channel=TEST_CHANNEL)
     assert result.refused == ()
     assert result.pdf.startswith(b"%PDF-") and len(re.findall(rb"/Type\s*/Page\b(?!s)", result.pdf)) == 1
     assert png_size(result.picture) == (A4_PX[0] * SCALE, A4_PX[1] * SCALE)
@@ -113,7 +115,7 @@ def test_edge_draws_the_guide_on_one_a4_page_with_every_script_and_fetches_nothi
 @pytest.mark.render
 def test_a_page_that_asks_for_anything_outside_is_refused_it():
     page = '<!doctype html><meta charset="utf-8"><img src="https://example.org/pixel.png"><p>Angatlo</p>'
-    assert draw_page(Drawing(page, 200, 100)).refused == ("https://example.org/pixel.png",)
+    assert draw_page(Drawing(page, 200, 100), channel=TEST_CHANNEL).refused == ("https://example.org/pixel.png",)
 
 
 @pytest.mark.render
@@ -121,4 +123,16 @@ def test_a_page_whose_text_does_not_fit_is_refused():
     page = '<!doctype html><meta charset="utf-8"><div class="box" style="height: 20px; overflow: hidden">' + (
         "Angatlo " * 200) + "</div>"
     with pytest.raises(PermanentError, match="does not fit"):
-        draw_page(Drawing(page, 200, 100, fits=".box"))
+        draw_page(Drawing(page, 200, 100, fits=".box"), channel=TEST_CHANNEL)
+
+
+def test_the_page_drawer_starts_chromium_as_the_light_headless_shell_as_the_label_drawer_does(monkeypatch):
+    """Playwright's Chromium, on the hosted site and in CI, is no channel at all (ADR 0005); Edge keeps its channel."""
+    playwright = StandInPlaywright(PlaywrightError("not here"), PlaywrightError("not here"))
+    playwright_as(monkeypatch, playwright)
+    for channel, name in (("msedge", "Microsoft Edge"), ("chromium", "Playwright's Chromium")):
+        with pytest.raises(PermanentError, match=f"{name} could not start"):
+            draw_page(Drawing("<p>Angatlo</p>", 200, 100), channel=channel)
+    edge, shell = playwright.options
+    assert edge == {"headless": True, "channel": "msedge"}
+    assert shell == {"headless": True, "channel": None, "args": ["--disable-dev-shm-usage"]}

@@ -15,6 +15,7 @@ from random import Random
 
 import pytest
 import uvicorn
+from browser_channel import TEST_CHANNEL, browser_did_not_start, launch
 from PIL import Image
 from playwright.sync_api import Browser, ConsoleMessage, Error, Page, Response, expect, sync_playwright
 from test_photo_check import phone_photo
@@ -119,9 +120,9 @@ class Watched:
 def edge():
     with sync_playwright() as playwright:
         try:
-            browser = playwright.chromium.launch(channel="msedge", headless=True, args=FAKE_MICROPHONE)
+            browser = launch(playwright, FAKE_MICROPHONE)
         except Error as error:
-            pytest.skip(f"Microsoft Edge did not start: {error.message.splitlines()[0]}")
+            browser_did_not_start(f"The test browser ({TEST_CHANNEL}) did not start: {error.message.splitlines()[0]}")
         yield browser
         browser.close()
 

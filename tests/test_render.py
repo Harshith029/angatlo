@@ -9,6 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from browser_channel import TEST_CHANNEL, launch
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
@@ -266,7 +267,7 @@ def test_a_closed_drawer_draws_nothing():
 
 @pytest.fixture(scope="module")
 def edge():
-    drawer = EdgeLabelDrawer()
+    drawer = EdgeLabelDrawer(channel=TEST_CHANNEL)
     yield drawer
     drawer.close()
 
@@ -293,7 +294,7 @@ def test_a_font_that_never_arrives_counts_as_not_loaded_instead_of_holding_edge(
     held_for_5_s = (f"async waitMs => Promise.race([({LOAD_FONTS})(waitMs), "
                     "new Promise(done => setTimeout(done, 5000, 'held'))])")
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        browser = launch(playwright)
         try:
             page = browser.new_page()
             page.route("**/held.ttf", lambda route: None)  # never answered, like a load that hangs
@@ -310,7 +311,7 @@ def test_a_page_that_stops_answering_is_given_up_on_at_its_time_limit():
     drawer runs its checks through run_in_page, whose limit Playwright keeps outside the page; the error that ends
     it closes that Edge, and the next label starts a fresh one (test_a_crash_while_drawing_...)."""
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        browser = launch(playwright)
         try:
             page = browser.new_page()
             assert run_in_page(page, "async n => [n, 'answered']", 7, timeout_ms=5000) == [7, "answered"]
@@ -369,7 +370,7 @@ def test_without_the_edge_it_needs_the_label_goes_to_a_helper():
 
 @pytest.mark.render
 def test_a_drawing_that_takes_too_long_is_worth_trying_again():
-    slow = EdgeLabelDrawer(wait_seconds=0.01)
+    slow = EdgeLabelDrawer(channel=TEST_CHANNEL, wait_seconds=0.01)
     try:
         with pytest.raises(TemporaryError, match="too long"):
             slow.draw(*pages())
