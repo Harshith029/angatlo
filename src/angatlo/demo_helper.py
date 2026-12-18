@@ -1,15 +1,26 @@
 """The demo helper: a stand-in for the café helper on a public demo (ADR 0005). On only with ANGATLO_DEMO_HELPER=on.
 
-A judge has no café helper to answer, so two kinds of task would hold her chat for good. A few seconds after one
-opens, this closes it the way the helper console does, and tells her plainly that the step is simulated:
+A judge has no café helper to answer, so any task that waits for a person would hold her chat for good. A few seconds
+after one opens, this closes it the way the helper console does, and tells her plainly that the step is simulated and
+that what it fills in is a sample:
 - verify_fssai: her number is marked as checked (the facts the console's form sends).
+- register_fssai: she is "registered" with the made-up number of the demo's example label.
+- nutrition_report and book_lab: sample values per 100 g, as a lab report would give them.
+- shelf_life_test: a sample lab test of 180 days.
+- label_change: her label as it is, so nothing on it changes.
 - listing_error: a made-up demo shop in Mysuru is saved, with an example.com email, then her listing is checked again.
-Every other kind of task waits for a person, as always.
+- fssai_licence, unreadable_label and maker_asked: marked done, as a helper does after talking to her; an unreadable
+  label means she is asked for new photos.
+- couldnt_understand: closed with no answer, so she is asked again: nobody answers for her.
+A task that reports a failure (render_failed, label_delivery, message_lost) waits for a person, as always: closing
+it would only fail again. So does a label that still fails its checks after her answers (resolve:...), but she is
+told once how to start again, since no person will come.
 
 A task a person closed meanwhile is left alone, and an older task with a newer one of its kind waiting is closed
 without telling her case, as the console does. A task is checked with its newest details: one task of a kind stays
-open for her case, with what she said last (SqliteHandoffs.open). A failure is logged with its error type and tried again after a
-wait, so it never strands her; the note is said once per task. Nothing here is a real FoSCoS check or a real shop.
+open for her case, with what she said last (SqliteHandoffs.open). A failure is logged with its error type and tried
+again after a wait, so it never strands her; the note is said once per task. Nothing here is a real FoSCoS check,
+registration, lab report or shop.
 """
 from __future__ import annotations
 
@@ -17,7 +28,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from types import MappingProxyType
 from typing import Protocol
@@ -32,7 +43,6 @@ from angatlo.runtime.sqlite_store import Handoff, SqliteAudit, SqliteCaseStore, 
 
 LOG = logging.getLogger(__name__)
 NOTE = "demo_helper_note"
-KINDS = ("verify_fssai", "listing_error")
 DELAY_SECONDS = 6.0  # a person takes a moment
 RETRY_SECONDS = 30.0
 EVERY_SECONDS = 2.0
@@ -45,6 +55,43 @@ DEMO_SHOP = MappingProxyType({
     "ean": "",
 })
 FSSAI_FOUND = MappingProxyType({"fssai_verified": "yes"})
+SAMPLE_FSSAI = "20123456789012"  # the made-up number on the demo's example label
+SAMPLE_NUTRITION = MappingProxyType({  # per 100 g; the energy is what the protein, carbohydrate and fat give
+    "energy": "217", "protein": "2", "carbohydrate": "14", "total_sugars": "4", "total_fat": "17"})
+# What a helper's form sends for each kind of task, typed for her on a public demo.
+DEMO_ANSWERS = MappingProxyType({
+    "verify_fssai": FSSAI_FOUND,
+    "register_fssai": MappingProxyType({"fssai_number": SAMPLE_FSSAI}),
+    "nutrition_report": SAMPLE_NUTRITION,
+    "book_lab": SAMPLE_NUTRITION,
+    "shelf_life_test": MappingProxyType({"shelf_life_basis": "lab", "shelf_life_days": "180"}),
+    "fssai_licence": MappingProxyType({}),
+    "unreadable_label": MappingProxyType({}),
+    "maker_asked": MappingProxyType({}),
+})
+COULDNT_UNDERSTAND = "couldnt_understand"  # closed with no answer, so she is asked again: nobody answers for her
+LABEL_CHANGE = "label_change"  # her label as it is: a form that saves only changes saves nothing
+LISTING_ERROR = "listing_error"  # the made-up shop is saved first
+KINDS = (*DEMO_ANSWERS, COULDNT_UNDERSTAND, LABEL_CHANGE, LISTING_ERROR)
+STILL_FAILS = "resolve:"  # closing it would open it again at once: she is told how to start again instead
+STUCK_NOTE = "demo_helper_stuck"
+
+
+def sample_facts(kind: str, detail: Mapping[str, str], case: Case, today: date) -> dict[str, str]:
+    """What the helper console's form sends for her task, filled in with the demo's samples (DEMO_ANSWERS).
+    A listing error's form has no fields: the demo shop is saved before (DemoHelper)."""
+    if kind == COULDNT_UNDERSTAND:
+        return {}
+    form = form_for(kind, detail, web=True)
+    current = current_answers(form, case)
+    if kind == LABEL_CHANGE:  # a line the reader left out is an empty line, as on the console's page
+        submitted: Mapping[str, str] = {name: value or "" for name, value in current.items()}
+    else:
+        submitted = DEMO_ANSWERS.get(kind, MappingProxyType({}))
+    facts, problems = read_form(form, submitted, today, current)
+    if problems:
+        raise ValueError(f"the demo answer is not accepted ({len(problems)} problems)")
+    return facts
 
 
 class Queue(Protocol):
@@ -61,10 +108,10 @@ class DemoNote:
     def __init__(self, messenger: Messenger, translator: Translator, meter: SqliteMeter) -> None:
         self._messenger, self._translator, self._meter = messenger, translator, meter
 
-    def __call__(self, case: Case) -> None:
+    def __call__(self, case: Case, key: str = NOTE) -> None:
         if not self._messenger.reaches(case.maker_id):
             return
-        composed = compose(Say(NOTE), case.language, self._translator, web=True)
+        composed = compose(Say(key), case.language, self._translator, web=True)
         if composed.translated_characters:
             self._meter.record(case.case_id, "sarvam_translate", "characters", composed.translated_characters)
         self._messenger.send_text(case.maker_id, composed.body)
@@ -74,7 +121,7 @@ class DemoHelper:
     """Watches the open tasks from a background thread (start/stop), or once by hand (run_once)."""
 
     def __init__(self, handoffs: SqliteHandoffs, cases: SqliteCaseStore, shops: SqliteShops, runtime: Runtime,
-                 queue: Queue, audit: SqliteAudit, note: Callable[[Case], None], now: Callable[[], datetime],
+                 queue: Queue, audit: SqliteAudit, note: Callable[[Case, str], None], now: Callable[[], datetime],
                  clock: Callable[[], float] = time.monotonic, delay: float = DELAY_SECONDS,
                  retry: float = RETRY_SECONDS, every: float = EVERY_SECONDS) -> None:
         self._handoffs, self._cases, self._shops, self._runtime = handoffs, cases, shops, runtime
@@ -105,9 +152,9 @@ class DemoHelper:
                 LOG.error("demo helper could not look at the tasks", extra={"error": type(error).__name__})
 
     def run_once(self) -> None:
-        """Queue each waiting task of the two kinds that is old enough, in her own queue."""
+        """Queue each waiting task of the kinds it closes that is old enough, in her own queue."""
         now = self._clock()
-        waiting = [task for task in self._handoffs.waiting() if task.kind in KINDS]
+        waiting = [task for task in self._handoffs.waiting() if task.kind in KINDS or task.kind.startswith(STILL_FAILS)]
         with self._lock:
             ids = {task.id for task in waiting}
             for gone in (set(self._due) | self._noted) - ids:
@@ -143,58 +190,56 @@ class DemoHelper:
 
     def _close(self, task: Handoff, maker_id: str) -> None:
         """In her queue. Whatever happens, the task is released: a failure is logged and tried again later."""
-        wait = 0.0
+        wait, left_for_a_person = 0.0, False
         try:
-            self._close_for(task, maker_id)
+            left_for_a_person = self._close_for(task, maker_id)
         except Exception as error:
             wait = self._retry
             LOG.error("demo helper could not close a task", extra={"kind": task.kind, "error": type(error).__name__})
         finally:
-            self._release(task.id, wait)
+            self._release(task.id, wait, keep_due=left_for_a_person)
 
-    def _close_for(self, task: Handoff, maker_id: str) -> None:
+    def _close_for(self, task: Handoff, maker_id: str) -> bool:
+        """Closes her task, or tells her once how to start again; True when it is left for a person."""
         current = self._handoffs.get(task.id)
         if current is None or current.resolved_at or (current.case_id, current.kind) != (task.case_id, task.kind):
-            return
+            return False
         covered = self._handoffs.open_ids(task.case_id, task.kind)
         if any(row_id > task.id for row_id in covered):  # a newer task of its kind waits: this one is out of date
             self._handoffs.close([row_id for row_id in covered if row_id <= task.id])
-            return
+            return False
         case = self._cases.find(task.case_id)
         if case is None:
-            return
+            return False
+        if task.kind.startswith(STILL_FAILS):
+            self._tell(task.id, case, STUCK_NOTE)
+            return True
         facts = self._facts(current, case)  # its newest details: she may have given another number since
         if facts is None:
-            return
+            return False
         self._tell(task.id, case)
         self._runtime.resolve_handoff(maker_id, task.kind, facts)
         if self._handoffs.close(covered):
             self._record(task)
+        return False
 
     def _facts(self, task: Handoff, case: Case) -> dict[str, str] | None:
-        form = form_for(task.kind, task.detail, web=True)
-        if task.kind == "listing_error":
+        if task.kind == LISTING_ERROR:
             profile, problems = read_shop(DEMO_SHOP, self._now())
             if profile is None:
                 raise ValueError(f"the demo shop is not accepted ({len(problems)} problems)")
             if not self._shops.save(case.maker_id, case.case_id, profile):
                 return None  # her case was deleted meanwhile
-            submitted: Mapping[str, str] = {}
-        else:
-            submitted = FSSAI_FOUND
-        facts, problems = read_form(form, submitted, india_date(self._now()), current_answers(form, case))
-        if problems:
-            raise ValueError(f"the demo answer is not accepted ({len(problems)} problems)")
-        return facts
+        return sample_facts(task.kind, task.detail, case, india_date(self._now()))
 
-    def _tell(self, task_id: int, case: Case) -> None:
+    def _tell(self, task_id: int, case: Case, key: str = NOTE) -> None:
         """The note, once per task; a failure to say it is logged and never holds her back."""
         with self._lock:
             if task_id in self._noted:
                 return
             self._noted.add(task_id)
         try:
-            self._note(case)
+            self._note(case, key)
         except (ServiceError, OSError) as error:
             LOG.warning("demo helper's note not sent", extra={"error": type(error).__name__})
 
