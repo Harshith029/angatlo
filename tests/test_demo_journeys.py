@@ -2,12 +2,13 @@
 answers (demo_helper.sample_facts), put through the real chat with fakes for the outside world, move on each step
 that waits for a café helper."""
 from datetime import date
+from types import SimpleNamespace
 
 from test_runtime import CHECKED, MAKER, Phone, make_world, run_demo
 
 from angatlo.agent.policy import DEFAULT_POLICY
 from angatlo.agent.state import Stage
-from angatlo.demo_helper import KINDS, SAMPLE_FSSAI, sample_facts
+from angatlo.demo_helper import KINDS, SAMPLE_FSSAI, already_checked, sample_facts
 
 TODAY = date(2026, 12, 3)
 
@@ -19,6 +20,13 @@ def close_as_the_demo_helper_does(world, kind: str) -> None:
     detail = next(opened[2] for opened in reversed(world.handoffs.opened) if opened[1] == kind)
     world.runtime.resolve_handoff(MAKER, kind, sample_facts(kind, detail, case, TODAY))
     assert kind not in world.case(MAKER).open_handoffs
+
+
+def says_its_note(world, kind: str) -> bool:
+    """Whether the demo helper tells her its note when it closes this task now (demo_helper.already_checked), on her
+    case as the real chat saved it."""
+    detail = next(opened[2] for opened in reversed(world.handoffs.opened) if opened[1] == kind)
+    return not already_checked(SimpleNamespace(kind=kind, detail=detail), world.case(MAKER))
 
 
 def assert_opened(world, expected: list[str]) -> None:
@@ -75,6 +83,7 @@ def test_shelf_life_not_tested_gets_a_sample_lab_test_and_reaches_a_submitted_li
     phone.tap("RB:yes")
     after_fssai(phone, shelf_life="none")  # not tested: a café helper's task, which nobody answers on a public demo
     close_as_the_demo_helper_does(world, "shelf_life_test")
+    assert says_its_note(world, "verify_fssai")  # a number she gave herself, though it has the sample's digits
     close_as_the_demo_helper_does(world, "verify_fssai")
     approve_and_price(phone)
     submit(phone)
@@ -108,8 +117,10 @@ def test_no_fssai_number_gets_the_sample_number_and_reaches_a_submitted_listing(
     world = make_world()
     phone = start(world)
     phone.text("I don't have one")  # a café helper registers her, and nobody does on a public demo
+    assert says_its_note(world, "register_fssai")
     close_as_the_demo_helper_does(world, "register_fssai")
     after_fssai(phone)
+    assert not says_its_note(world, "verify_fssai")  # the number the registration filled in: its note said it
     close_as_the_demo_helper_does(world, "verify_fssai")  # the check of her new number
     approve_and_price(phone)
     submit(phone)

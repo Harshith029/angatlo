@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from angatlo.agent.planner import CHECKED_NUMBER
-from angatlo.agent.state import Case
+from angatlo.agent.state import Case, Source, with_fact
 from angatlo.console_forms import SHOP_FIELDS, read_shop
 from angatlo.demo_helper import DEMO_SHOP, NOTE, SAMPLE_FSSAI, STUCK_NOTE, DemoHelper, DemoNote
 from angatlo.runtime.ports import TemporaryError
@@ -113,6 +113,42 @@ def test_a_fssai_check_is_marked_checked_after_the_delay_in_the_consoles_facts(w
     assert world.handoffs.waiting() == []
     assert world.told == [MAKER]
     assert ("helper", "closed:verify_fssai") in [(kind, name) for _, kind, name in world.audit.timeline(CASE)]
+
+
+def registered(world) -> None:
+    """Her case as the real chat saves it once the demo registered her (the fake runtime only records the facts)."""
+    case = world.cases.find(CASE)
+    for name, value in (("fssai_number", SAMPLE_FSSAI), ("fssai_verified", "yes"), (CHECKED_NUMBER, SAMPLE_FSSAI)):
+        case = with_fact(case, name, value, Source.HELPER)
+    world.cases.save(case, case.version)
+
+
+def test_the_check_of_the_number_a_registration_filled_in_is_closed_without_a_second_note(world):
+    """Live, 20 Dec: after 'I don't have one' the note came twice, 8 seconds apart, the second under her next
+    question. Closing the registration with the sample number sends that number for its usual FoSCoS check
+    (planner._open_fssai_check), which the demo helper closes too; the registration's note already said it."""
+    world.handoffs.open(CASE, "register_fssai", {"number": ""})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    registered(world)
+    world.handoffs.open(CASE, "verify_fssai", {"number": SAMPLE_FSSAI})  # what the chat opens next
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert [kind for _, kind, _ in world.runtime.resolved] == ["register_fssai", "verify_fssai"]
+    assert world.handoffs.waiting() == [] and world.told == [MAKER]
+
+
+def test_a_number_she_gives_after_the_registration_is_a_new_check_with_its_own_note(world):
+    registered(world)
+    world.handoffs.open(CASE, "verify_fssai", {"number": "12345678901234"})
+    helper = world.make()
+    helper.run_once()
+    world.clock.now += 6
+    helper.run_once()
+    assert len(world.runtime.resolved) == 1 and world.told == [MAKER]
 
 
 def test_a_listing_error_gets_a_made_up_shop_in_mysuru_and_closes(world):

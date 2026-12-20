@@ -3,7 +3,8 @@
 A judge has no café helper to answer, so any task that waits for a person would hold her chat for good. A few seconds
 after one opens, this closes it the way the helper console does, and tells her plainly that the step is simulated and
 that what it fills in is a sample:
-- verify_fssai: her number is marked as checked (the facts the console's form sends).
+- verify_fssai: her number is marked as checked (the facts the console's form sends). The check that follows a
+  registration, of the number it filled in, is closed without a second note: the registration's note covers it.
 - register_fssai: she is "registered" with the made-up number of the demo's example label.
 - nutrition_report and book_lab: sample values per 100 g, as a lab report would give them.
 - shelf_life_test: a sample lab test of 180 days.
@@ -35,6 +36,7 @@ from typing import Protocol
 
 from angatlo.agent.events import Say
 from angatlo.agent.india_time import india_date
+from angatlo.agent.planner import CHECKED_NUMBER, NOT_DIGITS, VERIFY_FSSAI
 from angatlo.agent.state import Case
 from angatlo.console_forms import current_answers, form_for, read_form, read_shop
 from angatlo.runtime.compose import compose
@@ -92,6 +94,16 @@ def sample_facts(kind: str, detail: Mapping[str, str], case: Case, today: date) 
     if problems:
         raise ValueError(f"the demo answer is not accepted ({len(problems)} problems)")
     return facts
+
+
+def already_checked(task: Handoff, case: Case) -> bool:
+    """A FoSCoS check of the number her case already shows as checked: the number a registration just filled in,
+    which the chat sends for its usual check (planner._open_fssai_check). The registration's note said the step is
+    simulated; saying it again 8 seconds later, under her next question, only repeated it (live, 20 Dec)."""
+    if task.kind != VERIFY_FSSAI:
+        return False
+    number = NOT_DIGITS.sub("", task.detail.get("number", ""))
+    return bool(number) and case.fact("fssai_verified") == "yes" and case.fact(CHECKED_NUMBER) == number
 
 
 class Queue(Protocol):
@@ -217,7 +229,8 @@ class DemoHelper:
         facts = self._facts(current, case)  # its newest details: she may have given another number since
         if facts is None:
             return False
-        self._tell(task.id, case)
+        if not already_checked(current, case):
+            self._tell(task.id, case)
         self._runtime.resolve_handoff(maker_id, task.kind, facts)
         if self._handoffs.close(covered):
             self._record(task)
