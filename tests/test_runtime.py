@@ -586,6 +586,41 @@ def test_an_unexpected_failure_frees_the_message_for_a_retry():
     assert world.case(MAKER).stage == Stage.CONSENT
 
 
+@pytest.mark.parametrize("let_go", [False, True])  # whether the failed letting go let go all the same
+def test_a_claim_kept_in_mind_runs_her_message_once_and_is_then_forgotten(let_go):
+    """Her message failed, and letting go of its claim failed too, so the engine keeps the claim in mind. Claiming
+    the message again can fail as well (the database still busy) without the claim being forgotten. Once her
+    message runs, the claim is forgotten, so a later repeat is dropped, not run twice. That holds even when the
+    failed letting go did let go: an error from a write does not prove the write was not made."""
+    world = make_world()
+    message = Inbound(message_id="wamid.S", maker_id=MAKER, kind=InboundKind.TEXT, text="hi")
+    real_save, real_accept, real_release = world.store.save, world.inbox.accept, world.inbox.release
+
+    def conflict(case, expected_version):
+        raise ConflictError(case.case_id)
+
+    def busy(message_id):
+        raise TemporaryError("SQLite: SQLITE_BUSY")
+
+    def failed_release(message_id):
+        if let_go:
+            real_release(message_id)
+        busy(message_id)
+
+    world.store.save, world.inbox.release = conflict, failed_release
+    with pytest.raises(ConflictError):
+        world.runtime.handle(message)  # her message fails, and letting go of its claim fails too
+    world.store.save, world.inbox.release, world.inbox.accept = real_save, real_release, busy
+    with pytest.raises(TemporaryError):
+        world.runtime.handle(message)  # claiming it again fails as well
+    world.inbox.accept = real_accept
+    world.runtime.handle(message)  # it runs
+    assert world.case(MAKER).stage == Stage.CONSENT
+    rows = list(world.audit.rows)
+    world.runtime.handle(message)  # a repeat of it, later
+    assert world.audit.rows == rows  # dropped, not run twice
+
+
 def test_the_real_photo_check_sends_a_blurry_photo_back_before_any_ai_sees_it():
     world = FakeWorld(clock=lambda: NOW, photo_quality=PhotoCheck())
     world.reader.will_return(SAMBAR)

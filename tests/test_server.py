@@ -17,7 +17,7 @@ from test_whatsapp import MAKER, TEXT, receipt, signed, webhook
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.intake import RateLimit, SlowBody
 from angatlo.runtime.fakes import FakeWorld
-from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, TemporaryError
+from angatlo.runtime.ports import WEB_MAKER, Inbound, InboundKind, PermanentError, TemporaryError
 from angatlo.server import create_app
 from angatlo.settings import ConfigError, Settings
 
@@ -217,6 +217,40 @@ def test_a_message_that_keeps_failing_is_given_up_so_she_is_asked_to_send_it_aga
     body = json.dumps(webhook(TEXT)).encode()
     assert post(client, body, signed(body)).status_code == 200
     assert runtime.calls == 3 and runtime.given_up == [TEXT["id"]]
+
+
+@pytest.mark.parametrize(("failure", "said", "pauses"), [
+    (TemporaryError("SQLite: SQLITE_BUSY"), ["guide", "welcome_consent"], [2.0]),  # passing: it runs again
+    (PermanentError("SQLite: SQLITE_CORRUPT"), ["try_again"], []),  # it would fail again: she is asked to resend it
+])
+def test_a_message_whose_claim_could_not_be_let_go_is_never_dropped_unseen(failure, said, pauses, monkeypatch,
+                                                                           caplog):
+    """Her message failed, and then its inbox claim could not be let go (SQLite busy). The error from letting go went
+    up in place of the real failure. So the server ran her message again whatever had failed, and the claim made that
+    run look like a repeat: it was dropped, and she heard nothing. Now the real failure goes up, so the server runs her
+    message again or asks her to send it again, and the run again goes ahead despite the claim."""
+    world, waited = FakeWorld(clock=lambda: NOW), []
+    load, release = world.store.load, world.inbox.release
+    failing, stuck = [failure], [TemporaryError("SQLite: SQLITE_BUSY")]
+
+    def load_once(maker_id):
+        if failing:
+            raise failing.pop()
+        return load(maker_id)
+
+    def release_once(message_id):
+        if stuck:
+            raise stuck.pop()
+        release(message_id)
+
+    monkeypatch.setattr(world.store, "load", load_once)
+    monkeypatch.setattr(world.inbox, "release", release_once)
+    client = TestClient(create_app(SETTINGS, world.runtime, worker=RunNow(), sleep=waited.append))
+    body = json.dumps(webhook(TEXT)).encode()
+    assert post(client, body, signed(body)).status_code == 200
+    assert [name for _, kind, name in world.audit.rows if kind == "say"] == said
+    assert waited == pauses
+    assert "could not be let go" in caplog.text
 
 
 class InThreads:
