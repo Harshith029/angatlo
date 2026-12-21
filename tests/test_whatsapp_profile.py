@@ -6,9 +6,11 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from browser_channel import TEST_CHANNEL
 from mock_http import Recorder
 from PIL import Image
 
+from angatlo.adapters.edge_page import Drawn
 from angatlo.adapters.whatsapp import WhatsAppConfig
 from angatlo.adapters.whatsapp_profile import Command, Profile, ProfileClient
 from angatlo.agent.events import Intent
@@ -232,7 +234,18 @@ def test_meta_throttling_is_tried_again():
 
 @pytest.mark.render
 def test_the_profile_picture_is_a_640_pixel_square_jpeg_in_angatlos_green():
-    image = Image.open(io.BytesIO(draw_picture()))
+    image = Image.open(io.BytesIO(draw_picture(channel=TEST_CHANNEL)))
     assert image.format == "JPEG" and image.size == (640, 640)
     corner = image.convert("RGB").getpixel((4, 4))
     assert all(abs(got - want) <= JPEG_TOLERANCE for got, want in zip(corner, DEEP_GREEN, strict=True))
+
+
+def test_the_profile_picture_is_drawn_on_the_browser_it_is_given(monkeypatch):
+    seen = []
+
+    def drawn_on(drawing, channel):
+        seen.append(channel)
+        return Drawn(b"picture", None, ())
+
+    monkeypatch.setattr("angatlo.cli.whatsapp_profile.draw_page", drawn_on)
+    assert draw_picture(channel="chromium") == b"picture" and seen == ["chromium"]

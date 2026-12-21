@@ -1,0 +1,33 @@
+name: Browser tests
+
+# The opt-in browser tests (pytest -m render: her label and A4 sheet, the chat page at phone and laptop sizes, the
+# WhatsApp guide and profile picture) on Linux with Playwright's light Chromium: the browser the hosted site draws
+# labels with (render.yaml, Dockerfile). The test job in ci.yml leaves them out; on the laptop they run with Microsoft
+# Edge. Here a browser that does not start fails the run instead of skipping (tests/browser_channel.py).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ANGATLO_BROWSER_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Install Playwright's light Chromium, as the Dockerfile does
+        run: python -m playwright install --with-deps --only-shell chromium
+      - name: Browser tests, with every skip and its reason listed
+        run: python -m pytest -m render -rs

@@ -18,6 +18,7 @@ import math
 import queue
 import threading
 from collections import deque
+from collections.abc import Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,6 +87,24 @@ class _Job:
     sheet_page: str
     warm_up: bool = False  # only start Edge, so the first label is quick
     result: Future[tuple[bytes, bytes]] = field(default_factory=Future)
+
+
+def launch_options(channel: str, args: Sequence[str] = ()) -> dict[str, Any]:
+    """How Playwright starts the browser on this channel: Edge by its channel. "chromium" (the container, and CI)
+    is no channel at all: with headless on and no channel, Playwright starts its light chromium-headless-shell;
+    channel="chromium" would start the full browser, which takes more of the free plan's 512 MB. /dev/shm is small
+    in a container, so Chromium keeps its shared memory in /tmp there. Playwright's own default already runs
+    Chromium without its sandbox: see ADR 0005. The label drawer and the page drawer (edge_page.py) both start
+    their browser this way."""
+    if channel == CONTAINER_CHANNEL:
+        return {"headless": True, "args": ["--disable-dev-shm-usage", *args]}
+    options: dict[str, Any] = {"channel": channel, "headless": True}
+    return {**options, "args": list(args)} if args else options
+
+
+def browser_name(channel: str) -> str:
+    """The browser in the messages: Edge on a laptop, Playwright's Chromium in the container (CodeRabbit on #16)."""
+    return "Playwright's Chromium" if channel == CONTAINER_CHANNEL else "Microsoft Edge"
 
 
 class EdgeLabelDrawer:
@@ -172,14 +191,7 @@ class EdgeLabelDrawer:
         return None
 
     def _launch_options(self) -> dict[str, Any]:
-        """Edge by its channel. "chromium" (the container) is no channel at all: with headless on and no channel,
-        Playwright starts its light chromium-headless-shell; channel="chromium" would start the full browser,
-        which takes more of the free plan's 512 MB. /dev/shm is small in a container, so Chromium keeps its
-        shared memory in /tmp there. Playwright's own default already runs Chromium without its sandbox: see
-        ADR 0005."""
-        if self._channel == CONTAINER_CHANNEL:
-            return {"headless": True, "args": ["--disable-dev-shm-usage"]}
-        return {"channel": self._channel, "headless": True}
+        return launch_options(self._channel)
 
     def _launch(self, playwright: Any, playwright_error: type[Exception]) -> Any:
         from playwright.sync_api import TimeoutError as PlaywrightTimeout  # there for sure: _work imported Playwright
@@ -198,8 +210,7 @@ class EdgeLabelDrawer:
         return browser
 
     def _browser_name(self) -> str:
-        """The browser in the messages: Edge on a laptop, Playwright's Chromium in the container (CodeRabbit on #16)."""
-        return "Playwright's Chromium" if self._channel == CONTAINER_CHANNEL else "Microsoft Edge"
+        return browser_name(self._channel)
 
     def _draw(self, browser: Any, job: _Job) -> tuple[bytes, bytes]:
         context = browser.new_context(viewport={"width": css_px(LABEL_MM[0]), "height": css_px(LABEL_MM[1])},

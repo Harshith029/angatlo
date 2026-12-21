@@ -21,6 +21,8 @@ from angatlo.adapters.render import (
     LOAD_FONTS,
     PAGE_TIMEOUT_MS,
     asset_path,
+    browser_name,
+    launch_options,
     run_in_page,
 )
 from angatlo.label_template import ASSET_ORIGIN, ASSETS_DIR
@@ -62,10 +64,11 @@ def draw_page(drawing: Drawing, channel: str = CHANNEL, assets: Path = ASSETS_DI
     try:
         with sync_playwright() as playwright:
             try:
-                browser = playwright.chromium.launch(channel=channel, headless=True)
+                browser = playwright.chromium.launch(**launch_options(channel))
             except PlaywrightError as error:
-                raise PermanentError(f"render: Edge could not start ({type(error).__name__}); "
-                                     "is Microsoft Edge installed?") from error
+                name = browser_name(channel)
+                raise PermanentError(f"render: {name} could not start ({type(error).__name__}); "
+                                     f"is {name} installed?") from error
             try:
                 picture, printed = _draw(browser, drawing, assets, refused)
             finally:
